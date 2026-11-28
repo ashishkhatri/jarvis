@@ -7,9 +7,11 @@ his memory, approvals and reminders.
 Security: Jarvis can act for you, so the app requires a password (WEB_PASSWORD in .env);
 with no password set, the app is switched off. Sessions are random tokens kept only as hashes.
 When exposed through a reverse proxy, put an extra login in front (e.g. Cloudflare Access).
+
+(No `from __future__ import annotations` here: FastAPI must see the real types of the route
+parameters, which are imported inside create_web_app.)
 """
 
-from __future__ import annotations
 
 import asyncio
 import base64
