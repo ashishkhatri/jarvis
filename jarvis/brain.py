@@ -158,8 +158,9 @@ class Brain:
             from .trackers import all_status
 
             tracked = all_status(self.memory, tz)
-            if tracked:
-                lines.append("Trackers (call log_event when one happens):\n" + tracked)
+            lines.append("Trackers (call log_event when one happens):\n" + tracked if tracked else
+                         "Trackers: none set up yet. Nothing is being tracked until setup_tracker is called; "
+                         "notes about a schedule are not a tracker.")
         except Exception:
             pass
         return "\n".join(lines) or "- (nothing scheduled)"
