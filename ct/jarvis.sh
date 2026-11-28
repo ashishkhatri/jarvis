@@ -139,7 +139,7 @@ LLM_BASE_URL=$(wt --title "MODEL SERVER" --inputbox \
   "Address of the OpenAI-compatible model server.\n\nLM Studio on your PC: http://<PC IP>:1234/v1\n(turn on 'Serve on Local Network' in LM Studio)" \
   13 64 "http://192.168.1.100:1234/v1") || die "Cancelled."
 LLM_MODEL=$(wt --title "MODEL" --inputbox "Model name, exactly as the server lists it" 8 64 "qwen/qwen3.8-27b") || die "Cancelled."
-USER_NAME=$(wt --title "YOUR NAME" --inputbox "What should Jarvis call you?" 8 58 "sir") || die "Cancelled."
+USER_NAME=$(wt --title "FORM OF ADDRESS" --inputbox "How should Jarvis address you? (\"Good morning, sir\")\n\nA title like sir, or your first name. He learns your name separately." 11 64 "sir") || die "Cancelled."
 WEB_PASSWORD=$(wt --title "WEB APP PASSWORD" --passwordbox "Password for Jarvis's web app\n(leave empty to generate one)" 10 58) || die "Cancelled."
 GENERATED=0
 if [ -z "$WEB_PASSWORD" ]; then WEB_PASSWORD="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20)"; GENERATED=1; fi
