@@ -124,6 +124,18 @@ done
 curl -fsS "http://127.0.0.1:$PORT/health" >/dev/null 2>&1 || { journalctl -u jarvis -n 30 --no-pager >>"$LOG"; fail "Jarvis didn't start"; }
 ok "Created Service"
 
+step "Customizing Container"
+# Console logs straight in as root, like the community helper scripts.
+mkdir -p /etc/systemd/system/container-getty@1.service.d
+cat >/etc/systemd/system/container-getty@1.service.d/override.conf <<'GETTY'
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin root --noclear --keep-baud tty%I 115200,38400,9600 $TERM
+GETTY
+run systemctl daemon-reload
+run systemctl restart container-getty@1.service
+ok "Customized Container"
+
 step "Cleaning up"
 run apt-get -y autoremove
 run apt-get -y autoclean
