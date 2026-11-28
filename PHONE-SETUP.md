@@ -9,33 +9,20 @@ Two pieces:
 
 Both go through your existing Nginx Proxy Manager and Cloudflare.
 
-## 1. Turn on the app
+## 1. Publish the app through Nginx Proxy Manager
 
-In `jarvis\.env`:
-
-```
-WEB_PASSWORD=<a long password>
-WEB_PUBLIC_URL=https://jarvis.<your-domain>
-```
-
-Restart `talk.bat`. The log says `Phone app on http://0.0.0.0:8000`. The first time, Windows
-Firewall asks about Python: allow it on **Private networks**, so Nginx Proxy Manager on the
-server can reach the PC.
-
-Check from another device on your Wi-Fi: `http://<PC's IP>:8000` should show the Jarvis sign-in.
-(PC's IP: run `ipconfig` and use the IPv4 address.)
-
-## 2. Publish it through Nginx Proxy Manager
+The Proxmox installer already set a web app password (in `/opt/jarvis/.env` inside the
+container) and Jarvis listens on port 8000.
 
 1. Cloudflare DNS: add `jarvis` (A or CNAME, like your other sites), proxied (orange cloud).
 2. Nginx Proxy Manager → Proxy Hosts → Add:
    - Domain: `jarvis.<your-domain>`
-   - Forward to: `http`, `<PC's IP>`, port `8000`
+   - Forward to: `http`, `<Jarvis container IP>`, port `8000`
    - SSL tab: your usual certificate, Force SSL on.
+3. In the container's `/opt/jarvis/.env`, set `WEB_PUBLIC_URL=https://jarvis.<your-domain>`
+   (so notification taps open the app), then `systemctl restart jarvis`.
 
-When Jarvis moves to the server, only the "Forward to" address changes.
-
-## 3. Put Cloudflare Access in front (strongly recommended)
+## 2. Put Cloudflare Access in front (strongly recommended)
 
 Jarvis can act for you (calendar, approvals, later locks), so add a second lock before his own
 password:
@@ -47,13 +34,13 @@ Cloudflare dashboard → Zero Trust → Access → Applications → Add → Self
 
 Opening the app then asks for a one-time code sent to your email, once a month.
 
-## 4. Install on Android
+## 3. Install on Android
 
 Open `https://jarvis.<your-domain>` in Chrome → sign in → menu (⋮) → **Add to Home screen /
 Install app**. It opens full screen like a normal app. Hold the mic button to talk; the first
 time, allow the microphone.
 
-## 5. Push notifications with ntfy
+## 4. Push notifications with ntfy
 
 1. On the Proxmox host, install ntfy with the community script (`ntfy` on community-scripts.org).
 2. In the ntfy container, edit `/etc/ntfy/server.yml`:
@@ -74,7 +61,7 @@ time, allow the microphone.
    the ntfy container's IP, port 80, with **Websockets Support** switched on.
    Don't put Cloudflare Access in front of ntfy: the Android app can't get past it.
    ntfy's own login protects it.
-5. In `jarvis\.env`:
+5. In the Jarvis container's `/opt/jarvis/.env`:
    ```
    NTFY_URL=https://ntfy.<your-domain>
    NTFY_TOPIC=jarvis
@@ -84,5 +71,5 @@ time, allow the microphone.
    `https://ntfy.<your-domain>`, add your user under Manage users → subscribe to the topic `jarvis`.
    Allow its "instant delivery" background service when asked, so notifications arrive straight away.
 
-Restart `talk.bat`. Reminders are now spoken in the room *and* pushed to your phone; tapping one
+Then `systemctl restart jarvis` in the container. Reminders now reach your phone; tapping one
 opens the Jarvis app, and approval requests open the Approvals page.
