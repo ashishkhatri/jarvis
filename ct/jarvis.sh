@@ -226,4 +226,4 @@ if [ "$GENERATED" -eq 1 ]; then
   echo -e "${INFO}${YW}Web app password:${CL} ${BL}${WEB_PASSWORD}${CL} (also in /opt/jarvis/.env)"
 fi
 echo -e "${INFO}${YW}Bring over memory from a PC install (jarvis-backup.zip copied to this host):${CL}"
-echo -e "${TAB}${TAB}pct push ${CTID} jarvis-backup.zip /root/jarvis-backup.zip && pct exec ${CTID} -- jarvis-restore /root/jarvis-backup.zip"
+echo -e "${TAB}${TAB}pct push ${CTID} jarvis-backup.zip /root/jarvis-backup.zip && pct exec ${CTID} -- /usr/local/bin/jarvis-restore /root/jarvis-backup.zip"

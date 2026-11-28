@@ -45,7 +45,7 @@ to the Proxmox host, then:
 
 ```bash
 pct push <CTID> jarvis-backup.zip /root/jarvis-backup.zip
-pct exec <CTID> -- jarvis-restore /root/jarvis-backup.zip
+pct exec <CTID> -- /usr/local/bin/jarvis-restore /root/jarvis-backup.zip
 ```
 
 Stop the PC's Jarvis afterwards so reminders aren't announced twice.

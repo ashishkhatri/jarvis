@@ -109,7 +109,7 @@ set -e
 [ -f "$1" ] || { echo "usage: jarvis-restore /path/to/jarvis-backup.zip"; exit 1; }
 install -o jarvis -g jarvis -m 600 "$1" /tmp/jarvis-restore.zip
 systemctl stop jarvis
-jarvis restore /tmp/jarvis-restore.zip
+/usr/local/bin/jarvis restore /tmp/jarvis-restore.zip
 rm -f /tmp/jarvis-restore.zip
 systemctl start jarvis
 echo "Restored. Jarvis restarted."
