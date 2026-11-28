@@ -2,7 +2,8 @@
 # Installs (or updates) Jarvis inside a Debian container. Called by ct/jarvis.sh, and by the
 # container's `update` command. Safe to re-run: settings and memory are kept.
 set -Eeuo pipefail
-trap 'echo "Install failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+trap 'echo "Install failed at line $LINENO: $BASH_COMMAND" >&2; exit 1' ERR
+export LANG=C.UTF-8 LC_ALL=C.UTF-8   # the Debian template ships without locales
 
 [[ -f /root/jarvis-setup.env ]] && source /root/jarvis-setup.env
 REPO="${JARVIS_REPO:-https://github.com/ashishkhatri/jarvis}"
@@ -24,26 +25,33 @@ ok "System packages"
 id jarvis >/dev/null 2>&1 || useradd --system --home-dir "$HOME_DIR" --create-home --shell /usr/sbin/nologin jarvis
 mkdir -p "$DATA"
 
-if ! command -v uv >/dev/null; then
+if [[ ! -x /usr/local/bin/uv ]]; then
   step "Installing uv"
-  curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin UV_NO_MODIFY_PATH=1 sh >/dev/null
+  ARCH=$(uname -m)   # x86_64 or aarch64
+  TMP=$(mktemp -d)
+  curl -fsSL "https://github.com/astral-sh/uv/releases/latest/download/uv-${ARCH}-unknown-linux-gnu.tar.gz" \
+    | tar -xz -C "$TMP" --strip-components=1
+  install -m 755 "$TMP/uv" "$TMP/uvx" /usr/local/bin/
+  rm -rf "$TMP"
 fi
-ok "uv $(uv --version | awk '{print $2}')"
+UV_VERSION=$(/usr/local/bin/uv --version)
+ok "$UV_VERSION"
 
 step "Getting Jarvis"
+git config --global --get-all safe.directory | grep -qx "$APP" || git config --global --add safe.directory "$APP"
 if [[ -d "$APP/.git" ]]; then
-  git config --global --add safe.directory "$APP"
   git -C "$APP" fetch -q origin "$BRANCH"
   git -C "$APP" reset -q --hard "origin/$BRANCH"   # code only; .env and data are not in git
 else
   git clone -q --branch "$BRANCH" "$REPO" "$APP"
 fi
 chown -R jarvis:jarvis "$APP" "$HOME_DIR"
-ok "Jarvis $(git -C "$APP" log -1 --format='%h %cd' --date=short)"
+VERSION=$(git -C "$APP" log -1 --format='%h %cd' --date=short)
+ok "Jarvis $VERSION"
 
 step "Python packages (first time takes a few minutes)"
 # Python 3.11: the wake-word engine's Linux runtime (tflite) has no 3.12 build.
-(cd "$APP" && as_jarvis uv sync -q --python 3.11 --extra voice)
+(cd "$APP" && as_jarvis /usr/local/bin/uv sync -q --python 3.11 --extra voice)
 ok "Python packages"
 
 if [[ ! -f "$APP/.env" ]]; then

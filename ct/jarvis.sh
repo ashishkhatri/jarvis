@@ -129,7 +129,7 @@ pct push "$CTID" "$SETUP" /root/jarvis-setup.env --perms 600
 pct push "$CTID" "$INSTALLER" /root/jarvis-install.sh --perms 700
 rm -f "$SETUP" "$INSTALLER"
 msg_info "Installing Jarvis inside the container (a few minutes: Python, packages, speech models)"
-pct exec "$CTID" -- bash /root/jarvis-install.sh
+pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 bash /root/jarvis-install.sh
 pct exec "$CTID" -- rm -f /root/jarvis-setup.env
 
 CT_IP=$(pct exec "$CTID" -- hostname -I | awk '{print $1}')
