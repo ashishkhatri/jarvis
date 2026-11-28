@@ -1,0 +1,322 @@
+"""Trackers: "log it when it happens, and tell me when it's due again".
+
+One general rule set covers medication (Cimi's medicine: every 6 hours, at most 4 in any
+24 hours, never sooner), chores (AC filter: every 90 days), care (water the plants: every
+3 days), habits and anything else with a rhythm.
+
+A tracker has:
+- every:      how long after the last time it's due (or allowed) again
+- max/per:    optionally, at most N times in any rolling window (e.g. 4 per 24 hours)
+- not_before: True for things that must not happen early (medication): logging early warns
+- remind:     a reminder is set for when it's next due, replacing the previous one
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+UTC = timezone.utc
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS trackers (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    every_hours REAL NOT NULL,
+    max_count INTEGER,
+    per_hours REAL,
+    not_before INTEGER NOT NULL DEFAULT 0,
+    remind INTEGER NOT NULL DEFAULT 1,
+    reminder_id INTEGER,
+    created TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS tracker_events (
+    id INTEGER PRIMARY KEY,
+    tracker_id INTEGER NOT NULL,
+    at_utc TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT ''
+);
+"""
+
+_UNITS = {"m": 1 / 60, "min": 1 / 60, "mins": 1 / 60, "minute": 1 / 60, "minutes": 1 / 60,
+          "h": 1, "hr": 1, "hrs": 1, "hour": 1, "hours": 1,
+          "d": 24, "day": 24, "days": 24, "w": 168, "wk": 168, "week": 168, "weeks": 168,
+          "month": 730, "months": 730, "year": 8760, "years": 8760}
+
+
+def parse_duration(text) -> float:
+    """'6 hours', '90 days', '2 weeks', '1 day', 'day', or a bare number of hours -> hours."""
+    if isinstance(text, (int, float)):
+        return float(text)
+    t = str(text).strip().lower().replace("every", "").replace("a ", "1 ").strip()
+    m = re.fullmatch(r"(\d+(?:\.\d+)?)?\s*([a-z]+)?", t)
+    if not m or not (m.group(1) or m.group(2)):
+        raise ValueError(f"I can't read the duration {text!r}; try '6 hours' or '90 days'.")
+    n = float(m.group(1) or 1)
+    unit = m.group(2) or "hours"
+    if unit not in _UNITS:
+        raise ValueError(f"Unknown unit {unit!r} in {text!r}.")
+    return n * _UNITS[unit]
+
+
+def _fmt_hours(h: float) -> str:
+    for unit, size in (("week", 168), ("day", 24), ("hour", 1)):
+        if h >= size and abs(h / size - round(h / size)) < 1e-9:
+            n = round(h / size)
+            return f"{n} {unit}{'s' if n != 1 else ''}"
+    return f"{h * 60:g} minutes" if h < 1 else f"{h:g} hours"
+
+
+def ensure_schema(memory) -> None:
+    with memory._lock:
+        memory._db.executescript(SCHEMA)
+        memory._db.commit()
+    _migrate_medications(memory)
+
+
+def _migrate_medications(memory) -> None:
+    """The first version tracked only medication; carry those over once."""
+    has = memory._query("SELECT name FROM sqlite_master WHERE type='table' AND name='medications'")
+    if not has or memory._query("SELECT 1 FROM trackers LIMIT 1"):
+        return
+    for med in memory._query("SELECT * FROM medications ORDER BY id"):
+        tid = memory._exec(
+            "INSERT INTO trackers(name, every_hours, max_count, per_hours, not_before, remind, reminder_id, created)"
+            " VALUES (?,?,?,?,1,?,?,?)",
+            (med["name"], med["every_hours"], med["max_per_day"], 24 if med["max_per_day"] else None,
+             med["remind"], med["reminder_id"], med["created"])).lastrowid
+        for d in memory._query("SELECT given_utc FROM doses WHERE med_id=? ORDER BY given_utc", (med["id"],)):
+            memory._exec("INSERT INTO tracker_events(tracker_id, at_utc) VALUES (?, ?)", (tid, d["given_utc"]))
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def all_trackers(memory):
+    return memory._query("SELECT * FROM trackers ORDER BY id")
+
+
+def find_tracker(memory, name: str):
+    rows = all_trackers(memory)
+    low = name.strip().lower()
+    for r in rows:
+        if r["name"].lower() == low:
+            return r
+    filler = {"the", "my", "her", "his", "a", "an", "dose", "doses", "medicine", "medication", "meds"}
+    words = [w for w in re.findall(r"[a-z0-9]+", low.replace("'s", "")) if w not in filler and len(w) > 1]
+    hits = [r for r in rows if words and all(w in r["name"].lower() for w in words)]
+    if not hits and words:  # "medicine" alone etc.
+        hits = [r for r in rows if any(w in r["name"].lower() for w in words)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def events(memory, tracker, within_hours: float | None = None) -> list[datetime]:
+    if within_hours is None:
+        within_hours = max(48.0, tracker["every_hours"] * 2, tracker["per_hours"] or 0)
+    since = (_now() - timedelta(hours=within_hours)).isoformat(timespec="seconds")
+    return [datetime.fromisoformat(r["at_utc"]) for r in memory._query(
+        "SELECT at_utc FROM tracker_events WHERE tracker_id=? AND at_utc>=? ORDER BY at_utc",
+        (tracker["id"], since))]
+
+
+def last_event(memory, tracker) -> datetime | None:
+    rows = memory._query("SELECT at_utc FROM tracker_events WHERE tracker_id=? ORDER BY at_utc DESC LIMIT 1",
+                         (tracker["id"],))
+    return datetime.fromisoformat(rows[0]["at_utc"]) if rows else None
+
+
+def next_due(tracker, times: list[datetime], last: datetime | None = None) -> datetime | None:
+    """When it's next due/allowed, from past times (UTC, sorted)."""
+    last = times[-1] if times else last
+    if last is None:
+        return None
+    nxt = last + timedelta(hours=tracker["every_hours"])
+    cap, per = tracker["max_count"], tracker["per_hours"]
+    if cap and per:
+        window = [t for t in times if t > nxt - timedelta(hours=per)]
+        while len(window) >= cap:  # the oldest in the window has to age out first
+            nxt = window[0] + timedelta(hours=per)
+            window = [t for t in times if t > nxt - timedelta(hours=per)]
+    return nxt
+
+
+def _clock(dt: datetime, tz: ZoneInfo) -> str:
+    local, today = dt.astimezone(tz), _now().astimezone(tz).date()
+    days = (local.date() - today).days
+    time = local.strftime("%I:%M %p").lstrip("0")
+    if days == 0:
+        return time
+    if days == 1:
+        return f"{time} tomorrow"
+    if days == -1:
+        return f"{time} yesterday"
+    return local.strftime("%a %d %b ") + time if abs(days) < 300 else local.strftime("%d %b %Y")
+
+
+def _per(h: float) -> str:
+    text = _fmt_hours(h)
+    return text[2:] if text.startswith("1 ") else text  # "per day", not "per 1 day"
+
+
+def rule_text(t) -> str:
+    rule = f"every {_fmt_hours(t['every_hours'])}"
+    if t["max_count"] and t["per_hours"]:
+        rule += f", at most {t['max_count']} per {_per(t['per_hours'])}"
+    if t["not_before"]:
+        rule += ", never early"
+    return rule
+
+
+def status_text(memory, t, tz: ZoneInfo) -> str:
+    times = events(memory, t)
+    last = times[-1] if times else last_event(memory, t)
+    head = f"{t['name']} ({rule_text(t)})"
+    if last is None:
+        return f"{head}: never logged"
+    parts = [f"last {_clock(last, tz)}"]
+    if t["max_count"] and t["per_hours"]:
+        n = len([x for x in times if x > _now() - timedelta(hours=t["per_hours"])])
+        parts.append(f"{n} in the last {_fmt_hours(t['per_hours']).replace('1 day', '24 hours')}")
+    nxt = next_due(t, times, last)
+    word = "allowed" if t["not_before"] else "due"
+    if nxt <= _now():
+        parts.append(f"next {word} now" if t["not_before"] else f"overdue since {_clock(nxt, tz)}")
+    else:
+        parts.append(f"next {word} {_clock(nxt, tz)}")
+    return f"{head}: " + "; ".join(parts)
+
+
+def all_status(memory, tz: ZoneInfo) -> str:
+    return "\n".join(f"- #{t['id']} {status_text(memory, t, tz)}" for t in all_trackers(memory))
+
+
+def _reschedule(memory, t) -> int | None:
+    if t["reminder_id"]:
+        memory.set_reminder_status(t["reminder_id"], "cancelled")
+    reminder_id = None
+    nxt = next_due(t, events(memory, t), last_event(memory, t))
+    if t["remind"] and nxt and nxt > _now():
+        text = f"{t['name']}: the next one is allowed now" if t["not_before"] else f"{t['name']} is due"
+        reminder_id = memory.add_reminder(nxt.isoformat(timespec="seconds"), text)
+    memory._exec("UPDATE trackers SET reminder_id=? WHERE id=?", (reminder_id, t["id"]))
+    return reminder_id
+
+
+def register_tracker_tools(registry, memory) -> None:
+    ensure_schema(memory)
+
+    def tz_of(ctx):
+        return ZoneInfo(ctx.settings.timezone)
+
+    def reload(t):
+        return memory._query("SELECT * FROM trackers WHERE id=?", (t["id"],))[0]
+
+    @registry.register(
+        "setup_tracker",
+        "Track something that happens on a rhythm: medication (people or pets), chores, care, habits. "
+        "'every' is how long after the last time it's due again ('6 hours', '90 days', '1 week'). "
+        "Optionally 'max' times 'per' window ('4' per '24 hours'). Set not_before=true for anything "
+        "that must not happen early, such as medication. Changing an existing tracker's rules is fine.",
+        {"type": "object", "properties": {
+            "name": {"type": "string", "description": "e.g. \"Cimi's medicine\", \"AC filter\", \"Water the plants\""},
+            "every": {"type": "string"},
+            "max": {"type": "integer"},
+            "per": {"type": "string", "description": "Window for max, default '24 hours'"},
+            "not_before": {"type": "boolean"},
+            "remind": {"type": "boolean", "description": "Remind when due (default true)"},
+        }, "required": ["name", "every"]},
+    )
+    def setup_tracker(ctx, name: str, every: str, max: int | None = None, per: str | None = None,
+                      not_before: bool = False, remind: bool = True) -> str:
+        every_h = parse_duration(every)
+        per_h = parse_duration(per or "24 hours") if max else None
+        existing = find_tracker(memory, name)
+        if existing and existing["name"].lower() == name.strip().lower():
+            memory._exec("UPDATE trackers SET every_hours=?, max_count=?, per_hours=?, not_before=?, remind=? "
+                         "WHERE id=?", (every_h, max, per_h, int(not_before), int(remind), existing["id"]))
+            t = reload(existing)
+            _reschedule(memory, t)
+            return "Updated. " + status_text(memory, reload(t), tz_of(ctx))
+        tid = memory._exec(
+            "INSERT INTO trackers(name, every_hours, max_count, per_hours, not_before, remind, created)"
+            " VALUES (?,?,?,?,?,?,?)",
+            (name.strip(), every_h, max, per_h, int(not_before), int(remind),
+             _now().isoformat(timespec="seconds"))).lastrowid
+        t = memory._query("SELECT * FROM trackers WHERE id=?", (tid,))[0]
+        return f"Tracking {t['name']}: {rule_text(t)}. Log it with log_event each time it happens."
+
+    @registry.register(
+        "log_event",
+        "Record that a tracked thing just happened (or at 'when'): a dose given, the filter changed, "
+        "the plants watered. Sets the reminder for when it's next due. Use it whenever the user says so.",
+        {"type": "object", "properties": {
+            "tracker": {"type": "string"},
+            "when": {"type": "string", "description": "Local time YYYY-MM-DDTHH:MM, if not just now"},
+            "note": {"type": "string", "description": "Optional detail, e.g. 'half dose'"},
+        }, "required": ["tracker"]},
+    )
+    def log_event(ctx, tracker: str, when: str | None = None, note: str = "") -> str:
+        t = find_tracker(memory, tracker)
+        if t is None:
+            names = ", ".join(r["name"] for r in all_trackers(memory)) or "none yet"
+            return f"No tracker matches {tracker!r} (trackers: {names}). Set one up with setup_tracker."
+        tz = tz_of(ctx)
+        at = _now()
+        if when:
+            local = datetime.fromisoformat(when.strip().replace(" ", "T"))
+            at = (local if local.tzinfo else local.replace(tzinfo=tz)).astimezone(UTC)
+        allowed = next_due(t, [x for x in events(memory, t) if x < at])
+        memory._exec("INSERT INTO tracker_events(tracker_id, at_utc, note) VALUES (?, ?, ?)",
+                     (t["id"], at.isoformat(timespec="seconds"), note or ""))
+        _reschedule(memory, t)
+        out = "Logged. " + status_text(memory, reload(t), tz)
+        if t["not_before"] and allowed and at < allowed - timedelta(minutes=5):
+            out += f". WARNING: that was early; the next one wasn't allowed until {_clock(allowed, tz)}. Tell the user."
+        return out
+
+    @registry.register(
+        "tracker_status",
+        "When a tracked thing last happened, how many times recently, and when it's next due or allowed. "
+        "Without a name, all trackers.",
+        {"type": "object", "properties": {"tracker": {"type": "string"}}},
+    )
+    def tracker_status(ctx, tracker: str | None = None) -> str:
+        tz = tz_of(ctx)
+        if tracker:
+            t = find_tracker(memory, tracker)
+            return status_text(memory, t, tz) if t else f"No tracker matches {tracker!r}."
+        return all_status(memory, tz) or "Nothing is being tracked."
+
+    @registry.register(
+        "undo_last_event",
+        "Remove the most recent log entry of a tracker (logged by mistake).",
+        {"type": "object", "properties": {"tracker": {"type": "string"}}, "required": ["tracker"]},
+    )
+    def undo_last_event(ctx, tracker: str) -> str:
+        t = find_tracker(memory, tracker)
+        if t is None:
+            return f"No tracker matches {tracker!r}."
+        rows = memory._query("SELECT id FROM tracker_events WHERE tracker_id=? ORDER BY at_utc DESC LIMIT 1",
+                             (t["id"],))
+        if not rows:
+            return "Nothing to undo."
+        memory._exec("DELETE FROM tracker_events WHERE id=?", (rows[0]["id"],))
+        _reschedule(memory, t)
+        return "Removed the last entry. " + status_text(memory, reload(t), tz_of(ctx))
+
+    @registry.register(
+        "delete_tracker",
+        "Stop tracking something, removing its history.",
+        {"type": "object", "properties": {"tracker": {"type": "string"}}, "required": ["tracker"]},
+    )
+    def delete_tracker(ctx, tracker: str) -> str:
+        t = find_tracker(memory, tracker)
+        if t is None:
+            return f"No tracker matches {tracker!r}."
+        if t["reminder_id"]:
+            memory.set_reminder_status(t["reminder_id"], "cancelled")
+        memory._exec("DELETE FROM tracker_events WHERE tracker_id=?", (t["id"],))
+        memory._exec("DELETE FROM trackers WHERE id=?", (t["id"],))
+        return f"Stopped tracking {t['name']}."

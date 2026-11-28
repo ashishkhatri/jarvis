@@ -1,0 +1,183 @@
+"""Proactive Jarvis: reminders that go off, follow-ups, and the morning briefing.
+
+One background loop checks every few seconds. When something is due it produces a line
+and hands it to `announce(text)`, which speaks it in the room (voice mode) or prints it
+(text mode). Later, announce() will route to the right room or your phone.
+
+Rules
+- Reminders you set always fire on time, even during quiet hours.
+- Jarvis's own initiatives (follow-ups) wait until quiet hours end.
+- Reminders missed while Jarvis was off are delivered on start-up if less than 12 hours
+  late, otherwise marked missed and mentioned in the next briefing.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, time, timedelta, timezone
+from typing import Awaitable, Callable
+from zoneinfo import ZoneInfo
+
+from .routines import parse_days, parse_hhmm, runs_on
+
+log = logging.getLogger(__name__)
+
+Announce = Callable[[str], Awaitable[None]]
+STALE_AFTER = timedelta(hours=12)
+ROUTINE_GRACE = timedelta(hours=3)  # if Jarvis was off longer than this past a routine, skip it
+
+
+def _hhmm(value: str) -> time:
+    h, m = value.strip().split(":")
+    return time(int(h), int(m))
+
+
+def in_quiet_hours(now_local: datetime, start: str, end: str) -> bool:
+    s, e, t = _hhmm(start), _hhmm(end), now_local.time()
+    return (s <= t or t < e) if s > e else (s <= t < e)
+
+
+def briefing_days(spec: str) -> set[int]:
+    return parse_days(spec)
+
+
+class Scheduler:
+    def __init__(self, jarvis, announce: Announce, session: str = "room:pc", now=None):
+        self.j = jarvis
+        self.announce = announce
+        self.session = session
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        self.tz = ZoneInfo(jarvis.settings.timezone)
+        self._last_alert_check: datetime | None = None
+
+    # --- helpers -------------------------------------------------------------
+    def now_local(self) -> datetime:
+        return self._now().astimezone(self.tz)
+
+    def quiet(self) -> bool:
+        s = self.j.settings
+        return in_quiet_hours(self.now_local(), s.quiet_start, s.quiet_end)
+
+    def _quiet_end_utc(self) -> str:
+        local = self.now_local()
+        end = datetime.combine(local.date(), _hhmm(self.j.settings.quiet_end), self.tz)
+        if end <= local:
+            end += timedelta(days=1)
+        return end.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+    async def _say(self, text: str) -> None:
+        self.j.memory.log(self.session, "assistant", text)  # so "what was that?" works
+        await self.announce(text)
+
+    # --- one pass ------------------------------------------------------------
+    async def tick(self) -> None:
+        now = self._now()
+        mem = self.j.memory
+        for r in mem.due_reminders(now.isoformat(timespec="seconds")):
+            late = now - datetime.fromisoformat(r["due_utc"])
+            if r["kind"] == "followup":
+                if self.quiet():
+                    mem.reschedule_reminder(r["id"], self._quiet_end_utc())
+                    continue
+                mem.set_reminder_status(r["id"], "delivered")
+                await self._followup(r["text"])
+                continue
+            if late > STALE_AFTER:
+                mem.set_reminder_status(r["id"], "missed")
+                mem.hold(f"Missed reminder while I was offline: {r['text']}")
+                continue
+            mem.set_reminder_status(r["id"], "delivered")
+            name = self.j.settings.user_name
+            if late > timedelta(minutes=5):
+                await self._say(f"{name.capitalize()}, earlier you asked me to remind you: {r['text']}.")
+            else:
+                await self._say(f"Pardon the interruption, {name}. A reminder: {r['text']}.")
+        await self._run_routines()
+        if self._last_alert_check is None or now - self._last_alert_check >= timedelta(seconds=55):
+            self._last_alert_check = now
+            await self._event_alerts()
+
+    async def _event_alerts(self) -> None:
+        """Speak a heads-up before calendar events (per-event alert, else EVENT_ALERT_MINUTES)."""
+        from .events import occurrences, short_location
+
+        mem = self.j.memory
+        default = self.j.settings.event_alert_minutes
+        biggest = max(default, mem._query("SELECT MAX(alert_minutes) AS m FROM events")[0]["m"] or 0)
+        local = self.now_local()
+        for o in occurrences(mem, local, local + timedelta(minutes=biggest + 1), self.tz):
+            minutes = o.alert_minutes if o.alert_minutes is not None else (None if o.all_day else default)
+            if minutes is None or minutes < 0 or (minutes == 0 and o.alert_minutes is None):
+                continue
+            if not (o.start - timedelta(minutes=minutes) <= local < o.start):
+                continue
+            if mem._query("SELECT 1 FROM event_alerts WHERE event_id=? AND occurrence=?", (o.event_id, o.key)):
+                continue
+            mem._exec("INSERT INTO event_alerts(event_id, occurrence) VALUES (?, ?)", (o.event_id, o.key))
+            await self._say(self._alert_text(o, local, short_location))
+
+    def _alert_text(self, o, local, short_location) -> str:
+        name = self.j.settings.user_name
+        left = o.start - local
+        if o.all_day:
+            days = (o.start.date() - local.date()).days
+            when = "tomorrow" if days == 1 else f"in {days} days" if days > 1 else "today"
+            return f"Pardon me, {name}. A heads-up: {o.title} is {when}."
+        mins = max(1, round(left.total_seconds() / 60))
+        when = f"in {mins} minute{'s' if mins != 1 else ''}" if mins < 90 else \
+            "at " + o.start.strftime("%I:%M %p").lstrip("0")
+        from .events import get_event
+        from .meetings import event_call_link
+
+        row = get_event(self.j.memory, o.event_id)
+        offer = " Shall I connect you?" if row and event_call_link(row["location"], row["notes"]) else ""
+        return f"Pardon me, {name}. {o.title}{short_location(o.location)} {when}.{offer}"
+
+    async def _followup(self, about: str) -> None:
+        reply = await self.j.brain.respond(
+            f"[Scheduled follow-up, not said by the user] Check in with the user about: {about}. "
+            "Ask briefly how it went, in one or two natural sentences.",
+            session=self.session, channel="voice",
+        )
+        if reply:
+            await self.announce(reply)
+
+    async def _run_routines(self) -> None:
+        local = self.now_local()
+        today = local.date()
+        for r in self.j.memory.routines(enabled_only=True):
+            if r["last_run"] == today.isoformat() or not runs_on(r, today):
+                continue
+            due = datetime.combine(today, parse_hhmm(r["time"]), self.tz)
+            if local < due:
+                continue
+            self.j.memory.update_routine(r["id"], last_run=today.isoformat())
+            if local - due > ROUTINE_GRACE:  # Jarvis was off at the time
+                continue
+            if r["kind"] == "briefing":
+                await self.briefing()
+            else:
+                await self._say(f"Pardon the interruption, {self.j.settings.user_name}. A reminder: {r['text']}.")
+
+    async def briefing(self) -> None:
+        held = self.j.memory.take_held()
+        extra = ("Also mention these, held overnight: " + "; ".join(held) + ". ") if held else ""
+        reply = await self.j.brain.respond(
+            "[Morning briefing, not said by the user] Give the user their morning briefing: greet them, "
+            "the weather (get_weather), and today's events and reminders from the agenda in your instructions. " + extra +
+            "Spoken, warm, under 70 words.",
+            session=self.session, channel="voice",
+        )
+        if reply:
+            await self.announce(reply)
+
+    # --- loop ----------------------------------------------------------------
+    async def run(self, interval: float = 5.0) -> None:
+        log.info("Scheduler running")
+        while True:
+            try:
+                await self.tick()
+            except Exception:
+                log.exception("scheduler tick failed")
+            await asyncio.sleep(interval)

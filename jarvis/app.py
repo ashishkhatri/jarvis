@@ -1,0 +1,62 @@
+"""Wiring: build every part of Jarvis from settings, in one place."""
+
+from __future__ import annotations
+
+import sys
+from dataclasses import dataclass, field
+
+from .approvals import ApprovalGate
+from .brain import Brain
+from .config import Settings, load_settings
+from .memory import Memory
+from .tools import ToolContext, ToolRegistry
+from .events import register_calendar_tools
+from .trackers import register_tracker_tools
+from .meetings import MicPause, register_meeting_tools
+from .routines import ensure_briefing, register_routine_tools
+from .thinking import load_profile
+from .tools.builtin import register_builtin_tools
+from .tools.deep import register_deep_tools
+from .tools.world import register_world_tools
+
+
+@dataclass
+class Jarvis:
+    settings: Settings
+    memory: Memory
+    registry: ToolRegistry
+    gate: ApprovalGate
+    brain: Brain
+    pause: MicPause = field(default_factory=MicPause)
+
+    def context(self, session: str = "default", channel: str = "text") -> ToolContext:
+        return ToolContext(memory=self.memory, settings=self.settings, session=session, channel=channel)
+
+
+def make_llm_client(settings: Settings):
+    from openai import AsyncOpenAI
+
+    return AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=settings.llm_timeout)
+
+
+def build(settings: Settings | None = None, client=None) -> Jarvis:
+    settings = settings or load_settings()
+    memory = Memory(settings.db_path)
+    memory.tidy_facts()
+    ensure_briefing(memory, settings)
+    registry = ToolRegistry()
+    register_builtin_tools(registry)
+    register_world_tools(registry)
+    register_routine_tools(registry)
+    register_calendar_tools(registry, memory)
+    pause = MicPause(ignore=tuple(x.strip() for x in settings.mic_pause_ignore.split(",")),
+                     enabled=settings.mic_pause)
+    if sys.platform == "win32":  # opening Zoom needs the PC; on the server this comes back with the PC helper
+        register_meeting_tools(registry, memory, pause)
+    register_tracker_tools(registry, memory)
+    gate = ApprovalGate(memory, registry)
+    client = client or make_llm_client(settings)
+    brain = Brain(settings, memory, registry, gate, client)
+    brain.profile = load_profile(settings)
+    register_deep_tools(registry, brain)
+    return Jarvis(settings, memory, registry, gate, brain, pause)

@@ -1,0 +1,552 @@
+"""Command line: `jarvis chat`, `jarvis serve`, `jarvis check`, and memory/approval helpers."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import logging
+import sys
+
+log = logging.getLogger(__name__)
+
+
+def _chat(args) -> None:
+    from .app import build
+
+    j = build()
+    print(f"Jarvis ({j.settings.llm_model} at {j.settings.llm_base_url}). Ctrl+C or 'quit' to exit.")
+    channel = "voice" if args.voice else "text"
+
+    from .scheduler import Scheduler
+
+    async def show(text: str) -> None:
+        print(f"\njarvis> {text}\nyou> ", end="", flush=True)
+
+    async def loop() -> None:
+        asyncio.create_task(Scheduler(j, announce=show, session=args.session).run())
+        while True:
+            try:
+                text = await asyncio.to_thread(input, "you> ")
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return
+            if text.strip().lower() in {"quit", "exit"}:
+                return
+            try:
+                async def notify(msg: str) -> None:
+                    print(f"jarvis> {msg}")
+
+                reply = await j.brain.respond(text, session=args.session, channel=channel, notify=notify)
+            except Exception as exc:
+                print(f"[error talking to the model: {exc}]")
+                continue
+            print(f"jarvis> {reply}")
+
+    asyncio.run(loop())
+
+
+def _serve(args) -> None:
+    """Run Jarvis without a room microphone: the phone app, reminders and push notifications."""
+    from .app import build
+    from .notify import make_notifier
+    from .scheduler import Scheduler
+    from .web import serve_web
+
+    j = build()
+    if args.host:
+        j.settings.host = args.host
+    if args.port:
+        j.settings.port = args.port
+    notifier = make_notifier(j.settings)
+    if notifier:
+        j.gate.notifier = notifier.approval
+
+    async def announce(text: str) -> None:
+        log.info("announcement: %s", text)
+        if notifier:
+            await notifier.announcement(text)
+
+    async def main() -> None:
+        await asyncio.gather(Scheduler(j, announce=announce, session="phone").run(), serve_web(j))
+
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+async def _context_length(j) -> str:
+    """Ask LM Studio how much context the loaded model has (LM Studio-specific endpoint)."""
+    import json as _json
+    import urllib.request
+
+    base = j.settings.llm_base_url.rstrip("/")
+    root = base[:-3] if base.endswith("/v1") else base
+    url = f"{root}/api/v0/models/{j.settings.llm_model}"
+    try:
+        data = await asyncio.to_thread(lambda: _json.loads(urllib.request.urlopen(url, timeout=10).read()))
+    except Exception as exc:
+        return f"unknown ({exc})"
+    loaded = data.get("loaded_context_length")
+    maxc = data.get("max_context_length")
+    if loaded and loaded < 16384:
+        return (f"{loaded} tokens -- TOO SMALL. In LM Studio set this model's Context Length to 32768 "
+                f"and reload it (max {maxc}).")
+    return f"{loaded or '?'} tokens loaded (max {maxc})"
+
+
+def _check(args) -> None:
+    """Prove the model link works, set up thinking control, and test tool calling."""
+    import time
+
+    from .app import build
+    from .thinking import probe, save_profile
+
+    j = build()
+
+    async def run() -> int:
+        from .meetings import apps_using_mic
+
+        using = apps_using_mic()
+        print("0. Apps using the microphone right now:", ", ".join(using) if using else "none")
+        if using:
+            print("   Jarvis stays quiet while these hold the mic. If one always does, add it to "
+                  "MIC_PAUSE_IGNORE in .env.")
+        print(f"1. Listing models at {j.settings.llm_base_url} ...")
+        try:
+            models = await j.brain.client.models.list()
+        except Exception as exc:
+            print(f"   FAILED: {exc}\n   Is LM Studio's server on and reachable?")
+            return 1
+        ids = [m.id for m in models.data]
+        print(f"   OK: {ids}")
+        if j.settings.llm_model not in ids:
+            print(f"   WARNING: LLM_MODEL={j.settings.llm_model!r} is not in that list. Copy the exact id into .env.")
+            return 1
+
+        print("   Context length:", await _context_length(j))
+        print(f"2. Finding how to switch thinking off per request for {j.settings.llm_model} ...")
+        profile = await probe(j.brain.client, j.settings)
+        save_profile(j.settings, profile)
+        j.brain.profile = profile
+        print(f"   Saved: method = {profile['method']}")
+
+        print("3. Asking for the time (should use the get_time tool, thinking off) ...")
+        start = time.monotonic()
+        reply = await j.brain.respond("What time is it?", session="selftest")
+        secs = time.monotonic() - start
+        used = any("get_time(" in r["content"] for r in j.memory._query(
+            "SELECT content FROM messages WHERE session='selftest' AND role='tool' ORDER BY id DESC LIMIT 3"))
+        print(f"   Reply in {secs:.1f} s: {reply}")
+        print("   OK: tool calling works." if used else "   WARNING: the model answered without using the tool.")
+
+        print("4. A normal conversational turn (thinking off) ...")
+        start = time.monotonic()
+        reply = await j.brain.respond("How are you today?", session="selftest")
+        print(f"   Reply in {time.monotonic() - start:.1f} s: {reply}")
+        return 0
+
+    sys.exit(asyncio.run(run()))
+
+
+def _voice_engines(settings):
+    from .voice.engines import Transcriber, WakeWordDetector, make_speaker
+
+    print("Loading wake word, speech-to-text and voice...")
+    wake = WakeWordDetector(settings.wake_model, settings.wake_threshold)
+    stt = Transcriber(settings.stt_model, settings.stt_device, settings.stt_compute)
+    tts = make_speaker(settings)
+    return wake, stt, tts
+
+
+def _voice(args) -> None:
+    """Talk to Jarvis with the PC's microphone and speakers."""
+    if args.list_devices:
+        from .voice.local import list_devices
+
+        print(list_devices())
+        return
+
+    from .app import build
+    from .voice.local import LocalEndpoint
+    from .voice.session import RoomSession
+
+    j = build()
+    s = j.settings
+    wake, stt, tts = _voice_engines(s)
+    stt.vocabulary = j.memory.vocabulary  # spell known names right ("Cimi", not "Simi")
+    from .config import _device
+
+    endpoint = LocalEndpoint(
+        name=args.room,
+        input_device=_device(args.input) if args.input is not None else s.audio_input,
+        output_device=_device(args.output) if args.output is not None else s.audio_output,
+        barge_in=s.barge_in,
+    )
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    hour = datetime.now(ZoneInfo(s.timezone)).hour
+    part = "morning" if hour < 12 else "afternoon" if hour < 18 else "evening"
+    greeting = f"Good {part}, {s.user_name}. All systems are online."
+    session = RoomSession(endpoint, j.brain, wake, stt, tts,
+                          followup_seconds=s.followup_seconds, greeting=greeting, pause=j.pause)
+    from .discord import make_discord_mute
+    from .scheduler import Scheduler
+
+    discord = make_discord_mute(s, on_change=j.pause.poke)
+    if discord:
+        j.pause.discord = discord
+        discord.start()
+    from .notify import make_notifier
+    from .web import serve_web
+
+    notifier = make_notifier(s)
+    if notifier:
+        j.gate.notifier = notifier.approval
+
+    async def announce(text: str) -> None:
+        await session.announce(text)        # spoken in the room
+        if notifier:
+            await notifier.announcement(text)  # and pushed to the phone
+
+    scheduler = Scheduler(j, announce=announce, session=session.session_id)
+
+    async def both() -> None:
+        loop = asyncio.get_running_loop()
+        default = loop.default_exception_handler
+
+        def quiet(loop, context):  # Windows noise when LM Studio closes a kept-alive connection
+            if isinstance(context.get("exception"), ConnectionResetError):
+                return
+            default(context)
+
+        loop.set_exception_handler(quiet)
+        await asyncio.gather(session.run(), scheduler.run(), serve_web(j, stt, tts))
+
+    print('Ready. Say "Hey Jarvis". Ctrl+C to stop.')
+    try:
+        asyncio.run(both())
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+def _discord(args) -> None:
+    """Check the Discord connection: authorize if needed, then show mute changes for a minute."""
+    import time
+
+    from .config import load_settings
+    from .discord import make_discord_mute
+
+    s = load_settings()
+    dm = make_discord_mute(s, on_change=lambda: print("  Discord is now",
+                                                       {True: "MUTED: Jarvis stays awake",
+                                                        False: "UNMUTED: Jarvis goes quiet if Discord holds the mic",
+                                                        None: "not connected"}[dm.muted]))
+    if dm is None:
+        print("DISCORD_CLIENT_ID and DISCORD_CLIENT_SECRET aren't set in .env.")
+        sys.exit(1)
+    print("Connecting to Discord. If a popup appears in Discord, click Authorize.")
+    dm.start()
+    for _ in range(60):
+        time.sleep(1)
+        if dm.status == "connected":
+            break
+    if dm.status != "connected":
+        print("Couldn't connect:", dm.status)
+        sys.exit(1)
+    print("Connected. Toggle mute in Discord a few times; watching for 60 seconds...")
+    time.sleep(60)
+    dm.stop()
+    print("Done.")
+
+
+BACKUP_FILES = ("jarvis.db", "pronunciations.json", "model_profile.json")
+
+
+def _backup(args) -> None:
+    """Save Jarvis's memory to one zip (safe while he's running), e.g. to move him to the server."""
+    import sqlite3
+    import tempfile
+    import zipfile
+    from pathlib import Path
+
+    from .config import load_settings
+
+    s = load_settings()
+    out = Path(args.file).resolve()
+    with tempfile.TemporaryDirectory() as tmp:
+        copy = Path(tmp) / "jarvis.db"
+        src = sqlite3.connect(s.db_path)
+        dst = sqlite3.connect(copy)
+        src.backup(dst)  # a consistent snapshot even mid-write
+        dst.close()
+        src.close()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+            z.write(copy, "jarvis.db")
+            for name in BACKUP_FILES[1:]:
+                if (s.data_dir / name).exists():
+                    z.write(s.data_dir / name, name)
+    print(f"Backed up to {out}")
+
+
+def _restore(args) -> None:
+    """Replace this Jarvis's memory with a backup zip. Stop the service first."""
+    import shutil
+    import zipfile
+    from pathlib import Path
+
+    from .config import load_settings
+
+    s = load_settings()
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(args.file) as z:
+        names = [n for n in z.namelist() if n in BACKUP_FILES]
+        if "jarvis.db" not in names:
+            print("That zip has no jarvis.db in it.")
+            sys.exit(1)
+        if s.db_path.exists():
+            keep = s.db_path.with_suffix(".db.before-restore")
+            shutil.copy2(s.db_path, keep)
+            print(f"Kept the old database as {keep}")
+        for suffix in ("-wal", "-shm"):
+            Path(str(s.db_path) + suffix).unlink(missing_ok=True)
+        for name in names:
+            z.extract(name, s.data_dir)
+    print(f"Restored {', '.join(names)} into {s.data_dir}")
+
+
+def _download_models(args) -> None:
+    """Fetch the speech models now, so the first spoken request isn't slow (used by the installer)."""
+    from .config import load_settings
+
+    s = load_settings()
+    print(f"Speech-to-text: {s.stt_model} ...")
+    from faster_whisper import WhisperModel
+
+    WhisperModel(s.stt_model, device=s.stt_device, compute_type=s.stt_compute)
+    if s.tts_engine == "kokoro":
+        from .voice.engines import download_kokoro
+
+        print("Voice: Kokoro ...")
+        download_kokoro(s.data_dir / "voices")
+    print("Models ready.")
+
+
+def _say(args) -> None:
+    """Speak a sentence through the PC speakers (tests the voice on its own)."""
+    from .config import load_settings
+    from .voice.engines import make_speaker
+    import sounddevice as sd
+
+    s = load_settings()
+    tts = make_speaker(s, voice=args.voice, speed=args.speed)
+    audio, rate = tts.synthesize(" ".join(args.text))
+    sd.play(audio, samplerate=rate, device=s.audio_output, blocking=True)
+
+
+def _audition(args) -> None:
+    """Play a sample in each British male Kokoro voice so you can pick one."""
+    from .config import load_settings
+    from .voice.engines import KOKORO_BRITISH_MALE, make_speaker
+    import sounddevice as sd
+
+    s = load_settings()
+    s.tts_engine = "kokoro"
+    for i, voice in enumerate(KOKORO_BRITISH_MALE, 1):
+        tts = make_speaker(s, voice=voice, speed=args.speed)
+        line = (f"Voice {i}, {voice.split('_')[1].title()}. Good evening, sir. Your four o'clock "
+                "has been moved to five, and I've taken the liberty of starting the kettle.")
+        print(f"{i}. {voice}")
+        audio, rate = tts.synthesize(line)
+        sd.play(audio, samplerate=rate, device=s.audio_output, blocking=True)
+
+
+def _hear(args) -> None:
+    """Record a few seconds from the PC mic and print what Whisper heard."""
+    from .config import load_settings
+    from .voice import SAMPLE_RATE
+    from .voice.engines import Transcriber
+    from .voice.endpointer import frame_dbfs
+    import sounddevice as sd
+
+    s = load_settings()
+    stt = Transcriber(s.stt_model, s.stt_device, s.stt_compute)
+    print(f"Recording {args.seconds} s... speak now.")
+    audio = sd.rec(int(args.seconds * SAMPLE_RATE), samplerate=SAMPLE_RATE, channels=1,
+                   dtype="int16", device=s.audio_input, blocking=True)[:, 0]
+    print(f"Level: {frame_dbfs(audio):.1f} dBFS (speech is usually -35 to -15)")
+    print(f"Heard: {stt.transcribe(audio)!r}")
+
+
+def _import_calendar(args) -> None:
+    from datetime import datetime
+    from pathlib import Path
+    from zoneinfo import ZoneInfo
+
+    from .config import load_settings
+    from .events import find_export, import_path
+    from .memory import Memory
+    from .routines import agenda_text
+
+    s = load_settings()
+    m = Memory(s.db_path)
+    tz = ZoneInfo(s.timezone)
+    if args.remove:
+        n = m._query("SELECT COUNT(*) AS n FROM events WHERE calendar=?", (args.remove,))[0]["n"]
+        m._exec("DELETE FROM events WHERE calendar=?", (args.remove,))
+        print(f"Removed {n} events from the calendar {args.remove!r}.")
+        return
+    project = Path.cwd()
+    path = Path(args.path) if args.path else find_export(
+        [project.parent, project, Path.home() / "Downloads"])
+    if not path or not path.exists():
+        print("No calendar export found. Put the Google .zip (or an .ics file) in the Jarvis folder.")
+        sys.exit(1)
+    print(f"Importing {path} ...")
+    for r in import_path(m, path, tz):
+        print(f"  {r['calendar']}: {r['events']} events ({r['repeating']} repeating), {r['skipped']} skipped")
+    print("Calendars now:", ", ".join(
+        f"{row['calendar']} ({row['n']})" for row in
+        m._query("SELECT calendar, COUNT(*) AS n FROM events GROUP BY calendar")))
+    today = datetime.now(tz).date()
+    print("\nThe next 7 days:")
+    print(agenda_text(m, tz, today, 7, today))
+
+
+def _facts(args) -> None:
+    from .config import load_settings
+    from .memory import Memory
+
+    m = Memory(load_settings().db_path)
+    if args.add:
+        print(f"Added fact #{m.add_fact(' '.join(args.add))}")
+    elif args.remove is not None:
+        print("Removed." if m.remove_fact(args.remove) else "No such fact.")
+    for f in m.list_facts():
+        print(f"#{f['id']}: {f['text']}")
+
+
+def _approvals(args) -> None:
+    from .app import build
+
+    j = build()
+    if args.approve is not None:
+        print(asyncio.run(j.gate.approve(args.approve, j.context())))
+    elif args.deny is not None:
+        print(j.gate.deny(args.deny))
+    for r in j.memory.pending_approvals():
+        print(f"#{r['id']} {r['tool']} {r['args']} (requested {r['created']})")
+
+
+LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s: %(message)s"
+
+
+def _no_quick_edit() -> None:
+    """Windows: clicking in the console starts text selection, which freezes all output until
+    Esc is pressed. Turn that off for this window so the log keeps flowing."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        k32 = ctypes.windll.kernel32
+        handle = k32.GetStdHandle(-10)  # console input
+        mode = ctypes.c_uint32()
+        if k32.GetConsoleMode(handle, ctypes.byref(mode)):
+            k32.SetConsoleMode(handle, (mode.value & ~0x0040) | 0x0080)  # QuickEdit off, extended flags on
+    except Exception:
+        pass
+
+
+def _log_to_file() -> None:
+    """Also write the log straight to data/jarvis.log, so it never depends on the console."""
+    from logging.handlers import RotatingFileHandler
+
+    from .config import load_settings
+
+    try:
+        path = load_settings().data_dir / "jarvis.log"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        h = RotatingFileHandler(path, maxBytes=5_000_000, backupCount=3, encoding="utf-8")
+        h.setFormatter(logging.Formatter(LOG_FORMAT))
+        logging.getLogger().addHandler(h)
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Couldn't open the log file: %s", exc)
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format=LOG_FORMAT)
+    _no_quick_edit()
+    p = argparse.ArgumentParser(prog="jarvis")
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    c = sub.add_parser("chat", help="Talk to Jarvis in the terminal")
+    c.add_argument("--session", default="default")
+    c.add_argument("--voice", action="store_true", help="Reply as if speaking (short)")
+    c.set_defaults(func=_chat)
+
+    s = sub.add_parser("serve", help="Run the HTTP API")
+    s.add_argument("--host")
+    s.add_argument("--port", type=int)
+    s.set_defaults(func=_serve)
+
+    k = sub.add_parser("check", help="Test the link to the model and tool calling")
+    k.set_defaults(func=_check)
+
+    v = sub.add_parser("voice", help="Talk to Jarvis with the PC mic and speakers")
+    v.add_argument("--room", default="pc", help="Name of this room")
+    v.add_argument("--input", help="Microphone (name or index, see --list-devices)")
+    v.add_argument("--output", help="Speakers (name or index)")
+    v.add_argument("--list-devices", action="store_true")
+    v.set_defaults(func=_voice)
+
+    sy = sub.add_parser("say", help="Speak a sentence through the speakers")
+    sy.add_argument("text", nargs="+")
+    sy.add_argument("--voice")
+    sy.add_argument("--speed", type=float)
+    sy.set_defaults(func=_say)
+
+    au = sub.add_parser("audition", help="Hear each British voice and pick one")
+    au.add_argument("--speed", type=float, default=1.1)
+    au.set_defaults(func=_audition)
+
+    h = sub.add_parser("hear", help="Record from the mic and print what was heard")
+    h.add_argument("--seconds", type=float, default=5)
+    h.set_defaults(func=_hear)
+
+    f = sub.add_parser("facts", help="List, add or remove key facts")
+    f.add_argument("--add", nargs="+")
+    f.add_argument("--remove", type=int)
+    f.set_defaults(func=_facts)
+
+    bk = sub.add_parser("backup", help="Save memory to a zip (safe while running)")
+    bk.add_argument("file", nargs="?", default="jarvis-backup.zip")
+    bk.set_defaults(func=_backup)
+    rs = sub.add_parser("restore", help="Replace memory with a backup zip (stop Jarvis first)")
+    rs.add_argument("file")
+    rs.set_defaults(func=_restore)
+    dm = sub.add_parser("download-models", help="Fetch the speech models now")
+    dm.set_defaults(func=_download_models)
+
+    dc = sub.add_parser("discord", help="Connect to Discord and show mute changes (setup check)")
+    dc.set_defaults(func=_discord)
+
+    ic = sub.add_parser("import-calendar", help="Import a Google calendar export (.zip) or .ics file")
+    ic.add_argument("path", nargs="?", help="File to import (default: newest export in the Jarvis folder)")
+    ic.add_argument("--remove", metavar="CALENDAR", help="Delete every event from this calendar instead")
+    ic.set_defaults(func=_import_calendar)
+
+    a = sub.add_parser("approvals", help="List, approve or deny pending actions")
+    a.add_argument("--approve", type=int)
+    a.add_argument("--deny", type=int)
+    a.set_defaults(func=_approvals)
+
+    args = p.parse_args()
+    if args.cmd in ("voice", "chat", "serve"):
+        _log_to_file()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

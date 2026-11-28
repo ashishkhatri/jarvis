@@ -1,0 +1,9 @@
+.env
+data/
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+*.log
+jarvis-backup.zip
+*.db.before-restore

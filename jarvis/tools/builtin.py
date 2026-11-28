@@ -1,0 +1,187 @@
+"""First tools: time, memory, reminders."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from zoneinfo import ZoneInfo
+
+from . import ToolContext, ToolRegistry
+
+
+def _local_now(ctx: ToolContext) -> datetime:
+    return datetime.now(ZoneInfo(ctx.settings.timezone))
+
+
+def register_builtin_tools(registry: ToolRegistry) -> None:
+    @registry.register(
+        "get_time",
+        "Get the current local date, time and day of the week.",
+    )
+    def get_time(ctx: ToolContext) -> str:
+        now = _local_now(ctx)
+        return now.strftime("%A %d %B %Y, %H:%M (%Z)")
+
+    @registry.register(
+        "remember",
+        "Save something worth keeping about the user or their life. Use always=true only "
+        "for short, lasting facts (name, family, preferences, routines) that should be "
+        "known in every conversation; everything else is a normal note.",
+        {
+            "type": "object",
+            "properties": {
+                "text": {"type": "string", "description": "The thing to remember, as a full sentence."},
+                "always": {"type": "boolean", "description": "Lasting key fact about the user.", "default": False},
+            },
+            "required": ["text"],
+        },
+    )
+    def remember(ctx: ToolContext, text: str, always: bool = False) -> str:
+        if always:
+            fid = ctx.memory.add_fact(text)
+            return f"Saved as key fact #{fid}."
+        nid = ctx.memory.add_note(text)
+        return f"Saved as note #{nid}."
+
+    @registry.register(
+        "recall",
+        "Search everything saved about the user (key facts and notes). Use before saying you don't "
+        "know something.",
+        {
+            "type": "object",
+            "properties": {"query": {"type": "string", "description": "What to look for."}},
+            "required": ["query"],
+        },
+    )
+    def recall(ctx: ToolContext, query: str) -> str:
+        facts = ctx.memory.search_facts(query)
+        rows = ctx.memory.search_notes(query, limit=5)
+        out = [f"Key fact: {f['text']}" for f in facts]
+        out += [f"Note #{r['id']} ({r['created'][:10]}): {r['text']}" for r in rows]
+        if not out:
+            return ("Nothing matching that in notes. Your key facts (in your instructions) still stand; "
+                    "check them before saying you don't know.")
+        return "\n".join(out)
+
+    @registry.register(
+        "forget",
+        "Delete saved notes by their ids (get ids from recall). Deleting more than 3 notes "
+        "at once needs the user's approval.",
+        {
+            "type": "object",
+            "properties": {
+                "note_ids": {"type": "array", "items": {"type": "integer"}},
+            },
+            "required": ["note_ids"],
+        },
+        needs_approval=lambda args: len(args.get("note_ids", [])) > 3,
+    )
+    def forget(ctx: ToolContext, note_ids: list[int]) -> str:
+        deleted = [i for i in note_ids if ctx.memory.delete_note(int(i))]
+        missing = sorted(set(note_ids) - set(deleted))
+        msg = f"Deleted {len(deleted)} note(s)."
+        if missing:
+            msg += f" Not found: {missing}."
+        return msg
+
+    @registry.register(
+        "set_reminder",
+        "Schedule a reminder. 'when' is a local date and time in ISO format, e.g. "
+        "2026-11-26T15:00. Work it out from the current time for relative requests "
+        "like 'in 20 minutes'.",
+        {
+            "type": "object",
+            "properties": {
+                "when": {"type": "string", "description": "Local time, ISO 8601, e.g. 2026-11-26T15:00"},
+                "text": {"type": "string", "description": "What to remind the user about."},
+            },
+            "required": ["when", "text"],
+        },
+    )
+    def set_reminder(ctx: ToolContext, when: str, text: str) -> str:
+        tz = ZoneInfo(ctx.settings.timezone)
+        try:
+            due = datetime.fromisoformat(when)
+        except ValueError:
+            return f"Could not read the time {when!r}. Use ISO format like 2026-11-26T15:00."
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=tz)
+        if due <= datetime.now(tz):
+            return "That time has already passed. Ask the user for a future time."
+        rid = ctx.memory.add_reminder(due.astimezone(timezone.utc).isoformat(timespec="seconds"), text)
+        local = due.astimezone(tz).strftime("%A %H:%M")
+        return f"Reminder #{rid} set for {local}."
+
+    @registry.register(
+        "schedule_followup",
+        "Plan to check in with the user later about something they mentioned (an interview, "
+        "a doctor's appointment, a delivery, a trip). 'when' is a local ISO time shortly after "
+        "the event ends. Do this without being asked; don't tell the user unless they ask.",
+        {
+            "type": "object",
+            "properties": {
+                "when": {"type": "string", "description": "Local time, ISO 8601"},
+                "about": {"type": "string", "description": "What to ask about, e.g. 'the job interview at Acme'"},
+            },
+            "required": ["when", "about"],
+        },
+    )
+    def schedule_followup(ctx: ToolContext, when: str, about: str) -> str:
+        tz = ZoneInfo(ctx.settings.timezone)
+        try:
+            due = datetime.fromisoformat(when)
+        except ValueError:
+            return f"Could not read the time {when!r}."
+        if due.tzinfo is None:
+            due = due.replace(tzinfo=tz)
+        if due <= datetime.now(tz):
+            return "That time has passed; no follow-up scheduled."
+        fid = ctx.memory.add_reminder(due.astimezone(timezone.utc).isoformat(timespec="seconds"), about, kind="followup")
+        return f"Follow-up #{fid} scheduled for {due.astimezone(tz).strftime('%A %H:%M')}."
+
+    @registry.register(
+        "list_reminders",
+        "List upcoming reminders.",
+    )
+    def list_reminders(ctx: ToolContext) -> str:
+        tz = ZoneInfo(ctx.settings.timezone)
+        rows = ctx.memory.pending_reminders()
+        if not rows:
+            return "No upcoming reminders."
+        out = []
+        for r in rows:
+            due = datetime.fromisoformat(r["due_utc"]).astimezone(tz)
+            out.append(f"#{r['id']} {due.strftime('%a %d %b %H:%M')}: {r['text']}")
+        return "\n".join(out)
+
+    @registry.register(
+        "cancel_reminder",
+        "Cancel a reminder by its id (get ids from list_reminders).",
+        {
+            "type": "object",
+            "properties": {"reminder_id": {"type": "integer"}},
+            "required": ["reminder_id"],
+        },
+    )
+    def cancel_reminder(ctx: ToolContext, reminder_id: int) -> str:
+        ok = ctx.memory.set_reminder_status(int(reminder_id), "cancelled")
+        return f"Reminder #{reminder_id} cancelled." if ok else f"No reminder #{reminder_id}."
+
+    @registry.register(
+        "set_pronunciation",
+        "Save how to say a word out loud when the user corrects your pronunciation (names "
+        "especially). 'spoken' is a phonetic respelling, e.g. word='Ashish', spoken='A-sheesh'. "
+        "It is used for every future spoken reply.",
+        {
+            "type": "object",
+            "properties": {
+                "word": {"type": "string"},
+                "spoken": {"type": "string", "description": "Phonetic respelling to say instead"},
+            },
+            "required": ["word", "spoken"],
+        },
+    )
+    def set_pronunciation(ctx: ToolContext, word: str, spoken: str) -> str:
+        from ..voice.engines import Pronunciations
+
+        Pronunciations(ctx.settings.data_dir / "pronunciations.json").set(word, spoken)
+        return f"From now on '{word}' will be said as '{spoken}'."

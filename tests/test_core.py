@@ -1,0 +1,348 @@
+"""Tests for the Jarvis core using a scripted fake model (no LM Studio needed).
+
+Run:  uv run --extra dev pytest -q
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from types import SimpleNamespace as NS
+
+from jarvis.app import build
+from jarvis.brain import clean_reply
+from jarvis.config import Settings
+
+
+class FakeClient:
+    """Mimics openai.AsyncOpenAI: returns scripted responses in order and records requests."""
+
+    def __init__(self, script):
+        self.script = list(script)
+        self.requests = []
+        self.chat = NS(completions=NS(create=self._create))
+        self.models = NS(list=self._list)
+
+    async def _create(self, **kwargs):
+        self.requests.append(kwargs)
+        step = self.script.pop(0)
+        if isinstance(step, str):
+            msg = NS(content=step, tool_calls=None)
+        else:  # list of (name, args) tool calls
+            calls = [
+                NS(id=f"call_{i}", function=NS(name=name, arguments=json.dumps(args)))
+                for i, (name, args) in enumerate(step)
+            ]
+            msg = NS(content=None, tool_calls=calls)
+        return NS(choices=[NS(message=msg)])
+
+    async def _list(self):
+        return NS(data=[NS(id="fake-model")])
+
+
+def make(tmp_path, script):
+    persona = tmp_path / "persona.md"
+    persona.write_text("You are Jarvis. Address the user as {user_name}.")
+    s = Settings(data_dir=tmp_path, persona_path=persona, llm_model="fake-model", user_name="sir")
+    client = FakeClient(script)
+    return build(s, client=client), client
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_plain_reply_and_history(tmp_path):
+    j, client = make(tmp_path, ["Good evening, sir.", "Still here, sir."])
+    assert run(j.brain.respond("Hello")) == "Good evening, sir."
+    run(j.brain.respond("You there?"))
+    sent = client.requests[1]["messages"]
+    # system, previous user, previous assistant, new user
+    assert [m["role"] for m in sent] == ["system", "user", "assistant", "user"]
+    assert "Address the user as sir" in sent[0]["content"]
+
+
+def test_tool_call_loop(tmp_path):
+    j, client = make(tmp_path, [[("get_time", {})], "It's teatime, sir."])
+    reply = run(j.brain.respond("What time is it?"))
+    assert reply == "It's teatime, sir."
+    second = client.requests[1]["messages"]
+    assert second[-2]["role"] == "assistant" and second[-2]["tool_calls"][0]["function"]["name"] == "get_time"
+    assert second[-1]["role"] == "tool" and "20" in second[-1]["content"]  # contains a year
+
+
+def test_memory_persists_across_restart(tmp_path):
+    j, _ = make(tmp_path, [[("remember", {"text": "Sister's birthday is March 3", "always": False})], "Noted."])
+    run(j.brain.respond("Remember my sister's birthday is March 3"))
+    j.memory.close()
+    # "Restart": a fresh Jarvis on the same data folder.
+    j2, _ = make(tmp_path, [[("recall", {"query": "sister birthday"})], "March the 3rd, sir."])
+    run(j2.brain.respond("When is my sister's birthday?"))
+    tool_log = j2.memory._query("SELECT content FROM messages WHERE role='tool' ORDER BY id DESC LIMIT 1")
+    assert "March 3" in tool_log[0]["content"]
+
+
+def test_key_facts_in_prompt(tmp_path):
+    j, client = make(tmp_path, [[("remember", {"text": "User's name is Ash", "always": True})], "Noted.", "Hello Ash."])
+    run(j.brain.respond("My name is Ash"))
+    run(j.brain.respond("Hi"))
+    assert "User's name is Ash" in client.requests[-1]["messages"][0]["content"]
+
+
+def test_approval_gate_holds_bulk_forget(tmp_path):
+    j, _ = make(tmp_path, [[("forget", {"note_ids": [1, 2, 3, 4]})], "Waiting for your approval, sir."])
+    for i in range(4):
+        j.memory.add_note(f"note {i}")
+    run(j.brain.respond("Forget all my notes"))
+    # Nothing deleted yet.
+    assert j.memory.get_note(1) is not None
+    pending = j.memory.pending_approvals()
+    assert len(pending) == 1 and pending[0]["tool"] == "forget"
+    # Approve -> runs.
+    result = run(j.gate.approve(pending[0]["id"], j.context()))
+    assert "Deleted 4" in result and j.memory.get_note(1) is None
+    # Can't approve twice.
+    assert "already approved" in run(j.gate.approve(pending[0]["id"], j.context()))
+
+
+def test_small_forget_runs_without_approval(tmp_path):
+    j, _ = make(tmp_path, [[("forget", {"note_ids": [1]})], "Done."])
+    j.memory.add_note("old note")
+    run(j.brain.respond("Forget note 1"))
+    assert j.memory.get_note(1) is None and not j.memory.pending_approvals()
+
+
+def test_reminder_set_and_list(tmp_path):
+    j, _ = make(tmp_path, [[("set_reminder", {"when": "2099-01-01T09:00", "text": "Call the vet"})], "Done."])
+    run(j.brain.respond("Remind me to call the vet"))
+    rows = j.memory.pending_reminders()
+    assert len(rows) == 1 and rows[0]["text"] == "Call the vet"
+    assert rows[0]["due_utc"].startswith("2099-01-01T15:00")  # 09:00 Chicago = 15:00 UTC
+
+
+def test_bad_tool_input_does_not_crash(tmp_path):
+    j, client = make(tmp_path, [[("no_such_tool", {})], [("set_reminder", {"text": "x"})], "Sorry, sir."])
+    assert run(j.brain.respond("do something odd")) == "Sorry, sir."
+    tool_msgs = [m for m in client.requests[2]["messages"] if m["role"] == "tool"]
+    assert "no tool called" in tool_msgs[0]["content"] and "wrong arguments" in tool_msgs[1]["content"]
+
+
+def test_runaway_tool_loop_stops(tmp_path):
+    j, _ = make(tmp_path, [[("get_time", {})]] * 10)
+    reply = run(j.brain.respond("loop"))
+    assert "circles" in reply
+
+
+def test_clean_reply_strips_thinking():
+    assert clean_reply("<think>hmm</think> Yes, sir.") == "Yes, sir."
+    assert clean_reply("half a thought</think>Done.") == "Done."
+
+
+def test_thinking_off_sent_on_normal_turns_and_on_for_think_deeply(tmp_path):
+    j, client = make(tmp_path, [[("think_deeply", {"problem": "Plan a week of meals"})],
+                                "<think>lots</think>Monday: pasta...", "Here's your plan, sir."])
+    j.brain.profile = {"think_off": {"reasoning_effort": "none"}, "think_on": {"reasoning_effort": "high"}}
+    notes = []
+
+    async def notify(msg):
+        notes.append(msg)
+
+    reply = run(j.brain.respond("Plan my meals", notify=notify))
+    assert reply == "Here's your plan, sir."
+    assert client.requests[0]["extra_body"] == {"reasoning_effort": "none"}   # normal turn
+    assert client.requests[1]["extra_body"] == {"reasoning_effort": "high"}   # the reasoner
+    assert client.requests[1]["max_tokens"] == j.settings.llm_think_max_tokens
+    assert notes and "think" in notes[0].lower()
+    tool_msg = [m for m in client.requests[2]["messages"] if m["role"] == "tool"][0]
+    assert tool_msg["content"] == "Monday: pasta..."
+
+
+def test_probe_finds_working_switch(tmp_path):
+    from jarvis.thinking import probe
+
+    class ProbeClient(FakeClient):
+        async def _create(self, **kwargs):
+            self.requests.append(kwargs)
+            extra = kwargs.get("extra_body") or {}
+            off = extra.get("chat_template_kwargs", {}).get("enable_thinking") is False
+            if "reasoning" in extra:
+                raise ValueError("does not support reasoning configuration")
+            msg = NS(content="ready", tool_calls=None, reasoning_content=None if off else "hmm")
+            return NS(choices=[NS(message=msg)])
+
+    s = Settings(data_dir=tmp_path, llm_model="m")
+    profile = run(probe(ProbeClient([]), s, report=lambda *_: None))
+    assert profile["method"] == "chat_template_kwargs"
+    assert profile["think_on"] == {"chat_template_kwargs": {"enable_thinking": True}}
+
+
+def test_probe_finds_on_switch_when_off_by_default(tmp_path):
+    from jarvis.thinking import probe
+
+    class OffByDefault(FakeClient):
+        async def _create(self, **kwargs):
+            extra = kwargs.get("extra_body") or {}
+            on = extra.get("reasoning_effort") == "high"
+            return NS(choices=[NS(message=NS(content="5:15pm", tool_calls=None,
+                                             reasoning_content="working it out" if on else None))])
+
+    s = Settings(data_dir=tmp_path, llm_model="m")
+    profile = run(probe(OffByDefault([]), s, report=lambda *_: None))
+    assert profile["method"] == "reasoning_effort"
+    assert profile["think_on"] == {"reasoning_effort": "high"}
+    assert profile["think_off"] == {"reasoning_effort": "none"}
+
+
+def test_promise_without_tool_is_sent_back(tmp_path):
+    j, client = make(tmp_path, [
+        "Understood, sir. I'll set a daily reminder for 9:30.",              # empty promise
+        [("set_reminder", {"when": "2099-01-01T09:30", "text": "Meeting"})],  # follows through
+        "Done, sir. Reminder set for 9:30.",
+    ])
+    reply = run(j.brain.respond("Remind me at 9:30 about my meeting"))
+    assert reply == "Done, sir. Reminder set for 9:30."
+    assert any("no tool was called" in m.get("content", "") for m in client.requests[-1]["messages"])
+    assert len(j.memory.pending_reminders()) == 1
+
+
+def test_promise_check_only_once_and_not_after_tools(tmp_path):
+    j, client = make(tmp_path, ["I'll remember that, sir.", "I can't do that, sir."])
+    assert run(j.brain.respond("x")) == "I can't do that, sir."   # nudged once, then accepted
+    (tmp_path / "b").mkdir()
+    j2, client2 = make(tmp_path / "b", [[("get_time", {})], "Noted, it's teatime."])
+    assert run(j2.brain.respond("time?")) == "Noted, it's teatime."  # a tool ran: no nudge
+    assert len(client2.requests) == 2
+
+
+def test_schedule_is_in_the_prompt(tmp_path):
+    j, client = make(tmp_path, ["Yes, sir."])
+    j.memory.add_routine("reminder", "Daily meeting", "09:30", "mon,tue,wed,thu,fri")
+    j.memory.add_reminder("2099-01-01T15:00:00+00:00", "Call the vet")
+    run(j.brain.respond("What's on?"))
+    system = client.requests[0]["messages"][0]["content"]
+    assert "Daily meeting, 09:30 on weekdays" in system and "Morning briefing" in system
+    assert "Call the vet" in system
+
+
+def test_truncation_warning(tmp_path, caplog):
+    j, client = make(tmp_path, ["Hello, sir."])
+    orig = client._create
+
+    async def create_with_usage(**kw):
+        resp = await orig(**kw)
+        resp.usage = NS(prompt_tokens=50)  # server read far less than we sent
+        return resp
+
+    client.chat.completions.create = create_with_usage
+    with caplog.at_level("WARNING"):
+        run(j.brain.respond("Hi"))
+    assert "context length" in caplog.text.lower()
+
+
+def test_spoken_yes_approves_and_no_denies(tmp_path):
+    from jarvis.brain import yes_or_no
+    assert yes_or_no("Yes.") == "yes" and yes_or_no("Jarvis, go ahead") == "yes"
+    assert yes_or_no("No, leave it") == "no" and yes_or_no("what's the weather") is None
+    j, client = make(tmp_path, [[("forget", {"note_ids": [1, 2, 3, 4]})], "Delete four notes? Yes or no?",
+                                "Done, sir.", [("forget", {"note_ids": [1, 2, 3, 4]})], "Shall I?",
+                                "Very good, sir."])
+    for i in range(4):
+        j.memory.add_note(f"note {i}")
+    run(j.brain.respond("forget those four notes", session="room:pc", channel="voice"))
+    assert j.memory.pending_approvals()
+    assert run(j.brain.respond("Yes.", session="room:pc", channel="voice")) == "Done, sir."
+    assert not j.memory.pending_approvals() and j.memory.get_note(1) is None
+    assert "the user approved" in client.requests[-1]["messages"][-1]["content"]
+    for i in range(4):
+        j.memory.add_note(f"again {i}")
+    run(j.brain.respond("forget them", session="room:pc", channel="voice"))
+    run(j.brain.respond("No.", session="room:pc", channel="voice"))
+    assert not j.memory.pending_approvals()
+    assert j.memory.get_approval(2)["status"] == "denied"
+
+
+def test_spoken_reply_with_markdown_is_redone(tmp_path):
+    j, client = make(tmp_path, ["Your day:\n1. **Stand-up** (9:30)\n2. Lunch",
+                                "At nine thirty you have stand-up, then lunch."])
+    reply = run(j.brain.respond("my day?", channel="voice"))
+    assert reply == "At nine thirty you have stand-up, then lunch."
+    assert "format check" in client.requests[-1]["messages"][-1]["content"]
+
+
+def test_promise_guard_catches_present_tense_actions():
+    from jarvis.brain import _PROMISE
+    for said in ["Joining the Stand-up call again, sir.", "I'll try the call again.",
+                 "Let me do that now.", "Connecting you now, sir."]:
+        assert _PROMISE.search(said), said
+    for said in ["At 9:30 you have stand-up on Zoom.", "Board games at 6 this evening."]:
+        assert not _PROMISE.search(said), said
+
+
+def test_past_tense_claims_without_a_tool_are_caught():
+    from jarvis.brain import _PROMISE
+    for said in ["Saved, sir: Tiger, Xavier, and Nila the cats.", "Done, sir.", "Reminder set for six."]:
+        assert _PROMISE.search(said), said
+    assert not _PROMISE.search("You have stand-up at 9:30 and board games at six.")
+
+
+def test_vocabulary_lists_known_names(tmp_path):
+    j, _ = make(tmp_path, [])
+    j.memory.add_fact("The user's dog is named Cimi.")
+    j.memory.add_fact("The user's wife is Julie.")
+    j.memory.add_note("Cats: Tiger, Xavier and Nila. Bird: Bilbo Baggins. On Monday we visit Pearland.")
+    names = j.memory.vocabulary()
+    assert names[:2] == ["Cimi", "Julie"]
+    assert {"Tiger", "Xavier", "Nila", "Bilbo", "Baggins", "Pearland"} <= set(names)
+    assert "The" not in names and "Monday" not in names
+
+
+def test_relevant_notes_are_put_in_front_of_the_model(tmp_path):
+    j, client = make(tmp_path, ["Cimi's next dose is at 10:36 PM, sir."])
+    j.memory.add_note("The user's dog is named Cimi. Cimi takes medicine four times a day.")
+    j.memory.add_note("The boiler was serviced in March.")
+    run(j.brain.respond("when is Cimi supposed to get her medicine?"))
+    system = client.requests[-1]["messages"][0]["content"]
+    assert "Notes that may be relevant" in system and "dog is named Cimi" in system
+    assert "boiler" not in system
+
+
+def test_simple_past_claims_without_a_tool_are_caught():
+    from jarvis.brain import _PROMISE
+    assert _PROMISE.search("I checked the agenda and my notes, sir, and there's no Cimi there.")
+
+
+def test_duplicate_facts_merge_and_recall_searches_facts(tmp_path):
+    j, _ = make(tmp_path, [])
+    m = j.memory
+    m._exec("INSERT INTO facts(text, created) VALUES ('The user has a pet named Tiger.', 'x')")
+    m._exec("INSERT INTO facts(text, created) VALUES ('The user''s wife is Julie.', 'x')")
+    m._exec("INSERT INTO facts(text, created) VALUES ('The user has a cat named Tiger.', 'y')")
+    assert m.tidy_facts() == 1
+    assert [f["text"] for f in m.list_facts()] == ["The user's wife is Julie.", "The user has a cat named Tiger."]
+    m.add_fact("The user has a bird named Bilbo.")
+    m.add_fact("The user has a bird named Bilbo (short for Bilbo Baggins).")
+    assert len(m.list_facts()) == 3
+    m.add_fact("Julie's birthday is May 3.")           # same name, different fact: kept
+    assert len(m.list_facts()) == 4
+    out = run(j.registry.get("recall").run(j.context(), {"query": "household pets"}))
+    assert "Key fact: The user has a cat named Tiger." in out and "Bilbo" in out
+
+
+def test_backup_and_restore_roundtrip(tmp_path, monkeypatch):
+    import argparse
+    from jarvis import cli
+    from jarvis.memory import Memory
+    src_dir, dst_dir = tmp_path / "pc", tmp_path / "server"
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(src_dir))
+    src = Memory(src_dir / "jarvis.db")
+    src.add_fact("The user's wife is Julie.")
+    (src_dir / "pronunciations.json").write_text('{"Ashish": "a-sheesh"}')
+    zip_path = tmp_path / "b.zip"
+    cli._backup(argparse.Namespace(file=str(zip_path)))
+    monkeypatch.setenv("JARVIS_DATA_DIR", str(dst_dir))
+    old = Memory(dst_dir / "jarvis.db")
+    old.add_fact("placeholder")
+    old._db.close()                       # the service is stopped before a restore
+    cli._restore(argparse.Namespace(file=str(zip_path)))
+    assert [f["text"] for f in Memory(dst_dir / "jarvis.db").list_facts()] == ["The user's wife is Julie."]
+    assert (dst_dir / "pronunciations.json").exists() and (dst_dir / "jarvis.db.before-restore").exists()

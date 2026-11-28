@@ -1,0 +1,135 @@
+"""Settings, read from environment variables (and a .env file if present)."""
+
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+
+@dataclass
+class Settings:
+    llm_base_url: str = "http://localhost:1234/v1"
+    llm_api_key: str = "lm-studio"
+    llm_model: str = "qwen3.6-35b-a3b"
+    llm_temperature: float = 0.6
+    llm_extra_body: dict = field(default_factory=dict)
+    llm_max_tokens: int = 600        # caps runaway "thinking"
+    llm_timeout: float = 60.0        # seconds before giving up on the model
+    llm_think_max_tokens: int = 6000 # budget for think_deeply
+    llm_think_timeout: float = 240.0
+
+    timezone: str = "America/Chicago"
+    data_dir: Path = Path("./data")
+    persona_path: Path = Path("./persona.md")
+    user_name: str = "sir"
+
+    host: str = "0.0.0.0"
+    port: int = 8000
+
+    # Voice
+    stt_model: str = "small.en"        # faster-whisper model
+    stt_device: str = "cpu"            # cpu | cuda
+    stt_compute: str = "int8"          # int8 on CPU, float16 on GPU
+    tts_engine: str = "kokoro"          # kokoro (natural) | piper (lighter)
+    tts_voice: str = "bm_george"        # Kokoro: bm_george, bm_lewis, bm_daniel, bm_fable
+    tts_speed: float = 1.1
+    wake_model: str = "hey_jarvis"
+    wake_threshold: float = 0.5
+    followup_seconds: float = 20.0
+    mic_pause: bool = True                             # go quiet while another app uses the mic
+    mic_pause_ignore: str = ""                         # comma-separated app names that don't count
+    discord_client_id: str = ""                        # stay awake while muted in Discord
+    discord_client_secret: str = ""
+    web_password: str = ""                             # the phone app is off until this is set
+    web_public_url: str = ""                           # e.g. https://jarvis.example.com
+    ntfy_url: str = ""                                 # push notifications (self-hosted ntfy)
+    ntfy_topic: str = ""
+    ntfy_token: str = ""
+    barge_in: bool = True                              # say "Hey Jarvis" while he talks to cut in
+    audio_input: str | int | None = None   # sounddevice device name or index; None = default
+    audio_output: str | int | None = None
+
+    # Proactive behaviour
+    event_alert_minutes: int = 10                      # spoken heads-up before timed events (0 = off)
+    briefing_time: str = "07:30"                       # local time, HH:MM
+    briefing_days: str = "mon,tue,wed,thu,fri"         # or "daily", or "" to turn off
+    quiet_start: str = "22:00"                         # Jarvis's own initiatives wait until
+    quiet_end: str = "07:00"                           # quiet hours end (your reminders don't)
+
+    # How many recent messages (user + assistant) go into each prompt.
+    history_messages: int = 12
+    # Safety stop for tool-calling loops.
+    max_tool_rounds: int = 5
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "jarvis.db"
+
+
+def _device(value: str | None) -> str | int | None:
+    """Audio device from .env: blank = system default, a number = index, else a name."""
+    if value is None or not value.strip():
+        return None
+    value = value.strip()
+    return int(value) if value.isdigit() else value
+
+
+def load_settings(env_file: str | None = None) -> Settings:
+    load_dotenv(env_file or ".env")
+    env = os.environ
+
+    extra_raw = env.get("LLM_EXTRA_BODY", "").strip()
+    try:
+        extra = json.loads(extra_raw) if extra_raw else {}
+    except json.JSONDecodeError as exc:
+        raise SystemExit(f"LLM_EXTRA_BODY is not valid JSON: {exc}") from exc
+
+    s = Settings(
+        llm_base_url=env.get("LLM_BASE_URL", Settings.llm_base_url),
+        llm_api_key=env.get("LLM_API_KEY", Settings.llm_api_key),
+        llm_model=env.get("LLM_MODEL", Settings.llm_model),
+        llm_temperature=float(env.get("LLM_TEMPERATURE", Settings.llm_temperature)),
+        llm_extra_body=extra,
+        llm_max_tokens=int(env.get("LLM_MAX_TOKENS", Settings.llm_max_tokens)),
+        llm_timeout=float(env.get("LLM_TIMEOUT", Settings.llm_timeout)),
+        llm_think_max_tokens=int(env.get("LLM_THINK_MAX_TOKENS", Settings.llm_think_max_tokens)),
+        llm_think_timeout=float(env.get("LLM_THINK_TIMEOUT", Settings.llm_think_timeout)),
+        timezone=env.get("JARVIS_TIMEZONE", Settings.timezone),
+        data_dir=Path(env.get("JARVIS_DATA_DIR", "./data")),
+        persona_path=Path(env.get("JARVIS_PERSONA", "./persona.md")),
+        user_name=env.get("JARVIS_USER_NAME", Settings.user_name),
+        host=env.get("JARVIS_HOST", Settings.host),
+        port=int(env.get("JARVIS_PORT", Settings.port)),
+        stt_model=env.get("STT_MODEL", Settings.stt_model),
+        stt_device=env.get("STT_DEVICE", Settings.stt_device),
+        stt_compute=env.get("STT_COMPUTE", Settings.stt_compute),
+        tts_engine=env.get("TTS_ENGINE", Settings.tts_engine).strip().lower(),
+        tts_voice=env.get("TTS_VOICE", Settings.tts_voice),
+        tts_speed=float(env.get("TTS_SPEED", Settings.tts_speed)),
+        wake_model=env.get("WAKE_MODEL", Settings.wake_model),
+        wake_threshold=float(env.get("WAKE_THRESHOLD", Settings.wake_threshold)),
+        followup_seconds=float(env.get("FOLLOWUP_SECONDS", Settings.followup_seconds)),
+        mic_pause=env.get("MIC_PAUSE", "true").strip().lower() in ("1", "true", "yes", "on"),
+        mic_pause_ignore=env.get("MIC_PAUSE_IGNORE", ""),
+        discord_client_id=env.get("DISCORD_CLIENT_ID", "").strip(),
+        discord_client_secret=env.get("DISCORD_CLIENT_SECRET", "").strip(),
+        web_password=env.get("WEB_PASSWORD", ""),
+        web_public_url=env.get("WEB_PUBLIC_URL", "").strip().rstrip("/"),
+        ntfy_url=env.get("NTFY_URL", "").strip(),
+        ntfy_topic=env.get("NTFY_TOPIC", "").strip(),
+        ntfy_token=env.get("NTFY_TOKEN", "").strip(),
+        barge_in=env.get("BARGE_IN", "true").strip().lower() in ("1", "true", "yes", "on"),
+        event_alert_minutes=int(env.get("EVENT_ALERT_MINUTES", Settings.event_alert_minutes)),
+        briefing_time=env.get("BRIEFING_TIME", Settings.briefing_time),
+        briefing_days=env.get("BRIEFING_DAYS", Settings.briefing_days),
+        quiet_start=env.get("QUIET_START", Settings.quiet_start),
+        quiet_end=env.get("QUIET_END", Settings.quiet_end),
+        audio_input=_device(env.get("AUDIO_INPUT")),
+        audio_output=_device(env.get("AUDIO_OUTPUT")),
+    )
+    s.data_dir.mkdir(parents=True, exist_ok=True)
+    return s

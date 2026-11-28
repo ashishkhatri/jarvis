@@ -1,0 +1,314 @@
+"""Voice session tests with synthetic audio and fake engines (no mic, models or sound card)."""
+
+from __future__ import annotations
+
+import asyncio
+
+import numpy as np
+
+from jarvis.voice import FRAME_SAMPLES
+from jarvis.voice.endpoint import AudioEndpoint
+from jarvis.voice.endpointer import Endpointer, frame_dbfs
+from jarvis.voice.engines import chime, split_sentences
+from jarvis.voice.session import IDLE, FOLLOWUP, RoomSession, strip_wake_phrase
+
+rng = np.random.default_rng(0)
+WAKE_MARK = 7777
+
+
+def quiet(n):
+    return [(rng.normal(0, 20, FRAME_SAMPLES)).astype(np.int16) for _ in range(n)]
+
+
+def loud(n):
+    return [(rng.normal(0, 3000, FRAME_SAMPLES)).astype(np.int16) for _ in range(n)]
+
+
+def wake_frame():
+    f = loud(1)[0]
+    f[0] = WAKE_MARK
+    return f
+
+
+class FakeEndpoint(AudioEndpoint):
+    def __init__(self, frames):
+        self.name = "test"
+        self._frames = frames
+        self.played = []
+        self.states = []
+
+    async def frames(self):
+        for f in self._frames:
+            yield f
+
+    async def play(self, audio, sample_rate):
+        self.played.append((len(audio), sample_rate))
+
+    async def set_state(self, state):
+        self.states.append(state)
+
+
+class FakeWake:
+    def process(self, frame):
+        return int(frame[0]) == WAKE_MARK
+
+    def reset(self):
+        pass
+
+
+class FakeSTT:
+    def __init__(self, texts):
+        self.texts = list(texts)
+        self.lengths = []
+
+    def transcribe(self, audio):
+        self.lengths.append(len(audio))
+        return self.texts.pop(0)
+
+
+class FakeTTS:
+    def __init__(self):
+        self.spoken = []
+
+    def synthesize(self, text):
+        self.spoken.append(text)
+        return np.zeros(100, dtype=np.int16), 22050
+
+
+class FakeBrain:
+    def __init__(self, replies):
+        self.replies = list(replies)
+        self.heard = []
+
+    async def respond(self, text, session, channel, notify=None):
+        assert channel == "voice" and session == "room:test"
+        self.heard.append(text)
+        return self.replies.pop(0)
+
+
+def run_session(frames, texts, replies):
+    ep = FakeEndpoint(frames)
+    stt, tts, brain = FakeSTT(texts), FakeTTS(), FakeBrain(replies)
+    s = RoomSession(ep, brain, FakeWake(), stt, tts, listen_timeout=3.0, followup_seconds=2.0)
+    asyncio.run(s.run())
+    return s, ep, stt, tts, brain
+
+
+def test_full_conversation_with_followup():
+    frames = (
+        quiet(20) + [wake_frame()] + loud(15) + quiet(12)   # "Hey Jarvis, what time is it?"
+        + quiet(3) + loud(10) + quiet(12)                    # follow-up, no wake word
+        + quiet(30)                                          # silence -> back to idle
+    )
+    s, ep, stt, tts, brain = run_session(
+        frames,
+        texts=["Hey Jarvis, what time is it?", "And tomorrow's weather?"],
+        replies=["It's half past three, sir. Anything else?", "Rain, I'm afraid."],
+    )
+    assert brain.heard == ["what time is it?", "And tomorrow's weather?"]
+    # Reply split into sentences for streaming.
+    assert tts.spoken == ["It's half past three, sir.", "Anything else?", "Rain, I'm afraid."]
+    # Chime, then 2 sentences, then 1 sentence.
+    assert ep.played[0][1] == 16_000 and len(ep.played) == 4
+    assert s.state == IDLE
+    # Follow-up audio includes the frames just before speech started (not clipped).
+    assert stt.lengths[1] >= 10 * FRAME_SAMPLES
+
+
+def test_wake_then_silence_times_out():
+    frames = quiet(20) + [wake_frame()] + quiet(60)
+    s, ep, stt, tts, brain = run_session(frames, texts=["Hey Jarvis."], replies=[])
+    assert brain.heard == [] and s.state == IDLE
+    assert "idle" in ep.states[-1]
+
+
+def test_question_in_one_breath_with_wake_word():
+    # Everything said before the wake word fired; nothing after. Still answered.
+    frames = quiet(20) + loud(4) + [wake_frame()] + quiet(60)
+    s, ep, stt, tts, brain = run_session(frames, texts=["Hey Jarvis what time is it"], replies=["Four o'clock, sir."])
+    assert brain.heard == ["what time is it"] and tts.spoken == ["Four o'clock, sir."]
+
+
+def test_dismissal_does_not_reach_brain():
+    frames = quiet(20) + [wake_frame()] + loud(8) + quiet(12) + quiet(5)
+    s, ep, stt, tts, brain = run_session(frames, texts=["Hey Jarvis, never mind."], replies=[])
+    assert brain.heard == [] and s.state == IDLE
+
+
+def test_no_wake_word_no_listening():
+    frames = quiet(10) + loud(20) + quiet(10)  # talking without the wake word
+    s, ep, stt, tts, brain = run_session(frames, texts=[], replies=[])
+    assert stt.lengths == [] and ep.played == []
+
+
+def test_stays_in_followup_until_timeout():
+    frames = quiet(20) + [wake_frame()] + loud(10) + quiet(12) + quiet(5)  # ends before follow-up timeout
+    s, *_ = run_session(frames, texts=["Hello"], replies=["Good afternoon, sir."])
+    assert s.state == FOLLOWUP
+
+
+def test_endpointer_events():
+    e = Endpointer(silence_seconds=0.8)
+    for f in quiet(30):
+        e.track_background(f)
+    e.reset(no_speech_timeout=5.0)
+    events = [e.update(f) for f in loud(5) + quiet(11)]
+    assert events.count("speech_start") == 1 and events[-1] == "end"
+
+
+def test_levels_and_helpers():
+    assert frame_dbfs(loud(1)[0]) > -30 > frame_dbfs(quiet(1)[0])
+    assert strip_wake_phrase("Hey Jarvis, lights off") == "lights off"
+    assert strip_wake_phrase("Okay Jarvis what's up") == "what's up"
+    assert strip_wake_phrase("Tell Jarvis nothing") == "Tell Jarvis nothing"
+    assert split_sentences("One. Two? Three!") == ["One.", "Two?", "Three!"]
+    assert chime().dtype == np.int16 and len(chime()) > 0
+
+
+def test_short_noise_in_followup_keeps_conversation_open():
+    frames = (
+        quiet(20) + [wake_frame()] + loud(10) + quiet(12)   # first question
+        + quiet(3) + loud(2) + quiet(12)                      # a click: 0.16 s, not speech
+        + quiet(3) + loud(10) + quiet(12)                     # real follow-up
+        + quiet(30)
+    )
+    s, ep, stt, tts, brain = run_session(frames, texts=["Hello", "And another thing"],
+                                         replies=["Good afternoon, sir.", "Yes, sir?"])
+    assert brain.heard == ["Hello", "And another thing"]
+    assert len(stt.lengths) == 2  # the click was never sent to Whisper
+
+
+def test_empty_transcript_in_followup_keeps_listening():
+    frames = (
+        quiet(20) + [wake_frame()] + loud(10) + quiet(12)
+        + quiet(3) + loud(6) + quiet(12)      # long enough to count, but Whisper finds no words
+        + quiet(3) + loud(10) + quiet(12)     # real follow-up
+        + quiet(30)
+    )
+    s, ep, stt, tts, brain = run_session(frames, texts=["Hello", "", "What time is it"],
+                                         replies=["Good afternoon, sir.", "Three o'clock, sir."])
+    assert brain.heard == ["Hello", "What time is it"]
+
+
+def test_greeting_spoken_once_ready():
+    ep = FakeEndpoint(quiet(5))
+    tts = FakeTTS()
+    s = RoomSession(ep, FakeBrain([]), FakeWake(), FakeSTT([]), tts, greeting="All systems are online.")
+    asyncio.run(s.run())
+    assert tts.spoken == ["All systems are online."] and ep.states[0] == "speaking"
+
+
+def test_announcement_waits_for_idle_then_listens_for_reply():
+    frames = quiet(20) + [wake_frame()] + loud(10) + quiet(12) + quiet(30) + quiet(3) + loud(8) + quiet(12) + quiet(30)
+    ep = FakeEndpoint(frames)
+    tts, brain = FakeTTS(), FakeBrain(["Good afternoon, sir.", "You're welcome, sir."])
+    s = RoomSession(ep, brain, FakeWake(), FakeSTT(["Hello", "Thanks"]), tts, listen_timeout=3.0, followup_seconds=2.0)
+
+    async def go():
+        await s.announce("A reminder: check the oven.")  # queued before anything happens
+        await s.run()
+
+    asyncio.run(go())
+    # Spoken first (room idle), then the user could reply without the wake word.
+    assert tts.spoken[0] == "A reminder: check the oven."
+    assert brain.heard[0] == "Hello"
+
+
+def test_speakable_keeps_times_in_one_sentence():
+    from jarvis.voice.engines import speakable
+    text = speakable("I'll remind you at 9:30 a.m. Monday through Friday. See Dr. Smith, e.g. at 3 p.m.")
+    assert text == "I'll remind you at 9:30 AM Monday through Friday. See Dr Smith, for example at 3 PM"
+    assert split_sentences(text) == ["I'll remind you at 9:30 AM Monday through Friday.",
+                                     "See Dr Smith, for example at 3 PM"]
+
+
+def test_speakable_strips_markdown():
+    from jarvis.voice.engines import speakable
+    out = speakable("Your agenda:\n\n1.  **Today (Thu):** Stand-up on Zoom\n2. *Lunch* at https://x.y/z")
+    assert "*" not in out and "\n" not in out and "1." not in out and "http" not in out
+    assert out.startswith("Your agenda: Today (Thu): Stand-up on Zoom. Lunch at the link")
+
+
+class DuplexEndpoint(AudioEndpoint):
+    """A headset-like room: the mic stays live while speaking, and playback can be cut off."""
+
+    full_duplex = True
+
+    def __init__(self, frames, during_speech):
+        self.name = "test"
+        self.q: asyncio.Queue = asyncio.Queue()
+        for f in frames:
+            self.q.put_nowait(f)
+        self.during_speech = list(during_speech)  # frames "said" while Jarvis talks
+        self.played, self.states, self.stopped = [], [], 0
+        self._stop = asyncio.Event()
+
+    async def frames(self):
+        while True:
+            f = await self.q.get()
+            if f is None:
+                return
+            yield f
+
+    async def next_frame(self):
+        return await self.q.get()
+
+    async def play(self, audio, sample_rate):
+        self.played.append((len(audio), sample_rate))
+        if sample_rate == 16_000:  # the chime
+            return
+        if self.during_speech:
+            for f in self.during_speech:
+                self.q.put_nowait(f)
+            self.during_speech = []
+            self._stop.clear()
+            try:
+                await asyncio.wait_for(self._stop.wait(), 2)  # a long sentence, unless cut off
+            except asyncio.TimeoutError:
+                pass
+
+    async def stop_playback(self):
+        self.stopped += 1
+        self._stop.set()
+
+    async def set_state(self, state):
+        self.states.append(state)
+        if state == "listening" and self.states.count("listening") == 3:
+            self.q.put_nowait(None)  # end the test after the second answer
+
+
+def test_wake_word_interrupts_long_reply():
+    first = [wake_frame()] + loud(8) + quiet(14)
+    barge = [wake_frame()] + loud(8) + quiet(14)
+    ep = DuplexEndpoint(first, barge)
+    tts = FakeTTS()
+    brain = FakeBrain(["Well, sir, it's a long story. It began in 1984. Then there was more.", "Righto."])
+    s = RoomSession(ep, brain, FakeWake(), FakeSTT(["tell me a story", "stop, what's the time"]), tts,
+                    listen_timeout=3.0, followup_seconds=0.5)
+    asyncio.run(asyncio.wait_for(s.run(), 10))
+    assert ep.stopped == 1 and s.interruptions == 1
+    assert brain.heard == ["tell me a story", "stop, what's the time"]
+    assert "Then there was more." not in tts.spoken      # cut off after the first sentence
+    assert tts.spoken[-1] == "Righto."
+
+
+def test_paused_room_ignores_wake_word():
+    class P:
+        paused = True
+        reason = "Zoom.exe"
+
+        def check(self):
+            return None
+
+    frames = [wake_frame()] + loud(8) + quiet(14)
+    ep = FakeEndpoint(frames)
+    brain = FakeBrain([])
+    s = RoomSession(ep, brain, FakeWake(), FakeSTT([]), FakeTTS(), pause=P())
+    asyncio.run(s.run())
+    assert brain.heard == [] and s.state == IDLE
+
+
+def test_whisper_hallucinations_are_ignored():
+    from jarvis.voice.session import is_hallucination
+    assert is_hallucination("Thanks for watching.") and is_hallucination(" you")
+    assert not is_hallucination("Thank you, Jarvis") and not is_hallucination("watch the oven")

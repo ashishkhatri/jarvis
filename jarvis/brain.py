@@ -1,0 +1,345 @@
+"""The conversation loop: build the prompt, call the model, run tools, repeat.
+
+Voice, the web app and scheduled jobs all go through Brain.respond(), so they share one
+memory, one tool list and one approval gate.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
+
+from .approvals import ApprovalGate
+from .memory import Memory
+from .tools import ToolContext, ToolRegistry
+
+log = logging.getLogger(__name__)
+
+_THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
+
+# Replies that promise an action. If one of these appears but no tool ran this turn,
+# the model is sent back to actually do it (or correct itself).
+_ACTION_VERBS = (r"set|add|save|note|remember|schedule|cancel|remove|delete|create|remind|update|change|"
+                 r"make|log|record|check|look|find|skip|join|connect|call|phone|dial|ring|open|launch|"
+                 r"start|try|do|book|move|put|send|turn|pause|mute")
+_PROMISE = re.compile(
+    rf"\b(i'll|i will|i've|i have|i'm going to|i am going to|let me|let's)\s+"
+    rf"(?:now\s+|go ahead and\s+|just\s+|quickly\s+|try\s+(?:to\s+)?)?({_ACTION_VERBS})\b"
+    r"|(?:^|[.!?]\s+)(joining|connecting|dialling|dialing|calling|ringing|opening|launching|setting|adding|"
+    r"saving|scheduling|cancelling|canceling|deleting|removing|booking|moving|putting|sending|retrying|"
+    r"saved|done|added|scheduled|cancell?ed|deleted|removed|booked|updated|changed|remembered|stored|"
+    r"set|reminder set|all set|sorted)\b"
+    r"|\bI\s+(checked|looked|searched|went through|saved|set|added|scheduled|cancell?ed|deleted|removed|"
+    r"updated|changed|noted|remembered|booked)\b"
+    r"|\bnoted\b|\bconsider it done\b|\bon it\b",
+    re.IGNORECASE,
+)
+PROMISE_NUDGE = (
+    "[Internal draft check. The user has NOT seen your draft above.] It describes an action "
+    "(setting, checking, saving, changing...) but no tool was called, so nothing has happened yet. "
+    "If a tool can do it, call it now. Otherwise answer directly without describing an action. "
+    "Write the reply the user will hear from scratch: no apology, and don't mention this check."
+)
+
+_YES = re.compile(r"^(yes|yeah|yep|yup|ya|sure|ok|okay|confirm(ed)?|approved?|do it|go ahead|go for it|"
+                  r"please do|absolutely|affirmative|correct|definitely|that's right|right)\b", re.I)
+_NO = re.compile(r"^(no|nope|nah|don't|do not|cancel( that| it)?|never ?mind|stop|leave it|deny|denied|"
+                 r"negative|not now|wait)\b", re.I)
+APPROVAL_WINDOW = 180  # seconds a spoken/typed yes or no counts as the answer to an approval
+
+
+def yes_or_no(text: str) -> str | None:
+    t = re.sub(r"^(hey\s+)?jarvis[,\s]*", "", text.strip(), flags=re.I).strip(" .,!?").lower()
+    if _NO.match(t):
+        return "no"
+    if _YES.match(t):
+        return "yes"
+    return None
+
+
+_LISTY = re.compile(r"(\*\*|__|^\s*#{1,6}\s|^\s*[-*\u2022]\s+|^\s*\d+[.)]\s+)", re.M)
+VOICE_NUDGE = ("[Internal format check. The user has NOT heard your draft above.] It will be spoken "
+               "aloud but has lists or markdown. Rewrite it as natural speech: plain sentences, no "
+               "lists, numbering, asterisks or symbols. For a schedule, flow it like a butler would: "
+               "'At nine thirty you have...'. No apology, and don't mention this check.")
+
+CHANNEL_NOTES = {
+    "voice": "This reply will be spoken aloud. One to three short sentences. No lists, markdown, symbols or URLs.",
+    "text": "The user is typing. Keep it short unless they ask for detail.",
+    "phone": ("The user is texting from the Jarvis app on their phone, possibly away from home. "
+              "Keep it short; plain text, line breaks are fine, no markdown."),
+}
+
+
+def clean_reply(text: str | None) -> str:
+    """Remove hidden reasoning blocks some models emit, and trim."""
+    if not text:
+        return ""
+    text = _THINK.sub("", text)
+    # A reply cut off mid-think leaves an unclosed tag: drop everything before the close.
+    if "</think>" in text.lower():
+        text = re.split(r"</think>", text, flags=re.IGNORECASE)[-1]
+    return text.strip()
+
+
+def _tool_call_to_dict(tc) -> dict:
+    return {
+        "id": tc.id,
+        "type": "function",
+        "function": {"name": tc.function.name, "arguments": tc.function.arguments or "{}"},
+    }
+
+
+class Brain:
+    def __init__(self, settings, memory: Memory, registry: ToolRegistry, gate: ApprovalGate, client):
+        """`client` is an openai.AsyncOpenAI pointed at LM Studio (or anything with the same API)."""
+        self.settings = settings
+        self.memory = memory
+        self.registry = registry
+        self.gate = gate
+        self.client = client
+        # Request fields that switch thinking off/on for this model (see thinking.py).
+        self.profile: dict = {"think_off": {}, "think_on": {}}
+        # Conversation history only covers this run and the last half hour, so an old wrong
+        # answer ("I don't know your name") can't keep being repeated by copying itself.
+        self.started = datetime.now(timezone.utc)
+        self.last_prompt_tokens = 0
+        self.awaiting: dict[str, tuple[int, datetime]] = {}  # session -> (approval id, when asked)
+
+    # --- prompt ------------------------------------------------------------
+    def _persona(self) -> str:
+        try:
+            text = self.settings.persona_path.read_text(encoding="utf-8")
+        except FileNotFoundError:
+            text = "You are Jarvis, a helpful personal assistant."
+        return text.replace("{user_name}", self.settings.user_name)
+
+    def build_system_prompt(self, channel: str) -> str:
+        tz = ZoneInfo(self.settings.timezone)
+        now = datetime.now(tz).strftime("%A %d %B %Y, %H:%M %Z")
+        facts = self.memory.list_facts()
+        facts_block = "\n".join(f"- {f['text']}" for f in facts) or "- (nothing saved yet)"
+        return (
+            f"{self._persona().strip()}\n\n"
+            f"# Key facts about the user (from your permanent memory; these are true even if "
+            f"earlier replies in the chat said otherwise)\n{facts_block}\n\n"
+            f"# Agenda (complete and already worked out; type \"event\" = calendar appointments, "
+            f"the others are things you announce)\n"
+            f"{self._agenda_block(tz)}\n\n"
+            f"# What's scheduled (use these ids with the reminder and routine tools)\n{self._schedule_block(tz)}\n\n"
+            f"# Right now\n{now}\n\n"
+            f"# This conversation\n{CHANNEL_NOTES.get(channel, CHANNEL_NOTES['text'])}"
+        )
+
+    def _agenda_block(self, tz) -> str:
+        from .routines import agenda_text
+
+        today = datetime.now(tz).date()
+        return agenda_text(self.memory, tz, today, 3, today) + "\nFor other dates, use get_agenda."
+
+    def _schedule_block(self, tz) -> str:
+        from .routines import describe
+
+        lines = [f"- Routine {describe(r)}" for r in self.memory.routines()]
+        for r in self.memory.pending_reminders(kind="reminder")[:10]:
+            due = datetime.fromisoformat(r["due_utc"]).astimezone(tz)
+            lines.append(f"- One-off reminder #{r['id']} {due.strftime('%a %d %b %I:%M %p')}: {r['text']}")
+        since = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat(timespec="seconds")
+        for r in self.memory._query(
+                "SELECT due_utc, text, status FROM reminders WHERE status IN ('delivered','missed') "
+                "AND due_utc >= ? ORDER BY due_utc", (since,)):
+            due = datetime.fromisoformat(r["due_utc"]).astimezone(tz)
+            lines.append(f"- Already announced at {due.strftime('%I:%M %p').lstrip('0')}: {r['text']}"
+                         + (" (missed while you were away)" if r["status"] == "missed" else ""))
+        try:
+            from .trackers import all_status
+
+            tracked = all_status(self.memory, tz)
+            if tracked:
+                lines.append("Trackers (call log_event when one happens):\n" + tracked)
+        except Exception:
+            pass
+        return "\n".join(lines) or "- (nothing scheduled)"
+
+    def build_messages(self, text: str, session: str, channel: str) -> list[dict]:
+        messages = [{"role": "system", "content": self.build_system_prompt(channel)}]
+        cutoff = max(self.started, datetime.now(timezone.utc) - timedelta(minutes=30))
+        since = cutoff.isoformat(timespec="seconds")
+        for row in self.memory.recent_messages(session, self.settings.history_messages, since):
+            messages.append({"role": row["role"], "content": row["content"]})
+        related = self._related_notes(text)
+        if related:
+            messages[0]["content"] += "\n\n# Notes that may be relevant (from your memory)\n" + related
+        messages.append({"role": "user", "content": text})
+        return messages
+
+    _STOP = set("a an the is are was were be to of and or in on at for with my me i you your it its this "
+                "that what when where who why how do does did can could would will shall should her his "
+                "their our we they he she him them please jarvis hey okay ok so just about any some".split())
+
+    def _related_notes(self, text: str, limit: int = 3) -> str:
+        """Search memory with the user's words, so Jarvis sees relevant notes without having to ask."""
+        words = [w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in self._STOP and len(w) > 2]
+        if not words:
+            return ""
+        try:
+            rows = self.memory.search_notes(" ".join(words), limit=limit)
+        except Exception:
+            return ""
+        return "\n".join(f"- #{r['id']}: {r['text']}" for r in rows)
+
+    # --- tools -------------------------------------------------------------
+    async def _run_tool(self, name: str, raw_args: str, ctx: ToolContext) -> str:
+        tool = self.registry.get(name)
+        if tool is None:
+            return f"Error: there is no tool called {name!r}."
+        try:
+            args = json.loads(raw_args) if raw_args else {}
+            if not isinstance(args, dict):
+                raise ValueError("arguments must be a JSON object")
+        except (json.JSONDecodeError, ValueError) as exc:
+            return f"Error: could not read the arguments ({exc}). Try again with valid JSON."
+        if tool.requires_approval(args):
+            result = await self.gate.request(name, args)
+            row = self.memory.pending_approvals()
+            if row:
+                self.awaiting[ctx.session] = (row[-1]["id"], datetime.now(timezone.utc))
+            return result
+        try:
+            return await tool.run(ctx, args)
+        except TypeError as exc:
+            return f"Error: wrong arguments for {name} ({exc})."
+        except Exception as exc:  # report, don't crash the conversation
+            log.exception("Tool %s failed", name)
+            return f"Error: {name} failed ({exc})."
+
+    def _check_truncation(self, resp, messages, tools) -> None:
+        """Warn loudly if the server read far less than we sent (its context is too small)."""
+        usage = getattr(resp, "usage", None)
+        read = getattr(usage, "prompt_tokens", None) if usage else None
+        if not read:
+            log.info("The server didn't report how many tokens it read.")
+            return
+        sent_chars = sum(len(str(m.get("content", ""))) for m in messages) + len(json.dumps(tools or []))
+        expected = sent_chars / 4  # rough tokens
+        self.last_prompt_tokens = read
+        log.info("Model read %d prompt tokens (sent ~%d)", read, int(expected))
+        if read < expected * 0.6:
+            log.warning(
+                "The model only read ~%d tokens of a ~%d-token request: LM Studio's context length "
+                "for this model is too small and it is cutting Jarvis's instructions and memory. "
+                "Set Context Length to 32768 in LM Studio and reload the model.", read, int(expected))
+
+    async def _answer_approval(self, text: str, session: str, ctx: ToolContext) -> str | None:
+        """If we just asked for approval in this conversation, a plain yes/no answers it, in code."""
+        pending = self.awaiting.get(session)
+        if not pending:
+            return None
+        approval_id, asked = pending
+        row = self.memory.get_approval(approval_id)
+        expired = (datetime.now(timezone.utc) - asked).total_seconds() > APPROVAL_WINDOW
+        if row is None or row["status"] != "pending" or expired:
+            self.awaiting.pop(session, None)
+            return None
+        answer = yes_or_no(text)
+        if answer is None:
+            return None  # talking about something else; the approval stays open for a moment
+        self.awaiting.pop(session, None)
+        if answer == "yes":
+            result = await self.gate.approve(approval_id, ctx)
+            log.info("Approval #%s approved by the user: %s", approval_id, result)
+            self.memory.log(session, "tool", f"[approval #{approval_id} approved] {result}")
+            return (f"[System: the user approved, and it has now been done. Result: {result} "
+                    "Confirm briefly in one sentence. Do not call the tool again.]")
+        self.gate.deny(approval_id)
+        log.info("Approval #%s denied by the user", approval_id)
+        self.memory.log(session, "tool", f"[approval #{approval_id} denied]")
+        return "[System: the user said no, so nothing was done. Acknowledge briefly.]"
+
+    # --- main loop ---------------------------------------------------------
+    async def respond(self, text: str, session: str = "default", channel: str = "text", notify=None) -> str:
+        """notify(text) is an optional async callback for interim messages (\"one moment...\")."""
+        text = text.strip()
+        if not text:
+            return ""
+        ctx = ToolContext(memory=self.memory, settings=self.settings, session=session, channel=channel)
+        if notify:
+            ctx.extras["notify"] = notify
+        messages = self.build_messages(text, session, channel)
+        self.memory.log(session, "user", text)
+        note = await self._answer_approval(text, session, ctx)
+        if note:
+            messages[-1]["content"] = f"{text}\n\n{note}"
+
+        kwargs = {}
+        extra = {**self.settings.llm_extra_body, **self.profile.get("think_off", {})}
+        if extra:
+            kwargs["extra_body"] = extra
+        schemas = self.registry.schemas()
+        if schemas:
+            kwargs["tools"] = schemas
+
+        reply = ""
+        tools_used = 1 if note else 0  # an approved action already ran this turn
+        nudged = False
+        voiced = False
+        for _round in range(self.settings.max_tool_rounds + 1):
+            resp = await self.client.chat.completions.create(
+                model=self.settings.llm_model,
+                messages=messages,
+                temperature=self.settings.llm_temperature,
+                max_tokens=self.settings.llm_max_tokens,
+                **kwargs,
+            )
+            self._check_truncation(resp, messages, kwargs.get("tools"))
+            msg = resp.choices[0].message
+            tool_calls = getattr(msg, "tool_calls", None) or []
+
+            if not tool_calls:
+                reply = clean_reply(msg.content)
+                if reply and channel == "voice" and not voiced and _LISTY.search(reply) \
+                        and _round < self.settings.max_tool_rounds:
+                    log.info("Spoken reply had lists/markdown; asking for plain speech")
+                    voiced = True
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user", "content": VOICE_NUDGE})
+                    continue
+                if reply and not tools_used and not nudged and _PROMISE.search(reply) \
+                        and _round < self.settings.max_tool_rounds:
+                    log.info("Reply promised an action without a tool call; asking the model to follow through")
+                    nudged = True
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user", "content": PROMISE_NUDGE})
+                    self.memory.log(session, "tool", f"[promise check] {reply}")
+                    continue
+                if not reply and getattr(msg, "reasoning_content", None):
+                    log.warning(
+                        "The model spent its whole reply on hidden thinking. Turn thinking off "
+                        "for this model in LM Studio, or raise LLM_MAX_TOKENS."
+                    )
+                break
+
+            if _round == self.settings.max_tool_rounds:
+                reply = "I'm going round in circles on that one. Could you put it another way?"
+                break
+
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [_tool_call_to_dict(tc) for tc in tool_calls],
+                }
+            )
+            for tc in tool_calls:
+                tools_used += 1
+                result = await self._run_tool(tc.function.name, tc.function.arguments, ctx)
+                self.memory.log(session, "tool", f"{tc.function.name}({tc.function.arguments}) -> {result}")
+                messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
+
+        if not reply:
+            reply = "Sorry, I lost my train of thought. Could you say that again?"
+        self.memory.log(session, "assistant", reply)
+        return reply

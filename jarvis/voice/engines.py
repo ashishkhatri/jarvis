@@ -1,0 +1,259 @@
+"""Wake word, speech-to-text and text-to-speech engines.
+
+Each is a small class with one job, so they can be swapped (e.g. Whisper on the GPU, Kokoro
+instead of Piper) without touching the room session. Heavy libraries are imported only
+when an engine is created.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import re
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+
+# --- wake word ---------------------------------------------------------------
+class WakeWordDetector:
+    """openWakeWord with its built-in "hey jarvis" model."""
+
+    def __init__(self, model_name: str = "hey_jarvis", threshold: float = 0.5):
+        import openwakeword
+        from openwakeword.model import Model
+
+        try:  # fetch the pretrained models on first use
+            openwakeword.utils.download_models(model_names=[model_name])
+        except Exception as exc:  # already present, or offline
+            log.debug("openwakeword download skipped: %s", exc)
+        self.model = Model(wakeword_models=[model_name], inference_framework="onnx")
+        self.threshold = threshold
+
+    def process(self, frame: np.ndarray) -> bool:
+        scores = self.model.predict(frame)
+        return max(scores.values(), default=0.0) >= self.threshold
+
+    def reset(self) -> None:
+        self.model.reset()
+
+
+# --- speech to text ------------------------------------------------------------
+class Transcriber:
+    """faster-whisper. CPU int8 by default; set STT_DEVICE=cuda to use the GPU."""
+
+    def __init__(self, model: str = "small.en", device: str = "cpu", compute_type: str = "int8"):
+        from faster_whisper import WhisperModel
+
+        log.info("Loading Whisper %s on %s (%s)...", model, device, compute_type)
+        self.model = WhisperModel(model, device=device, compute_type=compute_type)
+
+    vocabulary = None  # callable returning names to bias recognition toward ("Cimi", "Ashish")
+
+    def transcribe(self, audio: np.ndarray) -> str:
+        if audio.size == 0:
+            return ""
+        samples = audio.astype(np.float32) / 32768.0
+        names = self.vocabulary() if self.vocabulary else None
+        segments, _info = self.model.transcribe(
+            samples,
+            language="en",
+            beam_size=1,
+            vad_filter=True,
+            condition_on_previous_text=False,
+            initial_prompt=("Names: " + ", ".join(names) + ".") if names else None,
+        )
+        return " ".join(s.text.strip() for s in segments).strip()
+
+
+# --- text to speech ------------------------------------------------------------
+PIPER_VOICE_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main/{lang}/{locale}/{name}/{quality}/{voice}{ext}"
+
+
+def download_piper_voice(voice: str, folder: Path) -> Path:
+    """Download e.g. 'en_GB-alan-medium' (.onnx + .onnx.json) into folder; return the .onnx path."""
+    folder.mkdir(parents=True, exist_ok=True)
+    locale, name, quality = voice.split("-", 2)
+    lang = locale.split("_")[0]
+    target = folder / f"{voice}.onnx"
+    for ext in (".onnx", ".onnx.json"):
+        path = folder / f"{voice}{ext}"
+        if path.exists():
+            continue
+        url = PIPER_VOICE_URL.format(lang=lang, locale=locale, name=name, quality=quality, voice=voice, ext=ext)
+        log.info("Downloading %s", url)
+        urllib.request.urlretrieve(url, path)
+    return target
+
+
+class PiperSpeaker:
+    """Piper TTS. Returns int16 mono audio and its sample rate."""
+
+    def __init__(self, voice_path: Path, speed: float = 1.0):
+        from piper import PiperVoice
+
+        self.voice = PiperVoice.load(str(voice_path))
+        self.sample_rate = int(self.voice.config.sample_rate)
+        self.speed = speed
+        self.pronunciations = Pronunciations(None)
+
+    def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+        text = self.pronunciations.apply(text.strip())
+        if not text:
+            return np.zeros(0, dtype=np.int16), self.sample_rate
+        parts: list[np.ndarray] = []
+        if hasattr(self.voice, "synthesize_stream_raw"):  # piper-tts 1.2
+            for raw in self.voice.synthesize_stream_raw(text, length_scale=1.0 / self.speed):
+                parts.append(np.frombuffer(raw, dtype=np.int16))
+        else:  # piper-tts 1.3+: yields AudioChunk objects
+            try:
+                from piper import SynthesisConfig
+
+                chunks = self.voice.synthesize(text, syn_config=SynthesisConfig(length_scale=1.0 / self.speed))
+            except ImportError:
+                chunks = self.voice.synthesize(text)
+            for chunk in chunks:
+                parts.append(np.asarray(chunk.audio_int16_array, dtype=np.int16).reshape(-1))
+        audio = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int16)
+        return audio, self.sample_rate
+
+
+class Pronunciations:
+    """Word -> how to spell it so the voice says it right, e.g. Ashish -> A-sheesh.
+
+    Stored as JSON in the data folder; Jarvis adds entries when you correct it.
+    Re-read on every sentence so changes take effect immediately.
+    """
+
+    def __init__(self, path: Path | None):
+        self.path = path
+
+    def load(self) -> dict[str, str]:
+        if not self.path or not self.path.exists():
+            return {}
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+            return {str(k): str(v) for k, v in data.items()}
+        except (json.JSONDecodeError, OSError):
+            return {}
+
+    def set(self, word: str, spoken: str) -> None:
+        data = self.load()
+        data[word.strip()] = spoken.strip()
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def apply(self, text: str) -> str:
+        for word, spoken in self.load().items():
+            text = re.sub(rf"\b{re.escape(word)}\b", spoken, text, flags=re.IGNORECASE)
+        return text
+
+
+# --- Kokoro (natural voice) --------------------------------------------------------
+KOKORO_FILES = {
+    "kokoro-v1.0.onnx": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/kokoro-v1.0.onnx",
+    "voices-v1.0.bin": "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/voices-v1.0.bin",
+}
+KOKORO_BRITISH_MALE = ["bm_george", "bm_lewis", "bm_daniel", "bm_fable"]
+
+
+def download_kokoro(folder: Path) -> tuple[Path, Path]:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name, url in KOKORO_FILES.items():
+        path = folder / name
+        if not path.exists():
+            log.info("Downloading %s (one time)", url)
+            tmp = path.with_suffix(path.suffix + ".part")
+            urllib.request.urlretrieve(url, tmp)
+            tmp.replace(path)
+    return folder / "kokoro-v1.0.onnx", folder / "voices-v1.0.bin"
+
+
+class KokoroSpeaker:
+    """Kokoro TTS via kokoro-onnx. Returns int16 mono audio at 24 kHz."""
+
+    def __init__(self, folder: Path, voice: str = "bm_george", speed: float = 1.0, lang: str = "en-gb"):
+        from kokoro_onnx import Kokoro
+
+        model, voices = download_kokoro(folder)
+        self.kokoro = Kokoro(str(model), str(voices))
+        self.voice = voice
+        self.speed = speed
+        self.lang = lang
+        self.sample_rate = 24_000
+        self.pronunciations = Pronunciations(None)
+
+    def synthesize(self, text: str) -> tuple[np.ndarray, int]:
+        text = self.pronunciations.apply(text.strip())
+        if not text:
+            return np.zeros(0, dtype=np.int16), self.sample_rate
+        samples, rate = self.kokoro.create(text, voice=self.voice, speed=self.speed, lang=self.lang)
+        audio = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
+        self.sample_rate = int(rate)
+        return (audio * 32767).astype(np.int16), self.sample_rate
+
+
+def make_speaker(settings, voice: str | None = None, speed: float | None = None):
+    """Build the configured TTS engine (TTS_ENGINE=kokoro|piper)."""
+    voices_dir = settings.data_dir / "voices"
+    speed = speed or settings.tts_speed
+    if settings.tts_engine == "piper":
+        speaker = PiperSpeaker(download_piper_voice(voice or settings.tts_voice, voices_dir), speed=speed)
+    else:
+        name = voice or settings.tts_voice
+        if "-" in name or "_" not in name:  # a Piper voice name left in .env
+            log.info("TTS_VOICE=%s isn't a Kokoro voice; using bm_george", name)
+            name = "bm_george"
+        speaker = KokoroSpeaker(voices_dir, voice=name, speed=speed)
+    speaker.pronunciations = Pronunciations(settings.data_dir / "pronunciations.json")
+    return speaker
+
+
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
+
+
+_SPEECH_FIXES = [
+    (re.compile(r"\b([ap])\.\s?m\.?(?=\s|$|[,;!?])", re.IGNORECASE), lambda m: m.group(1).upper() + "M"),
+    (re.compile(r"\b(e)\.g\.", re.IGNORECASE), lambda m: "for example"),
+    (re.compile(r"\b(i)\.e\.", re.IGNORECASE), lambda m: "that is"),
+    (re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Jr|Sr|vs|etc)\.", re.IGNORECASE), lambda m: m.group(1)),
+]
+
+
+_MARKDOWN = [
+    (re.compile(r"\*\*|__|`|\*(?=\S)|(?<=\S)\*"), ""),             # bold, italics, code
+    (re.compile(r"^\s*#{1,6}\s*", re.M), ""),                       # headings
+    (re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+", re.M), ""),           # list markers
+    (re.compile(r"\[([^\]]+)\]\([^)]+\)"), r"\1"),                    # [text](link)
+    (re.compile(r"https?://\S+"), "the link"),
+    (re.compile(r"(?<![.!?:;,])\s*\n+\s*"), ". "),                     # line breaks end sentences
+    (re.compile(r"\s*\n+\s*"), " "),
+]
+
+
+def speakable(text: str) -> str:
+    """Tidy text for speech: no markdown, and no dotted abbreviations that read as sentence ends."""
+    for pattern, repl in _MARKDOWN:
+        text = pattern.sub(repl, text)
+    for pattern, repl in _SPEECH_FIXES:
+        text = pattern.sub(repl, text)
+    return text
+
+
+def split_sentences(text: str) -> list[str]:
+    """Split a reply into sentences so the first one can play while the next is made."""
+    return [s.strip() for s in _SENTENCE_END.split(text.strip()) if s.strip()]
+
+
+def chime(sample_rate: int = 16_000) -> np.ndarray:
+    """A short two-note 'I'm listening' sound."""
+    def tone(freq: float, seconds: float) -> np.ndarray:
+        t = np.arange(int(sample_rate * seconds)) / sample_rate
+        env = np.minimum(1.0, np.minimum(t, t[::-1]) * 60)  # quick fade in/out
+        return np.sin(2 * np.pi * freq * t) * env
+
+    wave = np.concatenate([tone(880, 0.08), tone(1320, 0.10)]) * 0.25
+    return (wave * 32767).astype(np.int16)

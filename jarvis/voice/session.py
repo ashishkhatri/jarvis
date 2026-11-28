@@ -1,0 +1,330 @@
+"""One room's conversation loop: wake word -> listen -> transcribe -> think -> speak -> follow-up."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import logging
+import re
+from collections import deque
+
+import numpy as np
+
+from . import FRAME_SECONDS, SAMPLE_RATE
+from .endpoint import AudioEndpoint
+from .endpointer import Endpointer, frame_dbfs
+from .engines import chime, speakable, split_sentences
+
+log = logging.getLogger(__name__)
+
+IDLE, LISTENING, FOLLOWUP = "idle", "listening", "followup"
+
+_WAKE_PREFIX = re.compile(r"^\W*((hey|hi|ok|okay)\W+)?jarvis\b\W*", re.IGNORECASE)
+_DISMISS = {"never mind", "nevermind", "cancel", "stop", "that's all", "that is all", "nothing"}
+
+
+def strip_wake_phrase(text: str) -> str:
+    return _WAKE_PREFIX.sub("", text).strip()
+
+
+HEARTBEAT_SECONDS = 15 * 60  # a "still here" line in the log when nothing else is happening
+
+
+# Whisper invents these from silence or noise (it learned them from video subtitles).
+HALLUCINATIONS = {"thanks for watching", "thank you for watching", "thank you so much for watching",
+                  "thanks for watching and see you next time", "please subscribe", "subtitles by the amara.org community",
+                  "you", "uh", "um", "hmm"}
+
+
+def is_hallucination(text: str) -> bool:
+    return re.sub(r"[^a-z' .]", "", text.lower()).strip(" .") in HALLUCINATIONS
+
+
+class RoomSession:
+    def __init__(
+        self,
+        endpoint: AudioEndpoint,
+        brain,
+        wake,
+        stt,
+        tts,
+        listen_timeout: float = 6.0,
+        followup_seconds: float = 8.0,
+        preroll_seconds: float = 0.6,
+        endpointer: Endpointer | None = None,
+        greeting: str | None = None,
+        pause=None,
+    ):
+        self.endpoint = endpoint
+        self.brain = brain
+        self.wake = wake
+        self.stt = stt
+        self.tts = tts
+        self.listen_timeout = listen_timeout
+        self.followup_seconds = followup_seconds
+        self.endpointer = endpointer or Endpointer()
+        self.greeting = greeting
+        self.pause = pause          # meetings.MicPause: quiet while you're on a call
+        self._announcements: asyncio.Queue[str] = asyncio.Queue()
+        self.preroll: deque[np.ndarray] = deque(maxlen=max(1, round(preroll_seconds / FRAME_SECONDS)))
+        self.state = IDLE
+        self.buffer: list[np.ndarray] = []
+        self.turns: list[tuple[str, str]] = []  # (heard, replied), handy for tests and logs
+        self._barged = False                     # wake word heard while thinking/speaking
+        self._barge_buffer: list[np.ndarray] = []
+        self._replay: deque[np.ndarray] = deque()  # frames heard during an interruption, re-fed in order
+        self.interruptions = 0
+
+    @property
+    def session_id(self) -> str:
+        return f"room:{self.endpoint.name}"
+
+    async def _say(self, text: str) -> None:
+        await self.endpoint.set_state("speaking")
+        text = speakable(text)
+        sentences = split_sentences(text) or [text]
+        # Make the next sentence while the current one plays.
+        pending = asyncio.create_task(asyncio.to_thread(self.tts.synthesize, sentences[0]))
+        for i in range(len(sentences)):
+            audio, rate = await pending
+            if self._barged:
+                return
+            if i + 1 < len(sentences):
+                pending = asyncio.create_task(asyncio.to_thread(self.tts.synthesize, sentences[i + 1]))
+            await self.endpoint.play(audio, rate)
+            if self._barged:
+                pending.cancel()
+                return
+
+    # --- barge-in ---------------------------------------------------------------
+    def _can_barge(self) -> bool:
+        return bool(getattr(self.endpoint, "full_duplex", False))
+
+    async def _watch_for_wake(self) -> None:
+        """While Jarvis thinks or speaks, keep listening for the wake word to interrupt him."""
+        self.wake.reset()
+        while True:
+            frame = await self.endpoint.next_frame()
+            if self._barged:
+                self._barge_buffer.append(frame)  # what you say after "Hey Jarvis"
+                continue
+            self.preroll.append(frame)
+            if self.wake.process(frame):
+                log.info("[%s] interrupted by the wake word", self.endpoint.name)
+                self._barged = True
+                self.interruptions += 1
+                self._barge_buffer = list(self.preroll)
+                await self.endpoint.stop_playback()
+
+    async def _with_barge_in(self, work) -> bool:
+        """Run a thinking/speaking coroutine, interruptible by the wake word. True if interrupted."""
+        self._barged = False
+        self._barge_buffer = []
+        if not self._can_barge():
+            await work
+            return False
+        watcher = asyncio.create_task(self._watch_for_wake())
+        try:
+            await work
+        finally:
+            watcher.cancel()
+            try:
+                await watcher
+            except asyncio.CancelledError:
+                pass
+        return self._barged
+
+    async def _listen_after_interrupt(self) -> None:
+        """Start listening as if the wake word had just been heard, then re-feed what you said."""
+        self._barged = False
+        self.state = LISTENING
+        frames = self._barge_buffer
+        wake_at = len(self.preroll) if len(frames) >= len(self.preroll) else 0
+        self.buffer = frames[:wake_at]          # the words around "Hey Jarvis"
+        self._replay.extend(frames[wake_at:])   # everything after it goes through the endpointer
+        self._barge_buffer = []
+        self.preroll.clear()
+        self.wake.reset()
+        self.endpointer.reset(no_speech_timeout=self.listen_timeout)
+        await self.endpoint.set_state("listening")
+        await self.endpoint.play(chime(), 16_000)
+
+    def _go_idle(self) -> None:
+        self.state = IDLE
+        self.buffer = []
+        self.preroll.clear()
+        self.wake.reset()
+
+    async def _finish_utterance(self) -> None:
+        audio = np.concatenate(self.buffer) if self.buffer else np.zeros(0, dtype=np.int16)
+        self.buffer = []
+        await self.endpoint.set_state("thinking")
+        heard = strip_wake_phrase(await asyncio.to_thread(self.stt.transcribe, audio))
+        if heard and is_hallucination(heard) and len(audio) < 4 * SAMPLE_RATE:
+            log.info("[%s] ignoring %r (likely a mis-hearing of background noise)", self.endpoint.name, heard)
+            heard = ""
+        log.info("[%s] heard: %r", self.endpoint.name, heard)
+
+        if not heard and self.state == FOLLOWUP:
+            # Only noise in the follow-up window: keep the conversation open.
+            log.info("[%s] no words, still listening", self.endpoint.name)
+            self.preroll.clear()
+            self.endpointer.reset(no_speech_timeout=self.followup_seconds)
+            await self.endpoint.set_state("listening")
+            return
+        if not heard or heard.lower().strip(" .!?") in _DISMISS:
+            self._go_idle()
+            await self.endpoint.set_state("idle")
+            return
+
+        async def turn() -> None:
+            try:
+                reply = await self.brain.respond(heard, session=self.session_id, channel="voice",
+                                                 notify=self._say)
+            except Exception:
+                log.exception("brain failed")
+                reply = "Sorry, I can't reach my thinking at the moment."
+            log.info("[%s] reply: %r", self.endpoint.name, reply)
+            self.turns.append((heard, reply))
+            if reply and not self._barged:
+                await self._say(reply)
+
+        if await self._with_barge_in(turn()):
+            await self._listen_after_interrupt()
+            return
+
+        # Stay open for a follow-up without the wake word.
+        self.state = FOLLOWUP
+        self.buffer = []
+        self.preroll.clear()
+        self.endpointer.reset(no_speech_timeout=self.followup_seconds)
+        await self.endpoint.set_state("listening")
+
+    async def announce(self, text: str) -> None:
+        """Queue something for Jarvis to say unprompted (a reminder, a briefing).
+
+        It's spoken as soon as the room is idle, never over a conversation in progress,
+        and afterwards Jarvis listens briefly so you can reply ("thanks", "snooze that").
+        """
+        await self._announcements.put(text)
+
+    async def _deliver_announcement(self) -> None:
+        text = self._announcements.get_nowait()
+        log.info("[%s] announcing: %r", self.endpoint.name, text)
+        await self.endpoint.play(chime(), 16_000)
+        if await self._with_barge_in(self._say(text)):
+            await self._listen_after_interrupt()
+            return
+        self.state = FOLLOWUP
+        self.buffer = []
+        self.preroll.clear()
+        self.wake.reset()
+        self.endpointer.reset(no_speech_timeout=self.followup_seconds)
+        await self.endpoint.set_state("listening")
+
+    async def _watch_mic(self, interval: float = 2.0) -> None:
+        """Go quiet while another app (a call) is using the mic; come back when it's free."""
+        last_busy: list[str] = []
+        last_beat = time.monotonic()
+        while True:
+            try:
+                change = await asyncio.to_thread(self.pause.check)
+            except Exception:  # never let the mic watcher die quietly
+                log.exception("[%s] checking the microphone failed", self.endpoint.name)
+                change = None
+            busy = list(getattr(self.pause, "busy", []))
+            if change is None and self.pause.paused and busy != last_busy:
+                log.info("[%s] still paused: mic in use by %s", self.endpoint.name, ", ".join(busy) or "nothing")
+            last_busy = busy
+            if time.monotonic() - last_beat >= HEARTBEAT_SECONDS:
+                last_beat = time.monotonic()
+                log.info("[%s] still here: %s", self.endpoint.name,
+                         f"paused ({', '.join(busy) or self.pause.reason})" if self.pause.paused else self.state.lower())
+            if change is True:
+                log.info("[%s] paused: you're on a call (%s)", self.endpoint.name, self.pause.reason)
+                await self.endpoint.set_state("paused")
+            elif change is False:
+                log.info("[%s] call over; listening again", self.endpoint.name)
+                self._go_idle()
+                await self.endpoint.set_state("idle")
+            for _ in range(int(interval / 0.25)):
+                if self.pause.poked:
+                    break
+                await asyncio.sleep(0.25)
+
+    async def handle_frame(self, frame: np.ndarray) -> None:
+        if self.pause is not None and self.pause.paused:
+            if self.state != IDLE:
+                self._go_idle()
+            return  # on a call: hear nothing, say nothing (announcements wait)
+        if self.state == IDLE and not self._announcements.empty():
+            await self._deliver_announcement()
+            return
+        if self.state == IDLE:
+            self.preroll.append(frame)
+            self.endpointer.track_background(frame)
+            if self.wake.process(frame):
+                log.info("[%s] wake word", self.endpoint.name)
+                self.state = LISTENING
+                self.buffer = list(self.preroll)  # keep words said in the same breath
+                self.endpointer.reset(no_speech_timeout=self.listen_timeout)
+                await self.endpoint.set_state("listening")
+                await self.endpoint.play(chime(), 16_000)
+            return
+
+        # LISTENING or FOLLOWUP
+        event = self.endpointer.update(frame)
+        if self.state == LISTENING:
+            self.buffer.append(frame)
+        elif event == "noise":
+            log.info("[%s] just a noise, still listening", self.endpoint.name)
+            if self.state == FOLLOWUP:
+                self.buffer = []
+        elif event == "speech_start":  # FOLLOWUP: include the frames just before speech
+            self.buffer = list(self.preroll) + [frame]
+        elif self.endpointer.started:
+            self.buffer.append(frame)
+        else:
+            self.preroll.append(frame)
+        if event == "timeout":
+            if self.state == LISTENING and self.buffer:
+                # You may have said it all in one breath with the wake word. Check what we caught.
+                peak = max(frame_dbfs(f) for f in self.buffer)
+                log.info("[%s] no new speech after wake word (loudest %.1f dBFS); transcribing what was caught",
+                         self.endpoint.name, peak)
+                await self._finish_utterance()
+                if self.state == FOLLOWUP:
+                    return
+            log.info("[%s] back to idle", self.endpoint.name)
+            self._go_idle()
+            await self.endpoint.set_state("idle")
+        elif event == "noise":
+            log.info("[%s] just a noise, still listening", self.endpoint.name)
+            if self.state == FOLLOWUP:
+                self.buffer = []
+        elif event == "speech_start":
+            log.info("[%s] speech started (background %.1f dBFS)", self.endpoint.name, self.endpointer.floor_db)
+        elif event == "end":
+            await self._finish_utterance()
+
+    async def run(self) -> None:
+        await self.endpoint.start()
+        if self.greeting:  # spoken only once everything is loaded and listening
+            await self._say(self.greeting)
+        await self.endpoint.set_state("idle")
+        source = self.endpoint.frames().__aiter__()
+        mic_watch = asyncio.create_task(self._watch_mic()) if self.pause is not None else None
+        try:
+            while True:
+                if self._replay:
+                    frame = self._replay.popleft()
+                else:
+                    try:
+                        frame = await source.__anext__()
+                    except StopAsyncIteration:
+                        break
+                await self.handle_frame(frame)
+        finally:
+            if mic_watch:
+                mic_watch.cancel()
+            await self.endpoint.stop()
