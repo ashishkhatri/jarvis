@@ -192,5 +192,9 @@ async function decide(id, action, btn) {
 
 // --- start ------------------------------------------------------------------------------
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
-api("/api/me").then(showApp).catch(() => {});
+window.addEventListener("error", (e) => toast("Error: " + e.message));
+api("/api/me").then(showApp).catch((err) => {
+  showLogin();   // whatever went wrong, never leave a blank screen
+  if (err.message !== "signed out") $("#login-error").textContent = "Couldn't reach Jarvis: " + err.message;
+});
 document.addEventListener("visibilitychange", () => { if (!document.hidden && current !== "chat") load(current); });
