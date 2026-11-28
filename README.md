@@ -29,9 +29,11 @@ On the Proxmox host shell:
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/ashishkhatri/jarvis/main/ct/jarvis.sh)"
 ```
 
-It creates a Debian LXC (4 cores, 6 GB RAM, 16 GB disk by default), asks where your model
-server is, installs Jarvis as a service, and prints the web app's address. Update later from
-the container's console with `update`.
+It works like the community helper scripts: default or advanced settings, then a Debian 12
+LXC (4 cores, 6 GB RAM, 16 GB disk by default) with Jarvis installed as a service, and the web
+app's address at the end. It's for fresh installs only; if anything fails, the unfinished
+container is removed so you can just run it again. To move to a newer version, install a new
+container and restore a backup into it (`jarvis backup` in the old one).
 
 Inside the container: settings in `/opt/jarvis/.env` (then `systemctl restart jarvis`), logs
 with `journalctl -u jarvis -f`, and the CLI as `jarvis ...` (e.g. `jarvis facts`).
