@@ -162,7 +162,7 @@ def day_occurrences(memory, day: date, user_tz: ZoneInfo) -> list[Occurrence]:
 
 
 def _clock(dt: datetime) -> str:
-    return dt.strftime("%H:%M")
+    return dt.strftime("%I:%M %p").lstrip("0")
 
 
 def place(loc: str) -> str:

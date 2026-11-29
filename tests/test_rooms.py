@@ -46,7 +46,7 @@ def test_feed_splits_into_frames_across_posts():
 def test_a_tab_is_a_full_room(tmp_path):
     j, _ = make(tmp_path, ["It's half past three, sir."])
     tts = FakeTTS()
-    hub = RoomHub(j, make_wake=FakeWake, make_stt_tts=lambda: (FakeSTT(["what time is it"]), tts))
+    hub = RoomHub(j, make_wake=FakeWake, make_stt_tts=lambda: (FakeSTT(["is it teatime"]), tts))
 
     async def go():
         room = await hub.connect("tab1")
@@ -61,7 +61,7 @@ def test_a_tab_is_a_full_room(tmp_path):
     events = asyncio.run(go())
     kinds = [e["type"] for e in events]
     assert kinds[0] == "hello" and "state" in kinds
-    assert {"type": "heard", "text": "what time is it"} in events
+    assert {"type": "heard", "text": "is it teatime"} in events
     assert {"type": "reply", "text": "It's half past three, sir."} in events
     assert any(e["type"] == "audio" and e["wav"] for e in events)
     assert "It's half past three, sir." in tts.spoken

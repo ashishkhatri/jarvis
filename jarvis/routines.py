@@ -85,7 +85,7 @@ def runs_on(routine, day: date) -> bool:
 
 def describe(routine) -> str:
     label = "Morning briefing" if routine["kind"] == "briefing" else f"Reminder: {routine['text']}"
-    parts = [f"#{routine['id']} {label}, {routine['time']} on {days_text(routine['days'])}"]
+    parts = [f"#{routine['id']} {label}, {_clock12(routine['time'])} on {days_text(routine['days'])}"]
     skips = json.loads(routine["skip_dates"])
     extras = json.loads(routine["extra_dates"])
     if skips:

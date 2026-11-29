@@ -182,7 +182,7 @@ def test_recurring_reminder_and_change(tmp_path):
     assert len(said) == 1 and "bins" in said[0]
     rid = next(r["id"] for r in j.memory.routines() if r["kind"] == "reminder")
     out = run(j.registry.get("change_routine").run(ctx, {"routine_id": rid, "days": "weekdays", "time": "18:30"}))
-    assert "18:30 on weekdays" in out
+    assert "6:30 PM on weekdays" in out
     listing = run(j.registry.get("list_routines").run(ctx, {}))
     assert "Morning briefing" in listing and "take the bins out" in listing
     assert "can't be deleted" in run(j.registry.get("delete_routine").run(ctx, {"routine_id": briefing_id(j)}))

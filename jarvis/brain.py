@@ -119,7 +119,7 @@ class Brain:
 
     def build_system_prompt(self, channel: str) -> str:
         tz = ZoneInfo(self.settings.timezone)
-        now = datetime.now(tz).strftime("%A %d %B %Y, %H:%M %Z")
+        now = datetime.now(tz).strftime("%A %d %B %Y, %I:%M %p %Z").replace(" 0", " ")
         facts = self.memory.list_facts()
         facts_block = "\n".join(f"- {f['text']}" for f in facts) or "- (nothing saved yet)"
         return (
@@ -283,6 +283,14 @@ class Brain:
         note = await self._answer_approval(text, session, ctx)
         if note:
             messages[-1]["content"] = f"{text}\n\n{note}"
+        else:
+            from .intents import fast_reply
+
+            quick = fast_reply(text, self.settings)
+            if quick:  # simple, exact requests (the time, the date) are answered directly
+                log.info("Answered without the model: %r", quick)
+                self.memory.log(session, "assistant", quick)
+                return quick
 
         kwargs = {}
         extra = {**self.settings.llm_extra_body, **self.profile.get("think_off", {})}

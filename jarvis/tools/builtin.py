@@ -19,7 +19,7 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
     )
     def get_time(ctx: ToolContext) -> str:
         now = _local_now(ctx)
-        return now.strftime("%A %d %B %Y, %H:%M (%Z)")
+        return now.strftime("%A %d %B %Y, %I:%M %p (%Z)").replace(" 0", " ")
 
     @registry.register(
         "remember",
@@ -108,7 +108,7 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
         if due <= datetime.now(tz):
             return "That time has already passed. Ask the user for a future time."
         rid = ctx.memory.add_reminder(due.astimezone(timezone.utc).isoformat(timespec="seconds"), text)
-        local = due.astimezone(tz).strftime("%A %H:%M")
+        local = due.astimezone(tz).strftime("%A %I:%M %p").replace(" 0", " ")
         return f"Reminder #{rid} set for {local}."
 
     @registry.register(

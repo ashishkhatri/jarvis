@@ -64,7 +64,7 @@ def test_plain_reply_and_history(tmp_path):
 
 def test_tool_call_loop(tmp_path):
     j, client = make(tmp_path, [[("get_time", {})], "It's teatime, sir."])
-    reply = run(j.brain.respond("What time is it?"))
+    reply = run(j.brain.respond("Is it teatime yet?"))
     assert reply == "It's teatime, sir."
     second = client.requests[1]["messages"]
     assert second[-2]["role"] == "assistant" and second[-2]["tool_calls"][0]["function"]["name"] == "get_time"
@@ -210,7 +210,7 @@ def test_promise_check_only_once_and_not_after_tools(tmp_path):
     assert run(j.brain.respond("x")) == "I can't do that, sir."   # nudged once, then accepted
     (tmp_path / "b").mkdir()
     j2, client2 = make(tmp_path / "b", [[("get_time", {})], "Noted, it's teatime."])
-    assert run(j2.brain.respond("time?")) == "Noted, it's teatime."  # a tool ran: no nudge
+    assert run(j2.brain.respond("is it teatime?")) == "Noted, it's teatime."  # a tool ran: no nudge
     assert len(client2.requests) == 2
 
 
@@ -220,7 +220,7 @@ def test_schedule_is_in_the_prompt(tmp_path):
     j.memory.add_reminder("2099-01-01T15:00:00+00:00", "Call the vet")
     run(j.brain.respond("What's on?"))
     system = client.requests[0]["messages"][0]["content"]
-    assert "Daily meeting, 09:30 on weekdays" in system and "Morning briefing" in system
+    assert "Daily meeting, 9:30 AM on weekdays" in system and "Morning briefing" in system
     assert "Call the vet" in system
 
 
