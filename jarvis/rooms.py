@@ -1,0 +1,274 @@
+"""Hands-free rooms in the browser: any open Jarvis tab can be a room.
+
+The tab streams its microphone to the server (16 kHz, 16-bit, in small POSTs) and listens on
+a Server-Sent Events stream for what to play and show. On the server each tab gets its own
+RoomSession, exactly like the PC microphone or a room board: wake word, listening, follow-ups,
+interruptions and announcements all work the same way.
+
+Plain HTTP both ways (no WebSockets), so it passes through Cloudflare and Nginx Proxy Manager
+without any special settings. The browser's own echo cancellation keeps Jarvis from hearing
+himself, so you can interrupt him with "Hey Jarvis".
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import threading
+import time
+
+import numpy as np
+
+from .voice import FRAME_SAMPLES
+from .voice.endpoint import AudioEndpoint
+
+log = logging.getLogger(__name__)
+HEARTBEAT_SECONDS = 15
+
+
+class BrowserRoom(AudioEndpoint):
+    full_duplex = True  # the browser cancels Jarvis's own voice from the mic
+
+    def __init__(self, rid: str):
+        self.name = "web"
+        self.rid = rid
+        self._frames: asyncio.Queue = asyncio.Queue(maxsize=500)
+        self._events: asyncio.Queue = asyncio.Queue()
+        self._pending: dict[int, asyncio.Future] = {}
+        self._next_id = 0
+        self._leftover = np.zeros(0, dtype=np.int16)
+        self.closed = False
+        self.last_audio = time.monotonic()
+
+    # -- audio in --------------------------------------------------------------------
+    def feed(self, data: bytes) -> None:
+        if self.closed or not data:
+            return
+        self.last_audio = time.monotonic()
+        samples = np.concatenate([self._leftover, np.frombuffer(data[: len(data) // 2 * 2], dtype=np.int16)])
+        whole = len(samples) // FRAME_SAMPLES * FRAME_SAMPLES
+        self._leftover = samples[whole:].copy()
+        for i in range(0, whole, FRAME_SAMPLES):
+            try:
+                self._frames.put_nowait(samples[i:i + FRAME_SAMPLES].copy())
+            except asyncio.QueueFull:
+                break  # the room fell behind: drop rather than build up delay
+
+    async def frames(self):
+        while True:
+            frame = await self._frames.get()
+            if frame is None:
+                return
+            yield frame
+
+    async def next_frame(self):
+        frame = await self._frames.get()
+        if frame is None:  # closing: let frames() see it too
+            self._frames.put_nowait(None)
+            await asyncio.sleep(3600)
+        return frame
+
+    def flush(self) -> None:
+        while not self._frames.empty():
+            try:
+                self._frames.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+
+    # -- out to the tab ----------------------------------------------------------------
+    def send(self, event: dict) -> None:
+        if not self.closed:
+            self._events.put_nowait(event)
+
+    async def events(self):
+        """The SSE stream for this tab."""
+        yield f"data: {json.dumps({'type': 'hello'})}\n\n"
+        while not self.closed:
+            try:
+                event = await asyncio.wait_for(self._events.get(), HEARTBEAT_SECONDS)
+            except asyncio.TimeoutError:
+                yield ": ping\n\n"
+                continue
+            if event is None:
+                break
+            yield f"data: {json.dumps(event)}\n\n"
+
+    async def play(self, audio, sample_rate: int) -> None:
+        from .web import wav_bytes
+
+        if self.closed or audio is None or len(audio) == 0:
+            return
+        self._next_id += 1
+        pid = self._next_id
+        fut = asyncio.get_running_loop().create_future()
+        self._pending[pid] = fut
+        self.send({"type": "audio", "id": pid,
+                   "wav": base64.b64encode(wav_bytes(np.asarray(audio, dtype=np.int16), sample_rate)).decode()})
+        try:  # wait until the tab says it finished playing (or was cut off)
+            await asyncio.wait_for(fut, timeout=len(audio) / sample_rate + 4)
+        except asyncio.TimeoutError:
+            pass
+        finally:
+            self._pending.pop(pid, None)
+
+    def played(self, pid) -> None:
+        fut = self._pending.get(pid)
+        if fut and not fut.done():
+            fut.set_result(True)
+
+    async def stop_playback(self) -> None:
+        self.send({"type": "stop"})
+        for fut in list(self._pending.values()):
+            if not fut.done():
+                fut.set_result(False)
+
+    async def set_state(self, state: str) -> None:
+        self.send({"type": "state", "state": state})
+
+    async def show(self, kind: str, text: str) -> None:
+        self.send({"type": kind, "text": text})
+
+    async def start(self) -> None:
+        pass
+
+    async def stop(self) -> None:
+        pass
+
+    def close(self) -> None:
+        if self.closed:
+            return
+        self.closed = True
+        self._frames.put_nowait(None)
+        self._events.put_nowait(None)
+        for fut in self._pending.values():
+            if not fut.done():
+                fut.set_result(False)
+
+
+class LockedEngine:
+    """Shares one speech engine between rooms, one request at a time."""
+
+    def __init__(self, engine):
+        self.engine = engine
+        self._lock = threading.Lock()
+
+    def __getattr__(self, name):
+        attr = getattr(self.engine, name)
+        if not callable(attr):
+            return attr
+
+        def call(*args, **kwargs):
+            with self._lock:
+                return attr(*args, **kwargs)
+        return call
+
+
+class RoomHub:
+    """Keeps a RoomSession running for every open hands-free tab."""
+
+    def __init__(self, jarvis, make_wake=None, make_stt_tts=None):
+        self.j = jarvis
+        self._make_wake = make_wake
+        self._make_stt_tts = make_stt_tts
+        self._stt = self._tts = None
+        self._engine_lock = asyncio.Lock()
+        self.rooms: dict[str, tuple[BrowserRoom, object, asyncio.Task]] = {}
+
+    async def speech(self):
+        """The shared speech-to-text and voice engines (loaded on first use)."""
+        async with self._engine_lock:
+            if self._stt is None:
+                if self._make_stt_tts:
+                    stt, tts = await asyncio.to_thread(self._make_stt_tts)
+                else:
+                    from .voice.engines import Transcriber, make_speaker
+
+                    s = self.j.settings
+                    stt, tts = await asyncio.to_thread(
+                        lambda: (Transcriber(s.stt_model, s.stt_device, s.stt_compute), make_speaker(s)))
+                self._stt, self._tts = LockedEngine(stt), LockedEngine(tts)
+        return self._stt, self._tts
+
+    async def _engines(self):
+        stt, tts = await self.speech()
+        if self._make_wake:
+            wake = self._make_wake()
+        else:
+            from .voice.engines import WakeWordDetector
+
+            s = self.j.settings
+            wake = await asyncio.to_thread(WakeWordDetector, s.wake_model, s.wake_threshold)
+        return wake, stt, tts
+
+    async def voice_clip(self, text: str) -> bytes | None:
+        """George saying `text`, as WAV bytes (for push notifications)."""
+        from .voice.engines import speakable
+        from .web import wav_bytes
+
+        try:
+            _, tts = await self.speech()
+            audio, rate = await asyncio.to_thread(tts.synthesize, speakable(text))
+            return wav_bytes(np.asarray(audio, dtype=np.int16), rate) if len(audio) else None
+        except Exception as exc:
+            log.warning("Couldn't make a voice clip: %s", exc)
+            return None
+
+    async def connect(self, rid: str) -> BrowserRoom:
+        from .voice.session import RoomSession
+
+        old = self.rooms.pop(rid, None)
+        if old:
+            old[0].close()
+            old[2].cancel()
+        room = BrowserRoom(rid)
+        room.send({"type": "state", "state": "loading"})
+
+        async def run():
+            try:
+                wake, stt, tts = await self._engines()
+                s = self.j.settings
+                session = RoomSession(room, self.j.brain, wake, stt, tts, followup_seconds=s.followup_seconds)
+                self.rooms[rid] = (room, session, task)
+                log.info("Hands-free tab connected (%d open)", len(self.rooms))
+                await room.set_state("idle")
+                await session.run()
+            except asyncio.CancelledError:
+                pass
+            except Exception as exc:
+                log.exception("hands-free room failed")
+                room.send({"type": "error", "text": f"Hands-free mode stopped: {exc}"})
+
+        task = asyncio.create_task(run())
+        self.rooms[rid] = (room, None, task)
+        return room
+
+    async def disconnect(self, rid: str, room: BrowserRoom) -> None:
+        current = self.rooms.get(rid)
+        if current and current[0] is room:
+            self.rooms.pop(rid, None)
+            current[2].cancel()
+            log.info("Hands-free tab closed (%d open)", len(self.rooms))
+        room.close()
+
+    def audio(self, rid: str, data: bytes) -> bool:
+        current = self.rooms.get(rid)
+        if not current:
+            return False
+        current[0].feed(data)
+        return True
+
+    def played(self, rid: str, pid) -> None:
+        current = self.rooms.get(rid)
+        if current:
+            current[0].played(pid)
+
+    async def announce(self, text: str) -> int:
+        """Speak an announcement in every open hands-free tab. Returns how many."""
+        n = 0
+        for room, session, _ in list(self.rooms.values()):
+            if session is not None and not room.closed:
+                await session.announce(text)
+                n += 1
+        return n

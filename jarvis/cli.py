@@ -46,9 +46,10 @@ def _chat(args) -> None:
 
 
 def _serve(args) -> None:
-    """Run Jarvis without a room microphone: the phone app, reminders and push notifications."""
+    """Run Jarvis as a server: the web app (with hands-free browser rooms), reminders and push."""
     from .app import build
     from .notify import make_notifier
+    from .rooms import RoomHub
     from .scheduler import Scheduler
     from .web import serve_web
 
@@ -57,17 +58,21 @@ def _serve(args) -> None:
         j.settings.host = args.host
     if args.port:
         j.settings.port = args.port
+    hub = RoomHub(j)
     notifier = make_notifier(j.settings)
     if notifier:
         j.gate.notifier = notifier.approval
+        if j.settings.ntfy_voice:
+            notifier.voice = hub.voice_clip
 
     async def announce(text: str) -> None:
-        log.info("announcement: %s", text)
+        spoken = await hub.announce(text)  # aloud in any open hands-free tab
+        log.info("announcement (%d hands-free tab(s)): %s", spoken, text)
         if notifier:
-            await notifier.announcement(text)
+            await notifier.announcement(text)  # and to the phone
 
     async def main() -> None:
-        await asyncio.gather(Scheduler(j, announce=announce, session="phone").run(), serve_web(j))
+        await asyncio.gather(Scheduler(j, announce=announce, session="room:web").run(), serve_web(j, hub=hub))
 
     try:
         asyncio.run(main())

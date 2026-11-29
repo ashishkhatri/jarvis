@@ -13,6 +13,7 @@ phone as well as being spoken in the room, so they reach you when you're out.
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import urllib.error
@@ -28,6 +29,8 @@ class Notifier:
         self.token = token
         self.public_url = public_url.rstrip("/")
         self.sender = sender or self._send  # replaced in tests
+        self.file_sender = None             # replaced in tests
+        self.voice = None                   # async text -> WAV bytes, for voice clips
 
     def _send(self, payload: dict) -> None:
         req = urllib.request.Request(self.url, data=json.dumps(payload).encode(), method="POST",
@@ -36,6 +39,41 @@ class Notifier:
             req.add_header("Authorization", f"Bearer {self.token}")
         with urllib.request.urlopen(req, timeout=10) as r:  # noqa: S310 - the user's own server
             r.read()
+
+    def _send_file(self, headers: dict, data: bytes) -> None:
+        req = urllib.request.Request(f"{self.url}/{self.topic}", data=data, method="PUT",
+                                     headers={"User-Agent": "Jarvis", **headers})
+        if self.token:
+            req.add_header("Authorization", f"Bearer {self.token}")
+        with urllib.request.urlopen(req, timeout=20) as r:  # noqa: S310 - the user's own server
+            r.read()
+
+    @staticmethod
+    def _header(text: str) -> str:
+        """Headers must be plain ASCII; ntfy decodes RFC 2047 for anything else."""
+        try:
+            text.encode("ascii")
+            return text.replace("\n", " ")
+        except UnicodeEncodeError:
+            return "=?UTF-8?B?" + base64.b64encode(text.encode()).decode() + "?="
+
+    async def push_with_audio(self, message: str, audio: bytes, title: str = "Jarvis",
+                              tags: list[str] | None = None, priority: int = 3, page: str = "") -> bool:
+        """A notification with George's voice attached (tap it in ntfy to listen).
+
+        Needs attachments enabled on the ntfy server (attachment-cache-dir); falls back to text."""
+        headers = {"X-Title": self._header(title), "X-Message": self._header(message),
+                   "X-Priority": str(priority), "X-Filename": "jarvis.wav"}
+        if tags:
+            headers["X-Tags"] = ",".join(tags)
+        if self.public_url:
+            headers["X-Click"] = f"{self.public_url}/{('#' + page) if page else ''}"
+        try:
+            await asyncio.to_thread(self.file_sender or self._send_file, headers, audio)
+            return True
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            log.info("Voice clip push failed (%s); sending text only", exc)
+            return await self.push(message, title, tags, priority, page)
 
     async def push(self, message: str, title: str = "Jarvis", tags: list[str] | None = None,
                    priority: int = 3, page: str = "") -> bool:
@@ -52,7 +90,11 @@ class Notifier:
             return False
 
     async def announcement(self, text: str) -> None:
-        await self.push(text, tags=["bell"])
+        clip = await self.voice(text) if self.voice else None
+        if clip:
+            await self.push_with_audio(text, clip, tags=["bell"])
+        else:
+            await self.push(text, tags=["bell"])
 
     async def approval(self, approval_id: int, tool_name: str, args: dict) -> None:
         what = tool_name.replace("_", " ")

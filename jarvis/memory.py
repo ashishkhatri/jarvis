@@ -39,6 +39,10 @@ END;
 CREATE TRIGGER IF NOT EXISTS notes_ad AFTER DELETE ON notes BEGIN
     INSERT INTO notes_fts(notes_fts, rowid, text) VALUES ('delete', old.id, old.text);
 END;
+CREATE TRIGGER IF NOT EXISTS notes_au AFTER UPDATE ON notes BEGIN
+    INSERT INTO notes_fts(notes_fts, rowid, text) VALUES ('delete', old.id, old.text);
+    INSERT INTO notes_fts(rowid, text) VALUES (new.id, new.text);
+END;
 CREATE TABLE IF NOT EXISTS messages (
     id INTEGER PRIMARY KEY,
     session TEXT NOT NULL,
@@ -215,6 +219,15 @@ class Memory:
                 seen[word] = None
         return list(seen)[:limit]
 
+    def update_fact(self, fact_id: int, text: str) -> bool:
+        return self._exec("UPDATE facts SET text=? WHERE id=?", (text.strip(), fact_id)).rowcount > 0
+
+    def update_note(self, note_id: int, text: str) -> bool:
+        return self._exec("UPDATE notes SET text=? WHERE id=?", (text.strip(), note_id)).rowcount > 0
+
+    def list_notes(self, limit: int = 200) -> list[sqlite3.Row]:
+        return self._query("SELECT id, text, created FROM notes ORDER BY id DESC LIMIT ?", (limit,))
+
     def remove_fact(self, fact_id: int) -> bool:
         return self._exec("DELETE FROM facts WHERE id=?", (fact_id,)).rowcount > 0
 
@@ -300,6 +313,18 @@ class Memory:
             "SELECT id, due_utc, text, kind FROM reminders WHERE status='pending' AND due_utc<=? ORDER BY due_utc",
             (now_utc_iso,),
         )
+
+    def get_reminder(self, reminder_id: int) -> sqlite3.Row | None:
+        rows = self._query("SELECT id, due_utc, text, kind, status FROM reminders WHERE id=?", (reminder_id,))
+        return rows[0] if rows else None
+
+    def update_reminder(self, reminder_id: int, text: str | None = None, due_utc: str | None = None) -> bool:
+        row = self.get_reminder(reminder_id)
+        if row is None:
+            return False
+        self._exec("UPDATE reminders SET text=?, due_utc=? WHERE id=?",
+                   ((text or row["text"]).strip(), due_utc or row["due_utc"], reminder_id))
+        return True
 
     def reschedule_reminder(self, reminder_id: int, due_utc: str) -> None:
         self._exec("UPDATE reminders SET due_utc=? WHERE id=?", (due_utc, reminder_id))

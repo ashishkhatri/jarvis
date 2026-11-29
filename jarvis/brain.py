@@ -163,6 +163,15 @@ class Brain:
                          "notes about a schedule are not a tracker.")
         except Exception:
             pass
+        try:
+            from .lists import all_lists
+
+            lists = all_lists(self.memory)
+            if lists:
+                lines.append("Lists (show_lists for the items): " + ", ".join(
+                    f"{l['name']} ({sum(not i['done'] for i in l['items'])} open)" for l in lists))
+        except Exception:
+            pass
         return "\n".join(lines) or "- (nothing scheduled)"
 
     def build_messages(self, text: str, session: str, channel: str) -> list[dict]:

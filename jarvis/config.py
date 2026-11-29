@@ -49,6 +49,7 @@ class Settings:
     ntfy_url: str = ""                                 # push notifications (self-hosted ntfy)
     ntfy_topic: str = ""
     ntfy_token: str = ""
+    ntfy_voice: bool = True                            # attach George's voice to push notifications
     barge_in: bool = True                              # say "Hey Jarvis" while he talks to cut in
     audio_input: str | int | None = None   # sounddevice device name or index; None = default
     audio_output: str | int | None = None
@@ -122,6 +123,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         ntfy_url=env.get("NTFY_URL", "").strip(),
         ntfy_topic=env.get("NTFY_TOPIC", "").strip(),
         ntfy_token=env.get("NTFY_TOKEN", "").strip(),
+        ntfy_voice=env.get("NTFY_VOICE", "true").strip().lower() in ("1", "true", "yes", "on"),
         barge_in=env.get("BARGE_IN", "true").strip().lower() in ("1", "true", "yes", "on"),
         event_alert_minutes=int(env.get("EVENT_ALERT_MINUTES", Settings.event_alert_minutes)),
         briefing_time=env.get("BRIEFING_TIME", Settings.briefing_time),

@@ -32,8 +32,13 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/ashishkhatri/jarvis/main
 It works like the community helper scripts: default or advanced settings, then a Debian 12
 LXC (4 cores, 6 GB RAM, 16 GB disk by default) with Jarvis installed as a service, and the web
 app's address at the end. It's for fresh installs only; if anything fails, the unfinished
-container is removed so you can just run it again. To move to a newer version, install a new
-container and restore a backup into it (`jarvis backup` in the old one).
+container is removed so you can just run it again.
+
+To update to the latest version (settings and memory are kept), from the Proxmox host:
+
+```bash
+pct exec <CTID> -- /usr/local/bin/jarvis-update
+```
 
 Inside the container: settings in `/opt/jarvis/.env` (then `systemctl restart jarvis`), logs
 with `journalctl -u jarvis -f`, and the CLI as `jarvis ...` (e.g. `jarvis facts`).

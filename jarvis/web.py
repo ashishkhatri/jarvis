@@ -1,17 +1,16 @@
-"""The Jarvis phone app: a small web app (installable on Android's home screen) served by Jarvis.
+"""The Jarvis web app: phone (installable on Android) and any browser.
 
-Chat by typing or hold-to-talk, see today and the week, log trackers with one tap, and
-approve or deny actions. It runs inside the same Jarvis process as the room, so it shares
-his memory, approvals and reminders.
+Everything Jarvis keeps can also be seen and edited by hand here: calendar, reminders,
+routines, trackers, lists, memory and approvals. Chat by typing or hold-to-talk, or turn on
+hands-free mode so an open tab listens for "Hey Jarvis" and speaks his announcements.
 
-Security: Jarvis can act for you, so the app requires a password (WEB_PASSWORD in .env);
-with no password set, the app is switched off. Sessions are random tokens kept only as hashes.
-When exposed through a reverse proxy, put an extra login in front (e.g. Cloudflare Access).
-
-(No `from __future__ import annotations` here: FastAPI must see the real types of the route
-parameters, which are imported inside create_web_app.)
+Built on Starlette (the toolkit FastAPI sits on). Security: Jarvis can act for you, so the app
+requires a password (WEB_PASSWORD); with none set, the app stays off. Sessions are random
+tokens stored only as hashes. Behind a reverse proxy, put an extra login in front
+(e.g. Cloudflare Access).
 """
 
+from __future__ import annotations
 
 import asyncio
 import base64
@@ -23,7 +22,7 @@ import logging
 import secrets
 import time
 import wave
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -33,6 +32,19 @@ STATIC = Path(__file__).parent / "static"
 SESSION_DAYS = 90
 COOKIE = "jarvis_session"
 PHONE_SESSION = "phone"
+UTC = timezone.utc
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def need(cond, message: str, status: int = 400):
+    if not cond:
+        raise ApiError(status, message)
 
 
 # --- auth --------------------------------------------------------------------------------
@@ -85,7 +97,6 @@ class WebAuth:
             self._save(sessions)
 
 
-# --- what the app shows and does ------------------------------------------------------
 def wav_bytes(audio, rate: int) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
@@ -96,9 +107,11 @@ def wav_bytes(audio, rate: int) -> bytes:
     return buf.getvalue()
 
 
+# --- everything the app shows and edits --------------------------------------------------
 class WebService:
     def __init__(self, jarvis, stt=None, tts=None):
         self.j = jarvis
+        self.m = jarvis.memory
         self.stt = stt
         self.tts = tts
 
@@ -106,35 +119,314 @@ class WebService:
     def tz(self) -> ZoneInfo:
         return ZoneInfo(self.j.settings.timezone)
 
-    def today(self, days: int = 7) -> dict:
+    def today_date(self) -> date:
+        return datetime.now(self.tz).date()
+
+    # calendar ---------------------------------------------------------------------
+    def agenda(self, start: str | None = None, days: int = 7) -> dict:
         from .routines import agenda, day_heading
 
-        today = datetime.now(self.tz).date()
+        today = self.today_date()
+        first = date.fromisoformat(start) if start else today
         out = []
-        for i in range(days):
-            d = date.fromordinal(today.toordinal() + i)
+        for i in range(max(1, min(days, 31))):
+            d = date.fromordinal(first.toordinal() + i)
             out.append({"date": d.isoformat(), "heading": day_heading(d, today),
-                        "items": agenda(self.j.memory, self.tz, d, today)})
-        return {"days": out, "trackers": self.trackers(), "approvals": self.approvals()}
+                        "items": agenda(self.m, self.tz, d, today)})
+        return {"start": first.isoformat(), "days": out, "approvals": len(self.m.pending_approvals())}
 
+    def event(self, event_id: int) -> dict:
+        from .events import _parse_local, describe_repeat, get_event
+
+        row = get_event(self.m, event_id)
+        need(row, "No such event.", 404)
+        all_day = bool(row["all_day"])
+        start, end = _parse_local(row["start"], all_day), _parse_local(row["end"], all_day)
+        if all_day:
+            end = end - timedelta(days=1)  # stored as the day after the last day
+        repeat = row["rrule"] or ""
+        for name, rule in (("daily", "FREQ=DAILY"), ("weekdays", "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"),
+                           ("weekly", "FREQ=WEEKLY"), ("biweekly", "FREQ=WEEKLY;INTERVAL=2"),
+                           ("monthly", "FREQ=MONTHLY"), ("yearly", "FREQ=YEARLY")):
+            if repeat.upper() == rule:
+                repeat = name
+        return {"id": row["id"], "title": row["title"], "all_day": all_day,
+                "date": start.date().isoformat(), "end_date": end.date().isoformat(),
+                "start": "" if all_day else start.strftime("%H:%M"), "end": "" if all_day else end.strftime("%H:%M"),
+                "location": row["location"], "notes": row["notes"], "repeat": repeat,
+                "repeat_text": describe_repeat(row["rrule"]) or "", "alert_minutes": row["alert_minutes"],
+                "calendar": row["calendar"]}
+
+    def save_event(self, data: dict, event_id: int | None = None) -> dict:
+        from .events import _repeat_rule, get_event, save_event
+
+        title = (data.get("title") or "").strip()
+        need(title, "Give the event a title.")
+        try:
+            day = date.fromisoformat(data["date"])
+            end_day = date.fromisoformat(data.get("end_date") or data["date"])
+        except (KeyError, ValueError):
+            raise ApiError(400, "Pick a date.") from None
+        all_day = bool(data.get("all_day"))
+        if all_day:
+            need(end_day >= day, "The end date must be on or after the start date.")
+            start = datetime.combine(day, datetime.min.time())
+            end = datetime.combine(end_day, datetime.min.time()) + timedelta(days=1)
+        else:
+            try:
+                start = datetime.combine(day, datetime.strptime(data.get("start") or "", "%H:%M").time())
+                end = (datetime.combine(end_day, datetime.strptime(data["end"], "%H:%M").time())
+                       if data.get("end") else start + timedelta(hours=1))
+            except (KeyError, ValueError):
+                raise ApiError(400, "Times look like 09:30.") from None
+            need(end > start, "The end must be after the start.")
+        try:
+            rule = _repeat_rule(data.get("repeat") or None)
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        alert = data.get("alert_minutes")
+        alert = None if alert in (None, "", "default") else int(alert)
+        old = get_event(self.m, event_id) if event_id else None
+        if event_id:
+            need(old, "No such event.", 404)
+        new_id = save_event(
+            self.m, title=title, start=start, end=end, all_day=all_day,
+            tz=old["tz"] if old else self.j.settings.timezone, location=data.get("location") or "",
+            notes=data.get("notes") or "", rrule=rule,
+            exdates=json.loads(old["exdates"]) if (old and rule and rule == old["rrule"]) else [],
+            alert_minutes=alert, calendar=old["calendar"] if old else "Jarvis",
+            uid=old["uid"] if old else None, event_id=event_id)
+        return self.event(new_id)
+
+    def delete_event(self, event_id: int) -> None:
+        from .events import delete_event, get_event
+
+        need(get_event(self.m, event_id), "No such event.", 404)
+        delete_event(self.m, event_id)
+
+    def skip_event_day(self, event_id: int, day: str) -> None:
+        from .events import _fmt_local, day_occurrences, get_event, skip_occurrence
+
+        row = get_event(self.m, event_id)
+        need(row, "No such event.", 404)
+        need(row["rrule"], "Only repeating events can skip a day; delete this one instead.")
+        occ = [o for o in day_occurrences(self.m, date.fromisoformat(day), self.tz) if o.event_id == event_id]
+        need(occ, "It doesn't happen that day.")
+        local = occ[0].start.astimezone(ZoneInfo(row["tz"])).replace(tzinfo=None)
+        skip_occurrence(self.m, row, _fmt_local(local, bool(row["all_day"])))
+
+    # reminders and routines ---------------------------------------------------------
+    def _local_iso(self, utc_iso: str) -> str:
+        return datetime.fromisoformat(utc_iso).astimezone(self.tz).strftime("%Y-%m-%dT%H:%M")
+
+    def _utc_from_local(self, local: str) -> str:
+        try:
+            dt = datetime.fromisoformat(local.strip().replace(" ", "T"))
+        except ValueError:
+            raise ApiError(400, "Pick a date and time.") from None
+        return (dt if dt.tzinfo else dt.replace(tzinfo=self.tz)).astimezone(UTC).isoformat(timespec="seconds")
+
+    def reminders(self) -> dict:
+        from .routines import days_text, describe
+
+        ones = [{"id": r["id"], "text": r["text"], "when": self._local_iso(r["due_utc"]), "kind": r["kind"]}
+                for r in self.m.pending_reminders(kind=None)]
+        routines = []
+        for r in self.m.routines():
+            routines.append({"id": r["id"], "kind": r["kind"], "text": r["text"], "time": r["time"],
+                             "days": r["days"], "days_text": days_text(r["days"]), "enabled": bool(r["enabled"]),
+                             "skip_holidays": bool(r["skip_holidays"]), "skip_dates": json.loads(r["skip_dates"]),
+                             "extra_dates": json.loads(r["extra_dates"]), "description": describe(r)})
+        return {"reminders": ones, "routines": routines}
+
+    def add_reminder(self, data: dict) -> None:
+        text = (data.get("text") or "").strip()
+        need(text, "What should the reminder say?")
+        due = self._utc_from_local(data.get("when") or "")
+        need(datetime.fromisoformat(due) > datetime.now(UTC), "That time has already passed.")
+        self.m.add_reminder(due, text)
+
+    def update_reminder(self, reminder_id: int, data: dict) -> None:
+        row = self.m.get_reminder(reminder_id)
+        need(row is not None and row["status"] == "pending", "No such reminder.", 404)
+        self.m.update_reminder(reminder_id, text=data.get("text") or None,
+                               due_utc=self._utc_from_local(data["when"]) if data.get("when") else None)
+
+    def delete_reminder(self, reminder_id: int) -> None:
+        need(self.m.set_reminder_status(reminder_id, "cancelled"), "No such reminder.", 404)
+
+    def _routine_fields(self, data: dict) -> dict:
+        from .routines import normalise_days, parse_hhmm
+
+        fields = {}
+        if "time" in data:
+            try:
+                parse_hhmm(data["time"])
+            except (ValueError, TypeError):
+                raise ApiError(400, "Times look like 07:30.") from None
+            fields["time"] = data["time"]
+        if "days" in data:
+            try:
+                fields["days"] = normalise_days(data["days"])
+            except ValueError as exc:
+                raise ApiError(400, str(exc)) from None
+            need(fields["days"], "Pick at least one day.")
+        for key in ("enabled", "skip_holidays"):
+            if key in data:
+                fields[key] = int(bool(data[key]))
+        if "text" in data:
+            fields["text"] = (data["text"] or "").strip()
+        for key in ("skip_dates", "extra_dates"):
+            if key in data:
+                fields[key] = json.dumps(sorted({date.fromisoformat(d).isoformat() for d in data[key]}))
+        return fields
+
+    def add_routine(self, data: dict) -> None:
+        f = self._routine_fields({"time": data.get("time", ""), "days": data.get("days", ""),
+                                  "text": data.get("text", "")})
+        need(f.get("text"), "What should he remind you about?")
+        rid = self.m.add_routine("reminder", f["text"], f["time"], f["days"])
+        if data.get("skip_holidays"):
+            self.m.update_routine(rid, skip_holidays=1)
+
+    def update_routine(self, routine_id: int, data: dict) -> None:
+        row = self.m.get_routine(routine_id)
+        need(row, "No such routine.", 404)
+        fields = self._routine_fields(data)
+        if row["kind"] == "briefing":
+            fields.pop("text", None)
+        if fields:
+            self.m.update_routine(routine_id, **fields)
+
+    def delete_routine(self, routine_id: int) -> None:
+        row = self.m.get_routine(routine_id)
+        need(row, "No such routine.", 404)
+        need(row["kind"] != "briefing", "The morning briefing can be paused but not deleted.")
+        self.m.delete_routine(routine_id)
+
+    # trackers -----------------------------------------------------------------------
     def trackers(self) -> list[dict]:
-        from .trackers import all_trackers, status_text
+        from .trackers import _fmt_hours, all_trackers, status_text
 
-        return [{"id": t["id"], "name": t["name"], "status": status_text(self.j.memory, t, self.tz)}
-                for t in all_trackers(self.j.memory)]
+        return [{"id": t["id"], "name": t["name"], "status": status_text(self.m, t, self.tz),
+                 "every": _fmt_hours(t["every_hours"]), "max": t["max_count"],
+                 "per": _fmt_hours(t["per_hours"]) if t["per_hours"] else "",
+                 "not_before": bool(t["not_before"]), "remind": bool(t["remind"])}
+                for t in all_trackers(self.m)]
 
-    async def log_tracker(self, tracker_id: int) -> str:
-        rows = self.j.memory._query("SELECT name FROM trackers WHERE id=?", (tracker_id,))
-        if not rows:
-            return "No such tracker."
-        tool = self.j.registry.get("log_event")
-        result = await tool.run(self.j.context(session=PHONE_SESSION, channel="phone"),
-                                {"tracker": rows[0]["name"]})
+    async def run_tool(self, name: str, args: dict) -> str:
+        tool = self.j.registry.get(name)
+        need(tool, f"Unknown action {name}.", 500)
+        return await tool.run(self.j.context(session=PHONE_SESSION, channel="phone"), args)
+
+    def _tracker_name(self, tracker_id: int) -> str:
+        row = self.m._query("SELECT name FROM trackers WHERE id=?", (tracker_id,))
+        need(row, "No such tracker.", 404)
+        return row[0]["name"]
+
+    async def save_tracker(self, data: dict, tracker_id: int | None = None) -> str:
+        from .trackers import parse_duration
+
+        name = (data.get("name") or "").strip()
+        need(name, "Give it a name.")
+        try:
+            parse_duration(data.get("every") or "")
+            if data.get("max"):
+                parse_duration(data.get("per") or "24 hours")
+        except ValueError as exc:
+            raise ApiError(400, str(exc)) from None
+        if tracker_id is not None:
+            if self._tracker_name(tracker_id) != name:
+                self.m._exec("UPDATE trackers SET name=? WHERE id=?", (name, tracker_id))
+        args = {"name": name, "every": data["every"], "not_before": bool(data.get("not_before")),
+                "remind": data.get("remind", True) is not False}
+        if data.get("max"):
+            args.update({"max": int(data["max"]), "per": data.get("per") or "24 hours"})
+        elif tracker_id is not None:
+            self.m._exec("UPDATE trackers SET max_count=NULL, per_hours=NULL WHERE id=?", (tracker_id,))
+        return await self.run_tool("setup_tracker", args)
+
+    async def log_tracker(self, tracker_id: int, when: str | None = None) -> str:
+        args = {"tracker": self._tracker_name(tracker_id)}
+        if when:
+            args["when"] = when
+        result = await self.run_tool("log_event", args)
         return result.split(" WARNING:")[0] + (" (That was early.)" if "WARNING" in result else "")
 
+    async def undo_tracker(self, tracker_id: int) -> str:
+        return await self.run_tool("undo_last_event", {"tracker": self._tracker_name(tracker_id)})
+
+    async def delete_tracker(self, tracker_id: int) -> str:
+        return await self.run_tool("delete_tracker", {"tracker": self._tracker_name(tracker_id)})
+
+    # lists --------------------------------------------------------------------------
+    def lists(self) -> list[dict]:
+        from .lists import all_lists
+
+        return all_lists(self.m)
+
+    def add_list(self, name: str) -> None:
+        from .lists import create_list
+
+        need((name or "").strip(), "Give the list a name.")
+        create_list(self.m, name)
+
+    def rename_list(self, list_id: int, name: str) -> None:
+        need((name or "").strip(), "Give the list a name.")
+        need(self.m._exec("UPDATE lists SET name=? WHERE id=?", (name.strip(), list_id)).rowcount,
+             "No such list.", 404)
+
+    def delete_list(self, list_id: int) -> None:
+        self.m._exec("DELETE FROM list_items WHERE list_id=?", (list_id,))
+        need(self.m._exec("DELETE FROM lists WHERE id=?", (list_id,)).rowcount, "No such list.", 404)
+
+    def add_item(self, list_id: int, text: str) -> None:
+        from .lists import add_items
+
+        need(self.m._query("SELECT 1 FROM lists WHERE id=?", (list_id,)), "No such list.", 404)
+        need((text or "").strip(), "Type something to add.")
+        add_items(self.m, list_id, [text])
+
+    def update_item(self, item_id: int, data: dict) -> None:
+        row = self.m._query("SELECT * FROM list_items WHERE id=?", (item_id,))
+        need(row, "No such item.", 404)
+        text = (data.get("text") or row[0]["text"]).strip()
+        done = int(bool(data["done"])) if "done" in data else row[0]["done"]
+        self.m._exec("UPDATE list_items SET text=?, done=? WHERE id=?", (text, done, item_id))
+
+    def delete_item(self, item_id: int) -> None:
+        need(self.m._exec("DELETE FROM list_items WHERE id=?", (item_id,)).rowcount, "No such item.", 404)
+
+    def clear_done(self, list_id: int) -> None:
+        self.m._exec("DELETE FROM list_items WHERE list_id=? AND done=1", (list_id,))
+
+    # memory ---------------------------------------------------------------------------
+    def memory(self, q: str = "") -> dict:
+        facts = [{"id": f["id"], "text": f["text"]} for f in self.m.list_facts()]
+        notes = self.m.search_notes(q, limit=50) if q.strip() else self.m.list_notes(100)
+        return {"facts": facts,
+                "notes": [{"id": n["id"], "text": n["text"], "created": n["created"][:10]} for n in notes]}
+
+    def add_memory(self, kind: str, text: str) -> None:
+        need(kind in ("facts", "notes"), "Unknown kind.", 404)
+        need((text or "").strip(), "Type something to remember.")
+        (self.m.add_fact if kind == "facts" else self.m.add_note)(text)
+
+    def update_memory(self, kind: str, item_id: int, text: str) -> None:
+        need(kind in ("facts", "notes"), "Unknown kind.", 404)
+        need((text or "").strip(), "It can't be empty; delete it instead.")
+        fn = self.m.update_fact if kind == "facts" else self.m.update_note
+        need(fn(item_id, text), "Not found.", 404)
+
+    def delete_memory(self, kind: str, item_id: int) -> None:
+        need(kind in ("facts", "notes"), "Unknown kind.", 404)
+        fn = self.m.remove_fact if kind == "facts" else self.m.delete_note
+        need(fn(item_id), "Not found.", 404)
+
+    # approvals and chat -----------------------------------------------------------------
     def approvals(self) -> list[dict]:
         out = []
-        for r in self.j.memory.pending_approvals():
+        for r in self.m.pending_approvals():
             d = dict(r)
             try:
                 d["args"] = json.loads(d.get("args") or "{}")
@@ -150,165 +442,328 @@ class WebService:
         return self.j.gate.deny(approval_id)
 
     async def chat(self, text: str) -> str:
+        need((text or "").strip(), "Type a message.")
         return await self.j.brain.respond(text, session=PHONE_SESSION, channel="phone")
 
     def history(self, limit: int = 30) -> list[dict]:
-        rows = self.j.memory.recent_messages(PHONE_SESSION, limit)
+        rows = self.m.recent_messages(PHONE_SESSION, limit)
         return [{"role": r["role"], "text": r["content"], "at": r["created"]} for r in rows]
 
-    async def voice(self, data: bytes) -> dict:
-        """A hold-to-talk clip from the phone: transcribe, answer, and speak the answer back."""
-        import numpy as np
-
+    def engines(self):
         if self.stt is None or self.tts is None:
             from .voice.engines import Transcriber, make_speaker
 
             s = self.j.settings
             self.stt = self.stt or Transcriber(s.stt_model, s.stt_device, s.stt_compute)
             self.tts = self.tts or make_speaker(s)
+        return self.stt, self.tts
+
+    async def voice(self, data: bytes) -> dict:
+        """A hold-to-talk clip: transcribe, answer, and speak the answer back."""
+        import numpy as np
         from faster_whisper.audio import decode_audio
 
+        from .voice.engines import speakable
+
+        stt, tts = await asyncio.to_thread(self.engines)
         samples = await asyncio.to_thread(decode_audio, io.BytesIO(data), 16000)
         audio = (np.clip(samples, -1, 1) * 32767).astype(np.int16)
-        heard = (await asyncio.to_thread(self.stt.transcribe, audio)).strip()
+        heard = (await asyncio.to_thread(stt.transcribe, audio)).strip()
         if not heard:
             return {"heard": "", "reply": "", "audio": None}
         reply = await self.j.brain.respond(heard, session=PHONE_SESSION, channel="voice")
-        from .voice.engines import speakable
-
-        speech, rate = await asyncio.to_thread(self.tts.synthesize, speakable(reply))
+        speech, rate = await asyncio.to_thread(tts.synthesize, speakable(reply))
         return {"heard": heard, "reply": reply,
                 "audio": base64.b64encode(wav_bytes(speech, rate)).decode() if speech.size else None}
 
 
-# --- the FastAPI app ------------------------------------------------------------------------
-def create_web_app(jarvis, stt=None, tts=None):
-    from fastapi import Depends, FastAPI, File, HTTPException, Request, Response, UploadFile
-    from fastapi.responses import FileResponse, JSONResponse
-    from pydantic import BaseModel
+# --- the web app ---------------------------------------------------------------------------
+def create_web_app(jarvis, stt=None, tts=None, hub=None):
+    from starlette.applications import Starlette
+    from starlette.requests import Request
+    from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
+    from starlette.routing import Route
 
     s = jarvis.settings
     auth = WebAuth(jarvis.memory, s.web_password)
     svc = WebService(jarvis, stt, tts)
-    app = FastAPI(title="Jarvis", docs_url=None, redoc_url=None, openapi_url=None)
 
-    class LoginIn(BaseModel):
-        password: str
+    def endpoint(fn, public: bool = False):
+        async def handler(request: Request):
+            if not public and not auth.check(request.cookies.get(COOKIE)):
+                return JSONResponse({"error": "Please sign in."}, status_code=401)
+            try:
+                result = await fn(request, request.path_params)
+            except ApiError as exc:
+                return JSONResponse({"error": exc.message}, status_code=exc.status)
+            except (json.JSONDecodeError, KeyError, ValueError, TypeError) as exc:
+                return JSONResponse({"error": f"That request didn't make sense ({exc})."}, status_code=400)
+            except Exception as exc:
+                log.exception("web request failed: %s", request.url.path)
+                return JSONResponse({"error": f"Something went wrong: {exc}"}, status_code=500)
+            if isinstance(result, Response):
+                return result
+            return JSONResponse(result if result is not None else {"ok": True})
+        return handler
 
-    class ChatIn(BaseModel):
-        text: str
+    async def body(request) -> dict:
+        raw = await request.body()
+        return json.loads(raw) if raw else {}
 
-    def user(request: Request) -> str:
-        token = request.cookies.get(COOKIE)
-        if not auth.check(token):
-            raise HTTPException(status_code=401, detail="Please sign in.")
-        return token
-
-    @app.post("/api/login")
-    async def login(body: LoginIn, response: Response):
-        token = auth.login(body.password)
+    # auth
+    async def login(req, p):
+        token = auth.login((await body(req)).get("password", ""))
         if not token:
             await asyncio.sleep(1)  # slow down guessing
-            raise HTTPException(status_code=401, detail="Wrong password." if not auth.locked_out()
-                                else "Too many attempts. Try again in a few minutes.")
-        response.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
-                            secure=s.web_public_url.startswith("https"), samesite="strict")
-        return {"ok": True, "name": s.user_name}
+            raise ApiError(401, "Too many attempts. Try again in a few minutes." if auth.locked_out()
+                           else "Wrong password.")
+        resp = JSONResponse({"ok": True, "name": s.user_name})
+        resp.set_cookie(COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
+                        secure=s.web_public_url.startswith("https"), samesite="strict")
+        return resp
 
-    @app.post("/api/logout")
-    async def logout(request: Request, response: Response):
-        auth.logout(request.cookies.get(COOKIE))
-        response.delete_cookie(COOKIE)
-        return {"ok": True}
+    async def logout(req, p):
+        auth.logout(req.cookies.get(COOKIE))
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(COOKIE)
+        return resp
 
-    @app.get("/api/me")
-    async def me(_: str = Depends(user)):
-        return {"ok": True, "name": s.user_name}
+    async def me(req, p):
+        return {"ok": True, "name": s.user_name, "hands_free": hub is not None}
 
-    @app.get("/api/today")
-    async def today(_: str = Depends(user)):
-        return svc.today()
+    # calendar
+    async def agenda(req, p):
+        return svc.agenda(req.query_params.get("start"), int(req.query_params.get("days", 7)))
 
-    @app.get("/api/history")
-    async def history(_: str = Depends(user)):
-        return svc.history()
+    async def event_get(req, p):
+        return svc.event(p["id"])
 
-    @app.post("/api/chat")
-    async def chat(body: ChatIn, _: str = Depends(user)):
-        try:
-            return {"reply": await svc.chat(body.text)}
-        except Exception as exc:
-            log.exception("phone chat failed")
-            raise HTTPException(status_code=502, detail=f"Jarvis couldn't answer: {exc}") from exc
+    async def event_create(req, p):
+        return svc.save_event(await body(req))
 
-    @app.post("/api/voice")
-    async def voice(audio: UploadFile = File(...), _: str = Depends(user)):
-        data = await audio.read()
-        if len(data) > 10_000_000:
-            raise HTTPException(status_code=413, detail="That recording is too long.")
-        try:
-            return await svc.voice(data)
-        except Exception as exc:
-            log.exception("phone voice failed")
-            raise HTTPException(status_code=502, detail=f"Jarvis couldn't answer: {exc}") from exc
+    async def event_update(req, p):
+        return svc.save_event(await body(req), p["id"])
 
-    @app.get("/api/trackers")
-    async def trackers(_: str = Depends(user)):
+    async def event_delete(req, p):
+        svc.delete_event(p["id"])
+
+    async def event_skip(req, p):
+        svc.skip_event_day(p["id"], (await body(req))["date"])
+
+    # reminders, routines
+    async def reminders(req, p):
+        return svc.reminders()
+
+    async def reminder_create(req, p):
+        svc.add_reminder(await body(req))
+
+    async def reminder_update(req, p):
+        svc.update_reminder(p["id"], await body(req))
+
+    async def reminder_delete(req, p):
+        svc.delete_reminder(p["id"])
+
+    async def routine_create(req, p):
+        svc.add_routine(await body(req))
+
+    async def routine_update(req, p):
+        svc.update_routine(p["id"], await body(req))
+
+    async def routine_delete(req, p):
+        svc.delete_routine(p["id"])
+
+    # trackers
+    async def trackers(req, p):
         return svc.trackers()
 
-    @app.post("/api/trackers/{tracker_id}/log")
-    async def log_tracker(tracker_id: int, _: str = Depends(user)):
-        return {"result": await svc.log_tracker(tracker_id), "trackers": svc.trackers()}
+    async def tracker_create(req, p):
+        return {"result": await svc.save_tracker(await body(req)), "trackers": svc.trackers()}
 
-    @app.get("/api/approvals")
-    async def approvals(_: str = Depends(user)):
+    async def tracker_update(req, p):
+        return {"result": await svc.save_tracker(await body(req), p["id"]), "trackers": svc.trackers()}
+
+    async def tracker_delete(req, p):
+        return {"result": await svc.delete_tracker(p["id"]), "trackers": svc.trackers()}
+
+    async def tracker_log(req, p):
+        return {"result": await svc.log_tracker(p["id"], (await body(req)).get("when")), "trackers": svc.trackers()}
+
+    async def tracker_undo(req, p):
+        return {"result": await svc.undo_tracker(p["id"]), "trackers": svc.trackers()}
+
+    # lists
+    async def lists(req, p):
+        return svc.lists()
+
+    async def list_create(req, p):
+        svc.add_list((await body(req)).get("name", ""))
+        return svc.lists()
+
+    async def list_update(req, p):
+        svc.rename_list(p["id"], (await body(req)).get("name", ""))
+        return svc.lists()
+
+    async def list_delete(req, p):
+        svc.delete_list(p["id"])
+        return svc.lists()
+
+    async def item_create(req, p):
+        svc.add_item(p["id"], (await body(req)).get("text", ""))
+        return svc.lists()
+
+    async def list_clear(req, p):
+        svc.clear_done(p["id"])
+        return svc.lists()
+
+    async def item_update(req, p):
+        svc.update_item(p["id"], await body(req))
+        return svc.lists()
+
+    async def item_delete(req, p):
+        svc.delete_item(p["id"])
+        return svc.lists()
+
+    # memory
+    async def memory(req, p):
+        return svc.memory(req.query_params.get("q", ""))
+
+    async def memory_create(req, p):
+        svc.add_memory(p["kind"], (await body(req)).get("text", ""))
+
+    async def memory_update(req, p):
+        svc.update_memory(p["kind"], p["id"], (await body(req)).get("text", ""))
+
+    async def memory_delete(req, p):
+        svc.delete_memory(p["kind"], p["id"])
+
+    # approvals, chat
+    async def approvals(req, p):
         return svc.approvals()
 
-    @app.post("/api/approvals/{approval_id}/approve")
-    async def approve(approval_id: int, _: str = Depends(user)):
-        return {"result": await svc.approve(approval_id)}
+    async def approve(req, p):
+        return {"result": await svc.approve(p["id"])}
 
-    @app.post("/api/approvals/{approval_id}/deny")
-    async def deny(approval_id: int, _: str = Depends(user)):
-        return {"result": svc.deny(approval_id)}
+    async def deny(req, p):
+        return {"result": svc.deny(p["id"])}
 
-    @app.get("/health")
-    async def health():
+    async def history(req, p):
+        return svc.history()
+
+    async def chat(req, p):
+        return {"reply": await svc.chat((await body(req)).get("text", ""))}
+
+    async def voice(req, p):
+        form = await req.form()
+        upload = form.get("audio")
+        need(upload is not None, "No recording received.")
+        data = await upload.read()
+        need(len(data) <= 10_000_000, "That recording is too long.", 413)
+        return await svc.voice(data)
+
+    # hands-free rooms (see rooms.py)
+    async def room_events(req, p):
+        need(hub is not None, "Hands-free mode isn't available on this server.", 404)
+        room = await hub.connect(p["rid"])
+
+        async def stream():
+            try:
+                async for chunk in room.events():
+                    yield chunk
+            finally:
+                await hub.disconnect(p["rid"], room)
+
+        return StreamingResponse(stream(), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    async def room_audio(req, p):
+        need(hub is not None, "Hands-free mode isn't available.", 404)
+        need(hub.audio(p["rid"], await req.body()), "That hands-free session has ended.", 410)
+
+    async def room_played(req, p):
+        need(hub is not None, "Hands-free mode isn't available.", 404)
+        hub.played(p["rid"], (await body(req)).get("id"))
+
+    async def health(req, p):
         return {"jarvis": "ok"}
 
     def static(name: str, media: str | None = None):
-        async def handler():
+        async def handler(request):
             resp = FileResponse(STATIC / name, media_type=media)
             resp.headers["Cache-Control"] = "no-cache"
             return resp
         return handler
 
-    app.get("/")(static("index.html"))
-    app.get("/app.js")(static("app.js", "text/javascript"))
-    app.get("/style.css")(static("style.css", "text/css"))
-    app.get("/sw.js")(static("sw.js", "text/javascript"))
-    app.get("/manifest.webmanifest")(static("manifest.webmanifest", "application/manifest+json"))
-    app.get("/icon.svg")(static("icon.svg", "image/svg+xml"))
-
-    @app.exception_handler(HTTPException)
-    async def errors(request, exc):
-        return JSONResponse({"error": exc.detail}, status_code=exc.status_code)
-
+    E = endpoint
+    routes = [
+        Route("/api/login", E(login, public=True), methods=["POST"]),
+        Route("/api/logout", E(logout, public=True), methods=["POST"]),
+        Route("/api/me", E(me)),
+        Route("/api/agenda", E(agenda)),
+        Route("/api/events", E(event_create), methods=["POST"]),
+        Route("/api/events/{id:int}", E(event_get), methods=["GET"]),
+        Route("/api/events/{id:int}", E(event_update), methods=["PUT"]),
+        Route("/api/events/{id:int}", E(event_delete), methods=["DELETE"]),
+        Route("/api/events/{id:int}/skip", E(event_skip), methods=["POST"]),
+        Route("/api/reminders", E(reminders), methods=["GET"]),
+        Route("/api/reminders", E(reminder_create), methods=["POST"]),
+        Route("/api/reminders/{id:int}", E(reminder_update), methods=["PUT"]),
+        Route("/api/reminders/{id:int}", E(reminder_delete), methods=["DELETE"]),
+        Route("/api/routines", E(routine_create), methods=["POST"]),
+        Route("/api/routines/{id:int}", E(routine_update), methods=["PUT"]),
+        Route("/api/routines/{id:int}", E(routine_delete), methods=["DELETE"]),
+        Route("/api/trackers", E(trackers), methods=["GET"]),
+        Route("/api/trackers", E(tracker_create), methods=["POST"]),
+        Route("/api/trackers/{id:int}", E(tracker_update), methods=["PUT"]),
+        Route("/api/trackers/{id:int}", E(tracker_delete), methods=["DELETE"]),
+        Route("/api/trackers/{id:int}/log", E(tracker_log), methods=["POST"]),
+        Route("/api/trackers/{id:int}/undo", E(tracker_undo), methods=["POST"]),
+        Route("/api/lists", E(lists), methods=["GET"]),
+        Route("/api/lists", E(list_create), methods=["POST"]),
+        Route("/api/lists/{id:int}", E(list_update), methods=["PUT"]),
+        Route("/api/lists/{id:int}", E(list_delete), methods=["DELETE"]),
+        Route("/api/lists/{id:int}/items", E(item_create), methods=["POST"]),
+        Route("/api/lists/{id:int}/clear", E(list_clear), methods=["POST"]),
+        Route("/api/items/{id:int}", E(item_update), methods=["PUT"]),
+        Route("/api/items/{id:int}", E(item_delete), methods=["DELETE"]),
+        Route("/api/memory", E(memory), methods=["GET"]),
+        Route("/api/memory/{kind:str}", E(memory_create), methods=["POST"]),
+        Route("/api/memory/{kind:str}/{id:int}", E(memory_update), methods=["PUT"]),
+        Route("/api/memory/{kind:str}/{id:int}", E(memory_delete), methods=["DELETE"]),
+        Route("/api/approvals", E(approvals)),
+        Route("/api/approvals/{id:int}/approve", E(approve), methods=["POST"]),
+        Route("/api/approvals/{id:int}/deny", E(deny), methods=["POST"]),
+        Route("/api/history", E(history)),
+        Route("/api/chat", E(chat), methods=["POST"]),
+        Route("/api/voice", E(voice), methods=["POST"]),
+        Route("/api/room/{rid:str}/events", E(room_events)),
+        Route("/api/room/{rid:str}/audio", E(room_audio), methods=["POST"]),
+        Route("/api/room/{rid:str}/played", E(room_played), methods=["POST"]),
+        Route("/health", E(health, public=True)),
+        Route("/", static("index.html")),
+        Route("/app.js", static("app.js", "text/javascript")),
+        Route("/style.css", static("style.css", "text/css")),
+        Route("/sw.js", static("sw.js", "text/javascript")),
+        Route("/manifest.webmanifest", static("manifest.webmanifest", "application/manifest+json")),
+        Route("/icon.svg", static("icon.svg", "image/svg+xml")),
+        Route("/room-worklet.js", static("room-worklet.js", "text/javascript")),
+    ]
+    app = Starlette(routes=routes)
+    app.state.service = svc
     return app
 
 
-async def serve_web(jarvis, stt=None, tts=None) -> None:
-    """Run the phone app inside an existing asyncio loop (alongside the room and scheduler)."""
+async def serve_web(jarvis, stt=None, tts=None, hub=None) -> None:
+    """Run the web app inside an existing asyncio loop (alongside the scheduler and rooms)."""
     import uvicorn
 
     s = jarvis.settings
     if not s.web_password:
-        log.info("Phone app is off: set WEB_PASSWORD in .env to turn it on.")
+        log.info("Web app is off: set WEB_PASSWORD in .env to turn it on.")
         return
-    config = uvicorn.Config(create_web_app(jarvis, stt, tts), host=s.host, port=s.port,
+    config = uvicorn.Config(create_web_app(jarvis, stt, tts, hub), host=s.host, port=s.port,
                             log_level="warning", proxy_headers=True, forwarded_allow_ips="*")
-    log.info("Phone app on http://%s:%s", s.host, s.port)
+    log.info("Web app on http://%s:%s", s.host, s.port)
     try:
         await uvicorn.Server(config).serve()
     except SystemExit:  # e.g. the port is taken: keep the rest of Jarvis running
-        log.error("The phone app couldn't start on port %s (is something else using it?)", s.port)
+        log.error("The web app couldn't start on port %s (is something else using it?)", s.port)

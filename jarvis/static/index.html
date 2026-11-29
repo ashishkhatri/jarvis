@@ -25,7 +25,12 @@
   <div id="app" class="hidden">
     <header>
       <span class="title" id="page-title">Today</span>
-      <button id="refresh" class="icon-btn" aria-label="Refresh">&#x21bb;</button>
+      <div class="header-actions">
+        <button id="handsfree" class="hf-btn" title="Hands-free: listen for &quot;Hey Jarvis&quot;">
+          <span class="dot"></span><span id="hf-label">Hands-free</span>
+        </button>
+        <button id="refresh" class="icon-btn" aria-label="Refresh">&#x21bb;</button>
+      </div>
     </header>
 
     <main>
@@ -40,18 +45,22 @@
         </form>
       </section>
 
+      <section id="page-lists" class="page hidden"></section>
       <section id="page-trackers" class="page hidden"></section>
-      <section id="page-approvals" class="page hidden"></section>
+      <section id="page-more" class="page hidden"></section>
     </main>
 
     <nav>
       <button data-page="today" class="active"><span>&#x1F4C5;</span>Today</button>
       <button data-page="chat"><span>&#x1F4AC;</span>Chat</button>
+      <button data-page="lists"><span>&#x1F4DD;</span>Lists</button>
       <button data-page="trackers"><span>&#x2705;</span>Trackers</button>
-      <button data-page="approvals"><span>&#x1F6E1;</span>Approvals<b id="approval-count" class="badge hidden"></b></button>
+      <button data-page="more"><span>&#x2630;</span>More<b id="more-badge" class="badge hidden"></b></button>
     </nav>
   </div>
 
+  <div id="sheet-backdrop" class="sheet-backdrop hidden"></div>
+  <div id="sheet" class="sheet hidden" role="dialog" aria-modal="true"></div>
   <div id="toast" class="toast hidden"></div>
   <script src="/app.js"></script>
 </body>

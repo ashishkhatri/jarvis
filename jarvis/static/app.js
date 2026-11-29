@@ -1,118 +1,251 @@
-// Jarvis phone app. No build step: plain JavaScript talking to /api.
-const $ = (s) => document.querySelector(s);
-const pages = { today: "Today", chat: "Chat", trackers: "Trackers", approvals: "Approvals" };
+// Jarvis web app. No build step: plain JavaScript talking to /api.
+// Everything Jarvis keeps can be viewed and edited here by hand.
+const $ = (s, el = document) => el.querySelector(s);
+const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const pages = { today: "Today", chat: "Chat", lists: "Lists", trackers: "Trackers", more: "More" };
 let current = "today";
+let weekStart = null; // ISO date the Today page starts at (null = today)
 
 async function api(path, opts = {}) {
-  const res = await fetch(path, { credentials: "same-origin", ...opts,
-    headers: opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {} });
-  if (res.status === 401) { showLogin(); throw new Error("signed out"); }
+  const init = { credentials: "same-origin", ...opts };
+  if (opts.json !== undefined) {
+    init.body = JSON.stringify(opts.json);
+    init.headers = { "Content-Type": "application/json" };
+    delete init.json;
+  }
+  const res = await fetch(path, init);
+  if (res.status === 401 && path !== "/api/login") { showLogin(); throw new Error("signed out"); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
   return data;
 }
+const post = (p, json = {}) => api(p, { method: "POST", json });
+const put = (p, json = {}) => api(p, { method: "PUT", json });
+const del = (p) => api(p, { method: "DELETE" });
 
 function toast(text) {
   const t = $("#toast"); t.textContent = text; t.classList.remove("hidden");
   clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.add("hidden"), 3500);
 }
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
+const addDays = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+const nowLocal = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 16); };
+const shortDate = (iso) => new Date(iso + "T12:00:00").toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+const clock12 = (hhmm) => { if (!hhmm) return ""; let [h, m] = hhmm.split(":").map(Number); const ap = h >= 12 ? "PM" : "AM"; h = h % 12 || 12; return `${h}:${String(m).padStart(2, "0")} ${ap}`; };
+async function guarded(fn) { try { return await fn(); } catch (err) { if (err.message !== "signed out") toast(err.message); throw err; } }
 
-// --- sign in --------------------------------------------------------------------------
+// --- sheets (forms and confirmations) -----------------------------------------------------
+// fields: {name, label, type: text|textarea|date|time|datetime|checkbox|select|days|number|dates, value, options, placeholder, show(values)}
+function openSheet({ title, fields = [], actions = [], note = "" }) {
+  const sheet = $("#sheet");
+  const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+  const fieldHtml = (f) => {
+    const id = `f-${f.name}`, v = f.value ?? "";
+    let input;
+    switch (f.type) {
+      case "textarea": input = `<textarea id="${id}" rows="3" placeholder="${esc(f.placeholder)}">${esc(v)}</textarea>`; break;
+      case "checkbox": return `<label class="check" data-field="${f.name}"><input type="checkbox" id="${id}" ${v ? "checked" : ""}> ${esc(f.label)}</label>`;
+      case "select": input = `<select id="${id}">${f.options.map(([val, lab]) => `<option value="${esc(val)}" ${String(val) === String(v) ? "selected" : ""}>${esc(lab)}</option>`).join("")}</select>`; break;
+      case "days": {
+        const on = new Set(String(v).split(",").map((d) => d.trim()));
+        input = `<div class="chips" id="${id}">${DAYS.map((d) => `<button type="button" class="chip ${on.has(d) ? "on" : ""}" data-day="${d}">${d[0].toUpperCase() + d.slice(1, 2)}</button>`).join("")}</div>`; break;
+      }
+      case "dates": input = `<div class="dates" id="${id}">${(v || []).map((d) => `<span class="date-tag" data-date="${d}">${d} <b>×</b></span>`).join("")}
+          <input type="date" class="date-add"></div>`; break;
+      case "datetime": input = `<input id="${id}" type="datetime-local" value="${esc(v)}">`; break;
+      default: input = `<input id="${id}" type="${f.type || "text"}" value="${esc(v)}" placeholder="${esc(f.placeholder)}" ${f.type === "number" ? 'inputmode="numeric"' : ""}>`;
+    }
+    return `<label class="field" data-field="${f.name}"><span>${esc(f.label)}</span>${input}</label>`;
+  };
+  sheet.innerHTML = `<div class="sheet-head"><h2>${esc(title)}</h2><button class="icon-btn close" aria-label="Close">✕</button></div>
+    ${note ? `<p class="sheet-note">${esc(note)}</p>` : ""}
+    <form class="sheet-body">${fields.map(fieldHtml).join("")}
+    <div class="sheet-actions">${actions.map((a, i) => `<button type="${a.primary ? "submit" : "button"}" class="btn ${a.primary ? "primary" : ""} ${a.danger ? "danger" : ""}" data-i="${i}">${esc(a.label)}</button>`).join("")}</div></form>`;
+  const values = () => {
+    const out = {};
+    for (const f of fields) {
+      const el = $(`#f-${f.name}`, sheet);
+      if (!el) continue;
+      if (f.type === "checkbox") out[f.name] = el.checked;
+      else if (f.type === "days") out[f.name] = $$(".chip.on", el).map((c) => c.dataset.day).join(",");
+      else if (f.type === "dates") out[f.name] = $$(".date-tag", el).map((t) => t.dataset.date);
+      else if (f.type === "number") out[f.name] = el.value === "" ? null : Number(el.value);
+      else out[f.name] = el.value;
+    }
+    return out;
+  };
+  const refreshVisibility = () => {
+    const v = values();
+    for (const f of fields) if (f.show) $(`[data-field="${f.name}"]`, sheet)?.classList.toggle("hidden", !f.show(v));
+  };
+  // Handlers are assigned (not added) so each sheet replaces the previous one's.
+  sheet.oninput = refreshVisibility;
+  sheet.onchange = (e) => {
+    if (e.target.classList.contains("date-add") && e.target.value) {
+      const d = e.target.value; e.target.value = "";
+      if (!$(`[data-date="${d}"]`, e.target.parentElement))
+        e.target.insertAdjacentHTML("beforebegin", `<span class="date-tag" data-date="${d}">${d} <b>×</b></span>`);
+    }
+    refreshVisibility();
+  };
+  sheet.onclick = (e) => {
+    const chip = e.target.closest(".chip"); if (chip) { chip.classList.toggle("on"); refreshVisibility(); }
+    const tag = e.target.closest(".date-tag"); if (tag) tag.remove();
+  };
+  const close = () => { sheet.classList.add("hidden"); $("#sheet-backdrop").classList.add("hidden"); sheet.innerHTML = ""; };
+  const run = async (a) => {
+    const btns = $$(".sheet-actions .btn", sheet); btns.forEach((b) => (b.disabled = true));
+    try { const keep = await a.run(values()); if (keep !== true) close(); }
+    catch (err) { if (err.message !== "signed out") toast(err.message); }
+    finally { btns.forEach((b) => (b.disabled = false)); }
+  };
+  $(".sheet-body", sheet).addEventListener("submit", (e) => { e.preventDefault(); const a = actions.find((x) => x.primary); if (a) run(a); });
+  $$(".sheet-actions .btn", sheet).forEach((b) => { const a = actions[b.dataset.i]; if (!a.primary) b.addEventListener("click", () => run(a)); });
+  $(".close", sheet).addEventListener("click", close);
+  $("#sheet-backdrop").onclick = close;
+  refreshVisibility();
+  sheet.classList.remove("hidden"); $("#sheet-backdrop").classList.remove("hidden");
+  const first = $("input:not([type=checkbox]):not(.date-add), textarea", sheet); if (first && !("ontouchstart" in window)) first.focus();
+}
+const confirmSheet = (title, note, label, run) => openSheet({ title, note, actions: [{ label, danger: true, run }, { label: "Cancel", run: () => {} }] });
+
+// --- sign in ---------------------------------------------------------------------------
 function showLogin() { $("#app").classList.add("hidden"); $("#login").classList.remove("hidden"); $("#password").focus(); }
 function showApp() { $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); go(location.hash.slice(1) || "today"); }
-
 $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault(); $("#login-error").textContent = "";
-  try {
-    await api("/api/login", { method: "POST", body: JSON.stringify({ password: $("#password").value }) });
-    $("#password").value = ""; showApp();
-  } catch (err) { $("#login-error").textContent = err.message; }
+  try { await post("/api/login", { password: $("#password").value }); $("#password").value = ""; showApp(); }
+  catch (err) { $("#login-error").textContent = err.message; }
 });
 
-// --- navigation -------------------------------------------------------------------------
+// --- navigation ------------------------------------------------------------------------------
 function go(page) {
   if (!pages[page]) page = "today";
   current = page;
   history.replaceState(null, "", "#" + page);
-  document.querySelectorAll(".page").forEach((p) => p.classList.add("hidden"));
+  $$(".page").forEach((p) => p.classList.add("hidden"));
   $("#page-" + page).classList.remove("hidden");
-  document.querySelectorAll("nav button").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
+  $$("nav button").forEach((b) => b.classList.toggle("active", b.dataset.page === page));
   $("#page-title").textContent = pages[page];
   load(page);
 }
-document.querySelectorAll("nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.page)));
+$$("nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.page)));
 $("#refresh").addEventListener("click", () => load(current));
-window.addEventListener("hashchange", () => go(location.hash.slice(1)));
+window.addEventListener("hashchange", () => { const p = location.hash.slice(1); if (p !== current) go(p); });
 
 async function load(page) {
   try {
     if (page === "today") await loadToday();
     if (page === "chat") await loadChat();
+    if (page === "lists") await loadLists();
     if (page === "trackers") await loadTrackers();
-    if (page === "approvals") await loadApprovals();
+    if (page === "more") await loadMore();
   } catch (err) { if (err.message !== "signed out") toast(err.message); }
 }
+function setBadge(n) { const b = $("#more-badge"); b.textContent = n; b.classList.toggle("hidden", !n); }
 
-function setBadge(n) {
-  const b = $("#approval-count");
-  b.textContent = n; b.classList.toggle("hidden", !n);
-}
-
-// --- today ------------------------------------------------------------------------------
-function itemHtml(it) {
+// --- today / calendar --------------------------------------------------------------------------
+function itemHtml(it, day) {
   if (it.type === "event") {
     const time = it.all_day ? "All day" : esc(it.start);
-    const sub = [it.end && !it.all_day ? `until ${esc(it.end)}` : "", it.where ? esc(it.where) : "",
-                 it.repeats ? esc(it.repeats) : ""].filter(Boolean).join(" · ");
-    return `<div class="item"><div class="time">${time}</div><div class="what">${esc(it.title)}
-            ${sub ? `<div class="sub">${sub}</div>` : ""}</div></div>`;
+    const sub = [it.end && !it.all_day ? `until ${esc(it.end)}` : "", it.where ? esc(it.where) : "", it.repeats ? esc(it.repeats) : ""].filter(Boolean).join(" · ");
+    return `<button class="item" data-event="${it.id}" data-day="${day}"><div class="time">${time}</div><div class="what">${esc(it.title)}
+            ${sub ? `<div class="sub">${sub}</div>` : ""}</div></button>`;
   }
   const label = it.type === "morning briefing" ? "Morning briefing" : esc(it.text);
-  return `<div class="item reminder"><div class="time">${esc(it.time)}</div><div class="what">${label}
-          <div class="sub">${esc(it.type)}${it.repeats ? " · " + esc(it.repeats) : ""}</div></div></div>`;
+  const attrs = it.routine_id ? `data-routine="${it.routine_id}"` : it.reminder_id ? `data-reminder="${it.reminder_id}"` : "";
+  return `<button class="item reminder" ${attrs}><div class="time">${esc(it.time)}</div><div class="what">${label}
+          <div class="sub">${esc(it.type)}${it.repeats ? " · " + esc(it.repeats) : ""}</div></div></button>`;
 }
 
 async function loadToday() {
-  const data = await api("/api/today");
-  setBadge(data.approvals.length);
-  let html = "";
-  if (data.approvals.length)
-    html += `<div class="banner" onclick="go('approvals')">${data.approvals.length} action(s) waiting for your OK</div>`;
-  data.days.forEach((d, i) => {
-    html += `<div class="day ${i === 0 ? "today" : ""}"><h2>${esc(d.heading)}</h2>`;
-    html += d.items.length ? d.items.map(itemHtml).join("") : `<div class="empty">Nothing scheduled</div>`;
+  const start = weekStart || todayISO();
+  const data = await api(`/api/agenda?start=${start}&days=7`);
+  setBadge(data.approvals);
+  let html = `<div class="weeknav"><button class="btn small" id="prev-week">‹ Earlier</button>
+    <button class="btn small ${weekStart ? "" : "hidden"}" id="this-week">Today</button>
+    <button class="btn small" id="next-week">Later ›</button></div>`;
+  if (data.approvals) html += `<button class="banner" id="approvals-banner">${data.approvals} action(s) waiting for your OK</button>`;
+  data.days.forEach((d) => {
+    html += `<div class="day ${d.date === todayISO() ? "today" : ""}"><h2>${esc(d.heading)}</h2>`;
+    html += d.items.length ? d.items.map((it) => itemHtml(it, d.date)).join("") : `<div class="empty">Nothing scheduled</div>`;
     html += `</div>`;
   });
-  $("#page-today").innerHTML = html;
+  html += `<button class="fab" id="add-event" aria-label="Add event">＋</button>`;
+  const page = $("#page-today"); page.innerHTML = html;
+  $("#prev-week").onclick = () => { weekStart = addDays(start, -7); loadToday(); };
+  $("#next-week").onclick = () => { weekStart = addDays(start, 7); loadToday(); };
+  $("#this-week").onclick = () => { weekStart = null; loadToday(); };
+  if ($("#approvals-banner")) $("#approvals-banner").onclick = () => { go("more"); };
+  $("#add-event").onclick = () => eventSheet(null, start === todayISO() ? todayISO() : start);
+  $$("[data-event]", page).forEach((b) => (b.onclick = () => guarded(async () => eventSheet(await api(`/api/events/${b.dataset.event}`), b.dataset.day))));
+  $$("[data-routine]", page).forEach((b) => (b.onclick = () => guarded(async () => {
+    const r = (await api("/api/reminders")).routines.find((x) => x.id === Number(b.dataset.routine)); if (r) routineSheet(r, loadToday);
+  })));
+  $$("[data-reminder]", page).forEach((b) => (b.onclick = () => guarded(async () => {
+    const r = (await api("/api/reminders")).reminders.find((x) => x.id === Number(b.dataset.reminder)); if (r) reminderSheet(r, loadToday);
+  })));
 }
 
-// --- chat -------------------------------------------------------------------------------
+const REPEAT_OPTIONS = [["", "Doesn't repeat"], ["daily", "Every day"], ["weekdays", "Every weekday"], ["weekly", "Every week"],
+  ["biweekly", "Every 2 weeks"], ["monthly", "Every month"], ["yearly", "Every year"]];
+const ALERT_OPTIONS = [["", "Default heads-up"], ["-1", "No heads-up"], ["0", "At the start"], ["5", "5 minutes before"],
+  ["10", "10 minutes before"], ["15", "15 minutes before"], ["30", "30 minutes before"], ["60", "1 hour before"], ["1440", "1 day before"]];
+
+function eventSheet(ev, day) {
+  const isNew = !ev;
+  ev = ev || { title: "", date: day, end_date: day, start: "09:00", end: "10:00", all_day: false, location: "", notes: "", repeat: "", alert_minutes: null };
+  const repeatOptions = [...REPEAT_OPTIONS];
+  if (ev.repeat && !repeatOptions.some(([v]) => v === ev.repeat)) repeatOptions.push([ev.repeat, ev.repeat_text || ev.repeat]);
+  const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
+    const payload = { ...v, alert_minutes: v.alert_minutes === "" ? null : Number(v.alert_minutes) };
+    if (!v.all_day) payload.end_date = v.date;
+    await (isNew ? post("/api/events", payload) : put(`/api/events/${ev.id}`, payload));
+    toast(isNew ? "Added" : "Saved"); loadToday();
+  } }];
+  if (!isNew && ev.repeat) actions.push({ label: `Skip ${day}`, run: async () => { await post(`/api/events/${ev.id}/skip`, { date: day }); toast("Skipped that day"); loadToday(); } });
+  if (!isNew) actions.push({ label: ev.repeat ? "Delete series" : "Delete", danger: true, run: () => {
+    confirmSheet(`Delete “${ev.title}”?`, ev.repeat ? "Every occurrence goes. To drop just one day, use Skip instead." : "", "Delete",
+      async () => { await del(`/api/events/${ev.id}`); toast("Deleted"); loadToday(); });
+    return true;
+  } });
+  openSheet({ title: isNew ? "New event" : "Edit event", note: !isNew && ev.repeat ? `Repeats ${ev.repeat_text}. Changes apply to the whole series.` : "",
+    fields: [
+      { name: "title", label: "Title", value: ev.title, placeholder: "Dentist" },
+      { name: "all_day", label: "All day", type: "checkbox", value: ev.all_day },
+      { name: "date", label: "Date", type: "date", value: ev.date },
+      { name: "start", label: "Starts", type: "time", value: ev.start, show: (v) => !v.all_day },
+      { name: "end", label: "Ends", type: "time", value: ev.end, show: (v) => !v.all_day },
+      { name: "end_date", label: "Last day", type: "date", value: ev.end_date, show: (v) => v.all_day },
+      { name: "repeat", label: "Repeats", type: "select", value: ev.repeat, options: repeatOptions },
+      { name: "location", label: "Where", value: ev.location, placeholder: "Address or meeting link" },
+      { name: "alert_minutes", label: "Heads-up", type: "select", value: ev.alert_minutes ?? "", options: ALERT_OPTIONS },
+      { name: "notes", label: "Notes", type: "textarea", value: ev.notes },
+    ], actions });
+}
+
+// --- chat ----------------------------------------------------------------------------------
 function addMsg(role, text, extra = "") {
   const div = document.createElement("div");
   div.className = `msg ${role} ${extra}`; div.textContent = text;
   $("#messages").appendChild(div); $("#messages").scrollTop = 1e9;
   return div;
 }
-
 async function loadChat() {
   if ($("#messages").childElementCount) return;
   const hist = await api("/api/history");
   hist.forEach((m) => addMsg(m.role, m.text));
   if (!hist.length) addMsg("assistant", "Good to see you. What can I do?");
 }
-
 $("#chat-form").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const text = $("#chat-input").value.trim();
-  if (!text) return;
+  const text = $("#chat-input").value.trim(); if (!text) return;
   $("#chat-input").value = "";
   addMsg("user", text);
   const wait = addMsg("assistant", "…", "pending");
-  try {
-    const { reply } = await api("/api/chat", { method: "POST", body: JSON.stringify({ text }) });
-    wait.textContent = reply || "(no reply)"; wait.classList.remove("pending");
-  } catch (err) { wait.textContent = err.message; }
+  try { const { reply } = await post("/api/chat", { text }); wait.textContent = reply || "(no reply)"; wait.classList.remove("pending"); }
+  catch (err) { wait.textContent = err.message; }
 });
 
 // hold to talk
@@ -122,23 +255,15 @@ async function startTalk(e) {
   if (recorder) return;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-    recorder = new MediaRecorder(stream);
-    chunks = [];
+    recorder = new MediaRecorder(stream); chunks = [];
     recorder.ondataavailable = (ev) => chunks.push(ev.data);
     recorder.onstop = () => { stream.getTracks().forEach((t) => t.stop()); sendTalk(); };
-    recorder.start();
-    $("#talk").classList.add("recording");
+    recorder.start(); $("#talk").classList.add("recording");
   } catch (err) { toast("Microphone unavailable: " + err.message); recorder = null; }
 }
-function stopTalk(e) {
-  e.preventDefault();
-  if (!recorder) return;
-  $("#talk").classList.remove("recording");
-  recorder.stop();
-}
+function stopTalk(e) { e.preventDefault(); if (!recorder) return; $("#talk").classList.remove("recording"); recorder.stop(); }
 async function sendTalk() {
-  const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-  recorder = null;
+  const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" }); recorder = null;
   if (blob.size < 2000) return toast("Hold the button while you speak");
   const wait = addMsg("user", "🎙 …", "pending");
   const form = new FormData(); form.append("audio", blob, "talk.webm");
@@ -156,45 +281,282 @@ talk.addEventListener("pointerup", stopTalk);
 talk.addEventListener("pointerleave", stopTalk);
 talk.addEventListener("contextmenu", (e) => e.preventDefault());
 
-// --- trackers ---------------------------------------------------------------------------
+// --- lists ----------------------------------------------------------------------------------
+function listsHtml(lists) {
+  let html = lists.map((l) => `<div class="card list" data-list="${l.id}">
+      <div class="card-head"><h3>${esc(l.name)}</h3><button class="icon-btn list-menu" aria-label="List options">⋯</button></div>
+      <ul>${l.items.map((i) => `<li class="${i.done ? "done" : ""}" data-item="${i.id}">
+        <input type="checkbox" ${i.done ? "checked" : ""} aria-label="Done"><span class="item-text">${esc(i.text)}</span>
+        <button class="icon-btn item-del" aria-label="Remove">✕</button></li>`).join("")}</ul>
+      <form class="add-item"><input placeholder="Add an item" autocomplete="off"><button class="btn small">Add</button></form></div>`).join("");
+  if (!lists.length) html = `<div class="empty">No lists yet. Make one here, or tell Jarvis "add milk to the shopping list".</div>`;
+  return html + `<button class="fab" id="add-list" aria-label="New list">＋</button>`;
+}
+async function loadLists(lists) {
+  lists = lists || await api("/api/lists");
+  const page = $("#page-lists"); page.innerHTML = listsHtml(lists);
+  const refresh = (l) => loadLists(l);
+  $("#add-list").onclick = () => openSheet({ title: "New list", fields: [{ name: "name", label: "Name", placeholder: "Shopping" }],
+    actions: [{ label: "Create", primary: true, run: async (v) => refresh(await post("/api/lists", v)) }] });
+  $$(".card.list", page).forEach((card) => {
+    const id = card.dataset.list, name = $("h3", card).textContent;
+    $(".add-item", card).onsubmit = async (e) => {
+      e.preventDefault(); const input = $("input", e.target); const text = input.value.trim(); if (!text) return;
+      await guarded(async () => { refresh(await post(`/api/lists/${id}/items`, { text })); });
+      setTimeout(() => $(`.card.list[data-list="${id}"] .add-item input`)?.focus(), 0);
+    };
+    $(".list-menu", card).onclick = () => openSheet({ title: name, fields: [{ name: "name", label: "Name", value: name }],
+      actions: [
+        { label: "Rename", primary: true, run: async (v) => refresh(await put(`/api/lists/${id}`, v)) },
+        { label: "Clear ticked items", run: async () => refresh(await post(`/api/lists/${id}/clear`)) },
+        { label: "Delete list", danger: true, run: () => { confirmSheet(`Delete “${name}”?`, "Everything on it goes too.", "Delete",
+          async () => refresh(await del(`/api/lists/${id}`))); return true; } },
+      ] });
+    $$("li", card).forEach((li) => {
+      const iid = li.dataset.item;
+      $("input", li).onchange = (e) => guarded(async () => refresh(await put(`/api/items/${iid}`, { done: e.target.checked })));
+      $(".item-del", li).onclick = () => guarded(async () => refresh(await del(`/api/items/${iid}`)));
+      $(".item-text", li).onclick = () => openSheet({ title: "Edit item", fields: [{ name: "text", label: "Item", value: $(".item-text", li).textContent }],
+        actions: [{ label: "Save", primary: true, run: async (v) => refresh(await put(`/api/items/${iid}`, v)) }] });
+    });
+  });
+}
+
+// --- trackers --------------------------------------------------------------------------------
 function trackersHtml(list) {
-  if (!list.length) return `<div class="empty">Nothing tracked yet. Ask Jarvis to track something, e.g.
-    "track Cimi's medicine every 6 hours, max 4 a day, never early".</div>`;
-  return list.map((t) => `<div class="card"><h3>${esc(t.name)}</h3><p>${esc(t.status.split(": ").slice(1).join(": "))}</p>
-      <div class="row"><button class="btn primary" onclick="logTracker(${t.id}, this)">Done just now</button></div></div>`).join("");
+  let html = list.length ? list.map((t) => `<div class="card" data-tracker="${t.id}">
+      <div class="card-head"><h3>${esc(t.name)}</h3><button class="icon-btn tr-edit" aria-label="Edit">✎</button></div>
+      <p>${esc(t.status.split(": ").slice(1).join(": "))}</p>
+      <div class="row"><button class="btn primary tr-log">Done just now</button><button class="btn tr-at">Done at…</button><button class="btn tr-undo">Undo</button></div></div>`).join("")
+    : `<div class="empty">Nothing tracked yet. Add something with ＋, or tell Jarvis "track Cimi's medicine every 6 hours, max 4 a day, never early".</div>`;
+  return html + `<button class="fab" id="add-tracker" aria-label="New tracker">＋</button>`;
 }
-async function loadTrackers() { $("#page-trackers").innerHTML = trackersHtml(await api("/api/trackers")); }
-async function logTracker(id, btn) {
-  btn.disabled = true;
-  try {
-    const r = await api(`/api/trackers/${id}/log`, { method: "POST" });
-    toast(r.result.replace(/^Logged\.\s*/, "Logged: "));
-    $("#page-trackers").innerHTML = trackersHtml(r.trackers);
-  } catch (err) { toast(err.message); btn.disabled = false; }
+function trackerSheet(t, refresh) {
+  const isNew = !t;
+  t = t || { name: "", every: "", max: null, per: "", not_before: false, remind: true };
+  const actions = [{ label: isNew ? "Start tracking" : "Save", primary: true, run: async (v) => {
+    const r = await (isNew ? post("/api/trackers", v) : put(`/api/trackers/${t.id}`, v)); toast(isNew ? "Tracking" : "Saved"); refresh(r.trackers);
+  } }];
+  if (!isNew) actions.push({ label: "Delete", danger: true, run: () => { confirmSheet(`Stop tracking “${t.name}”?`, "Its history is removed.", "Delete",
+    async () => refresh((await del(`/api/trackers/${t.id}`)).trackers)); return true; } });
+  openSheet({ title: isNew ? "New tracker" : "Edit tracker", fields: [
+    { name: "name", label: "Name", value: t.name, placeholder: "Cimi's medicine" },
+    { name: "every", label: "Every", value: t.every, placeholder: "6 hours, 3 days, 90 days" },
+    { name: "max", label: "At most (optional)", type: "number", value: t.max ?? "", placeholder: "4" },
+    { name: "per", label: "Per", value: t.per || "24 hours", show: (v) => v.max },
+    { name: "not_before", label: "Never early (medication)", type: "checkbox", value: t.not_before },
+    { name: "remind", label: "Remind me when it's due", type: "checkbox", value: t.remind },
+  ], actions });
+}
+async function loadTrackers(list) {
+  list = list || await api("/api/trackers");
+  const page = $("#page-trackers"); page.innerHTML = trackersHtml(list);
+  const refresh = (l) => loadTrackers(l);
+  $("#add-tracker").onclick = () => trackerSheet(null, refresh);
+  $$(".card[data-tracker]", page).forEach((card) => {
+    const id = Number(card.dataset.tracker), t = list.find((x) => x.id === id);
+    $(".tr-edit", card).onclick = () => trackerSheet(t, refresh);
+    $(".tr-log", card).onclick = () => guarded(async () => { const r = await post(`/api/trackers/${id}/log`); toast(r.result.replace(/^Logged\.\s*/, "Logged: ")); refresh(r.trackers); });
+    $(".tr-undo", card).onclick = () => guarded(async () => { const r = await post(`/api/trackers/${id}/undo`); toast(r.result); refresh(r.trackers); });
+    $(".tr-at", card).onclick = () => openSheet({ title: `${t.name}: when?`, fields: [{ name: "when", label: "Done at", type: "datetime", value: nowLocal() }],
+      actions: [{ label: "Log it", primary: true, run: async (v) => { const r = await post(`/api/trackers/${id}/log`, v); toast(r.result.replace(/^Logged\.\s*/, "Logged: ")); refresh(r.trackers); } }] });
+  });
 }
 
-// --- approvals --------------------------------------------------------------------------
-async function loadApprovals() {
-  const list = await api("/api/approvals");
-  setBadge(list.length);
-  $("#page-approvals").innerHTML = list.length ? list.map((a) => `<div class="card">
-      <h3>${esc(a.tool.replace(/_/g, " "))}</h3>
-      <p>${esc(Object.entries(a.args || {}).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(", "))}</p>
-      <div class="row"><button class="btn primary" onclick="decide(${a.id}, 'approve', this)">Approve</button>
-      <button class="btn danger" onclick="decide(${a.id}, 'deny', this)">Deny</button></div></div>`).join("")
-    : `<div class="empty">Nothing waiting for your OK.</div>`;
+// --- more: reminders, routines, memory, approvals, settings ------------------------------------
+function reminderSheet(r, refresh) {
+  const isNew = !r;
+  r = r || { text: "", when: nowLocal() };
+  const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
+    await (isNew ? post("/api/reminders", v) : put(`/api/reminders/${r.id}`, v)); toast(isNew ? "Reminder set" : "Saved"); refresh();
+  } }];
+  if (!isNew) actions.push({ label: "Delete", danger: true, run: async () => { await del(`/api/reminders/${r.id}`); toast("Deleted"); refresh(); } });
+  openSheet({ title: isNew ? "New reminder" : "Edit reminder", fields: [
+    { name: "text", label: "Remind me to", value: r.text, placeholder: "call the vet" },
+    { name: "when", label: "When", type: "datetime", value: r.when },
+  ], actions });
 }
-async function decide(id, action, btn) {
-  btn.disabled = true;
-  try { const r = await api(`/api/approvals/${id}/${action}`, { method: "POST" }); toast(r.result); loadApprovals(); }
-  catch (err) { toast(err.message); btn.disabled = false; }
+function routineSheet(r, refresh) {
+  const isNew = !r;
+  r = r || { kind: "reminder", text: "", time: "08:00", days: "mon,tue,wed,thu,fri", enabled: true, skip_holidays: false, skip_dates: [], extra_dates: [] };
+  const days = (r.days === "daily" ? "mon,tue,wed,thu,fri,sat,sun" : r.days === "weekdays" ? "mon,tue,wed,thu,fri" : r.days === "weekends" ? "sat,sun" : r.days);
+  const fields = [];
+  if (r.kind !== "briefing") fields.push({ name: "text", label: "Remind me to", value: r.text });
+  fields.push(
+    { name: "time", label: "Time", type: "time", value: r.time },
+    { name: "days", label: "Days", type: "days", value: days },
+    { name: "skip_holidays", label: "Skip US federal holidays", type: "checkbox", value: r.skip_holidays });
+  if (!isNew) fields.push(
+    { name: "enabled", label: "On", type: "checkbox", value: r.enabled },
+    { name: "skip_dates", label: "Skip these dates", type: "dates", value: r.skip_dates },
+    { name: "extra_dates", label: "Also on these dates", type: "dates", value: r.extra_dates });
+  const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
+    await (isNew ? post("/api/routines", v) : put(`/api/routines/${r.id}`, v)); toast(isNew ? "Added" : "Saved"); refresh();
+  } }];
+  if (!isNew && r.kind !== "briefing") actions.push({ label: "Delete", danger: true, run: () => { confirmSheet(`Delete “${r.text}”?`, "", "Delete",
+    async () => { await del(`/api/routines/${r.id}`); toast("Deleted"); refresh(); }); return true; } });
+  openSheet({ title: r.kind === "briefing" ? "Morning briefing" : isNew ? "New repeating reminder" : "Repeating reminder", fields, actions });
+}
+function memorySheet(kind, item, refresh) {
+  const isNew = !item, label = kind === "facts" ? "Key fact" : "Note";
+  const actions = [{ label: isNew ? "Save" : "Save", primary: true, run: async (v) => {
+    await (isNew ? post(`/api/memory/${kind}`, v) : put(`/api/memory/${kind}/${item.id}`, v)); toast("Saved"); refresh();
+  } }];
+  if (!isNew) actions.push({ label: "Delete", danger: true, run: async () => { await del(`/api/memory/${kind}/${item.id}`); toast("Forgotten"); refresh(); } });
+  openSheet({ title: isNew ? `New ${label.toLowerCase()}` : label,
+    note: kind === "facts" ? "Key facts are always in front of Jarvis: household, home, work, routines." : "Notes are searched when relevant.",
+    fields: [{ name: "text", label, type: "textarea", value: item ? item.text : "" }], actions });
 }
 
-// --- start ------------------------------------------------------------------------------
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+let memoryQuery = "";
+async function loadMore() {
+  const [rem, mem, approvals] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals")]);
+  setBadge(approvals.length);
+  const page = $("#page-more");
+  page.innerHTML = `
+    ${approvals.length ? `<h2 class="section">Waiting for your OK</h2>` + approvals.map((a) => `<div class="card" data-approval="${a.id}">
+      <h3>${esc(a.tool.replace(/_/g, " "))}</h3><p>${esc(Object.entries(a.args || {}).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(", "))}</p>
+      <div class="row"><button class="btn primary ap-yes">Approve</button><button class="btn danger ap-no">Deny</button></div></div>`).join("") : ""}
+    <h2 class="section">Reminders <button class="btn small" id="add-reminder">＋ Add</button></h2>
+    ${rem.reminders.length ? rem.reminders.map((r) => `<button class="item reminder" data-rem="${r.id}"><div class="time">${esc(shortDate(r.when.slice(0, 10)))}<br>${clock12(r.when.slice(11))}</div>
+      <div class="what">${esc(r.text)}${r.kind === "followup" ? `<div class="sub">follow-up</div>` : ""}</div></button>`).join("") : `<div class="empty">No one-off reminders.</div>`}
+    <h2 class="section">Repeating <button class="btn small" id="add-routine">＋ Add</button></h2>
+    ${rem.routines.map((r) => `<button class="item ${r.enabled ? "" : "off"}" data-rt="${r.id}"><div class="time">${clock12(r.time)}</div>
+      <div class="what">${r.kind === "briefing" ? "Morning briefing" : esc(r.text)}<div class="sub">${esc(r.days_text)}${r.skip_holidays ? " · not on holidays" : ""}${r.enabled ? "" : " · paused"}</div></div></button>`).join("")}
+    <h2 class="section">Key facts <button class="btn small" id="add-fact">＋ Add</button></h2>
+    ${mem.facts.map((f) => `<button class="item mem" data-fact="${f.id}"><div class="what">${esc(f.text)}</div></button>`).join("") || `<div class="empty">None yet.</div>`}
+    <h2 class="section">Notes <button class="btn small" id="add-note">＋ Add</button></h2>
+    <form id="note-search"><input placeholder="Search notes" value="${esc(memoryQuery)}"></form>
+    ${mem.notes.map((n) => `<button class="item mem" data-note="${n.id}"><div class="what">${esc(n.text)}<div class="sub">${esc(n.created)}</div></div></button>`).join("") || `<div class="empty">No notes${memoryQuery ? " match" : ""}.</div>`}
+    <h2 class="section">Settings</h2>
+    <div class="card"><p>Hands-free mode keeps this tab listening for “Hey Jarvis” and speaks reminders aloud. Turn it on with the button at the top.</p>
+      <div class="row"><button class="btn" id="sign-out">Sign out</button></div></div>`;
+  const refresh = () => loadMore();
+  $$("[data-approval]", page).forEach((c) => {
+    const id = c.dataset.approval;
+    $(".ap-yes", c).onclick = () => guarded(async () => { toast((await post(`/api/approvals/${id}/approve`)).result); refresh(); });
+    $(".ap-no", c).onclick = () => guarded(async () => { toast((await post(`/api/approvals/${id}/deny`)).result); refresh(); });
+  });
+  $("#add-reminder").onclick = () => reminderSheet(null, refresh);
+  $("#add-routine").onclick = () => routineSheet(null, refresh);
+  $("#add-fact").onclick = () => memorySheet("facts", null, refresh);
+  $("#add-note").onclick = () => memorySheet("notes", null, refresh);
+  $$("[data-rem]", page).forEach((b) => (b.onclick = () => reminderSheet(rem.reminders.find((r) => r.id === Number(b.dataset.rem)), refresh)));
+  $$("[data-rt]", page).forEach((b) => (b.onclick = () => routineSheet(rem.routines.find((r) => r.id === Number(b.dataset.rt)), refresh)));
+  $$("[data-fact]", page).forEach((b) => (b.onclick = () => memorySheet("facts", mem.facts.find((f) => f.id === Number(b.dataset.fact)), refresh)));
+  $$("[data-note]", page).forEach((b) => (b.onclick = () => memorySheet("notes", mem.notes.find((n) => n.id === Number(b.dataset.note)), refresh)));
+  $("#note-search").onsubmit = (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); };
+  $("#sign-out").onclick = async () => { await post("/api/logout"); handsFree.stop(); showLogin(); };
+}
+
+// --- hands-free mode ----------------------------------------------------------------------------
+// The tab becomes a room: the mic streams to Jarvis (16 kHz PCM in small POSTs) and his replies
+// and announcements come back over an event stream and play here.
+const handsFree = {
+  on: false, ctx: null, stream: null, node: null, source: null, events: null, rid: null,
+  pending: [], sending: false, playing: null, queue: [], wakeLock: null,
+
+  async start() {
+    if (this.on) return;
+    try {
+      this.rid = sessionStorage.getItem("jarvis-room") || Math.random().toString(36).slice(2, 12);
+      sessionStorage.setItem("jarvis-room", this.rid);
+      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      this.ctx = new AudioContext();
+      await this.ctx.audioWorklet.addModule("/room-worklet.js");
+      this.source = this.ctx.createMediaStreamSource(this.stream);
+      this.node = new AudioWorkletNode(this.ctx, "jarvis-mic");
+      this.node.port.onmessage = (e) => this.queueAudio(e.data);
+      this.source.connect(this.node);
+      this.events = new EventSource(`/api/room/${this.rid}/events`);
+      this.events.onmessage = (e) => this.onEvent(JSON.parse(e.data));
+      this.events.onerror = () => this.setState(this.on ? "reconnecting" : "off");
+      this.on = true; localStorage.setItem("jarvis-handsfree", "1");
+      try { this.wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* optional */ }
+      this.setState("loading");
+      if (this.ctx.state === "suspended") { // browsers need a tap before audio can start
+        toast("Tap anywhere to start hands-free");
+        document.addEventListener("pointerdown", () => this.ctx?.resume(), { once: true });
+      }
+    } catch (err) { toast("Hands-free unavailable: " + err.message); this.stop(); }
+  },
+  stop() {
+    this.on = false; localStorage.removeItem("jarvis-handsfree");
+    this.events?.close(); this.events = null;
+    this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null;
+    try { this.playing?.stop(); } catch { /* already stopped */ }
+    this.ctx?.close().catch(() => {}); this.ctx = null; this.queue = []; this.pending = [];
+    this.wakeLock?.release?.().catch?.(() => {}); this.wakeLock = null;
+    this.setState("off");
+  },
+  queueAudio(buffer) { // 1280 samples (80 ms) at a time; send about every 320 ms
+    if (!this.on) return;
+    this.pending.push(new Int16Array(buffer));
+    if (this.pending.length >= 4 && !this.sending) this.flushAudio();
+  },
+  async flushAudio() {
+    this.sending = true;
+    while (this.pending.length >= 4 && this.on) {
+      const frames = this.pending.splice(0, this.pending.length);
+      const total = frames.reduce((n, f) => n + f.length, 0), out = new Int16Array(total);
+      let o = 0; for (const f of frames) { out.set(f, o); o += f.length; }
+      try {
+        const res = await fetch(`/api/room/${this.rid}/audio`, { method: "POST", body: out.buffer, credentials: "same-origin" });
+        if (res.status === 410 || res.status === 404) { await new Promise((r) => setTimeout(r, 500)); }
+      } catch { await new Promise((r) => setTimeout(r, 1000)); }
+    }
+    this.sending = false;
+  },
+  async onEvent(ev) {
+    if (ev.type === "state") this.setState(ev.state);
+    else if (ev.type === "audio") { this.queue.push(ev); if (!this.playing) this.playNext(); }
+    else if (ev.type === "stop") { this.queue = []; try { this.playing?.stop(); } catch { /* done */ } }
+    else if (ev.type === "heard") showLive("user", ev.text);
+    else if (ev.type === "reply") showLive("assistant", ev.text);
+    else if (ev.type === "announce") showLive("assistant", "🔔 " + ev.text);
+    else if (ev.type === "error") toast(ev.text);
+  },
+  async playNext() {
+    const ev = this.queue.shift();
+    if (!ev || !this.ctx) { this.playing = null; return; }
+    const ack = () => fetch(`/api/room/${this.rid}/played`, { method: "POST", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: ev.id }) }).catch(() => {});
+    try {
+      if (this.ctx.state === "suspended") await this.ctx.resume();
+      const bytes = Uint8Array.from(atob(ev.wav), (c) => c.charCodeAt(0));
+      const audio = await this.ctx.decodeAudioData(bytes.buffer);
+      const src = this.ctx.createBufferSource(); src.buffer = audio; src.connect(this.ctx.destination);
+      this.playing = src;
+      src.onended = () => { ack(); this.playNext(); };
+      src.start();
+    } catch { ack(); this.playNext(); }
+  },
+  setState(state) {
+    const btn = $("#handsfree"), labels = { off: "Hands-free", loading: "Starting…", idle: "Say “Hey Jarvis”", listening: "Listening…",
+      thinking: "Thinking…", speaking: "Speaking", reconnecting: "Reconnecting…", paused: "Paused" };
+    btn.dataset.state = this.on ? state : "off";
+    btn.classList.toggle("on", this.on);
+    $("#hf-label").textContent = labels[this.on ? state : "off"] || state;
+  },
+};
+async function showLive(role, text) {
+  if (!$("#messages").childElementCount) await loadChat().catch(() => {});
+  addMsg(role, text);
+  if (role === "assistant" && current !== "chat") toast(text.length > 90 ? text.slice(0, 90) + "…" : text);
+}
+$("#handsfree").addEventListener("click", () => (handsFree.on ? handsFree.stop() : handsFree.start()));
+
+// --- start ----------------------------------------------------------------------------------
 window.addEventListener("error", (e) => toast("Error: " + e.message));
-api("/api/me").then(showApp).catch((err) => {
-  showLogin();   // whatever went wrong, never leave a blank screen
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+api("/api/me").then((me) => {
+  showApp();
+  if (!me.hands_free) $("#handsfree").classList.add("hidden");
+  else if (localStorage.getItem("jarvis-handsfree")) handsFree.start();
+}).catch((err) => {
+  showLogin(); // whatever went wrong, never leave a blank screen
   if (err.message !== "signed out") $("#login-error").textContent = "Couldn't reach Jarvis: " + err.message;
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden && current !== "chat") load(current); });
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && current !== "chat" && $("#sheet").classList.contains("hidden")) load(current);
+});

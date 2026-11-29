@@ -1,0 +1,106 @@
+"""Hands-free browser rooms: audio in over HTTP, events out over SSE, announcements spoken."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import numpy as np
+
+from jarvis.rooms import BrowserRoom, RoomHub
+from test_core import make
+from test_voice import FakeSTT, FakeTTS, FakeWake, loud, quiet, wake_frame
+
+
+def pcm(frames) -> bytes:
+    return np.concatenate(frames).astype(np.int16).tobytes()
+
+
+async def collect(room, stop_when, timeout=5.0):
+    """Read the room's SSE stream, auto-acknowledging played audio, until stop_when(events)."""
+    events = []
+
+    async def reader():
+        async for chunk in room.events():
+            if chunk.startswith("data: "):
+                ev = json.loads(chunk[6:])
+                events.append(ev)
+                if ev["type"] == "audio":
+                    room.played(ev["id"])
+                if stop_when(events):
+                    return
+    await asyncio.wait_for(reader(), timeout)
+    return events
+
+
+def test_feed_splits_into_frames_across_posts():
+    async def go():
+        room = BrowserRoom("t")
+        data = pcm(loud(3))
+        room.feed(data[:1000])
+        room.feed(data[1000:])
+        return room._frames.qsize()
+    assert asyncio.run(go()) == 3
+
+
+def test_a_tab_is_a_full_room(tmp_path):
+    j, _ = make(tmp_path, ["It's half past three, sir."])
+    tts = FakeTTS()
+    hub = RoomHub(j, make_wake=FakeWake, make_stt_tts=lambda: (FakeSTT(["what time is it"]), tts))
+
+    async def go():
+        room = await hub.connect("tab1")
+        waiter = asyncio.create_task(collect(room, lambda evs: any(e["type"] == "reply" for e in evs)
+                                             and any(e["type"] == "audio" for e in evs[-2:])))
+        await asyncio.sleep(0.2)                       # engines load, session starts
+        assert hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(14)))
+        events = await waiter
+        await hub.disconnect("tab1", room)
+        return events
+
+    events = asyncio.run(go())
+    kinds = [e["type"] for e in events]
+    assert kinds[0] == "hello" and "state" in kinds
+    assert {"type": "heard", "text": "what time is it"} in events
+    assert {"type": "reply", "text": "It's half past three, sir."} in events
+    assert any(e["type"] == "audio" and e["wav"] for e in events)
+    assert "It's half past three, sir." in tts.spoken
+    assert hub.rooms == {} and not hub.audio("tab1", b"\0\0")
+
+
+def test_announcements_reach_open_tabs(tmp_path):
+    j, _ = make(tmp_path, [])
+    hub = RoomHub(j, make_wake=FakeWake, make_stt_tts=lambda: (FakeSTT([]), FakeTTS()))
+
+    async def go():
+        assert await hub.announce("nobody listening") == 0
+        room = await hub.connect("tab1")
+        await asyncio.sleep(0.2)
+        assert await hub.announce("Pardon me, sir. Dentist in 10 minutes.") == 1
+        waiter = asyncio.create_task(collect(room, lambda evs: sum(e["type"] == "audio" for e in evs) >= 2))
+        for _ in range(10):                            # the room speaks when idle, on the next frames
+            hub.audio("tab1", pcm(quiet(2)))
+            await asyncio.sleep(0.05)
+        events = await waiter
+        await hub.disconnect("tab1", room)
+        return events
+
+    events = asyncio.run(go())
+    assert {"type": "announce", "text": "Pardon me, sir. Dentist in 10 minutes."} in events
+
+
+def test_reconnecting_replaces_the_old_tab(tmp_path):
+    j, _ = make(tmp_path, [])
+    hub = RoomHub(j, make_wake=FakeWake, make_stt_tts=lambda: (FakeSTT([]), FakeTTS()))
+
+    async def go():
+        first = await hub.connect("tab1")
+        await asyncio.sleep(0.1)
+        second = await hub.connect("tab1")
+        await asyncio.sleep(0.1)
+        state = (first.closed, second.closed, len(hub.rooms))
+        await hub.disconnect("tab1", first)            # a stale disconnect must not close the new one
+        state2 = (second.closed, len(hub.rooms))
+        await hub.disconnect("tab1", second)
+        return state, state2
+    assert asyncio.run(go()) == ((True, False, 1), (False, 1))

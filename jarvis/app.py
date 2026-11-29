@@ -11,6 +11,7 @@ from .config import Settings, load_settings
 from .memory import Memory
 from .tools import ToolContext, ToolRegistry
 from .events import register_calendar_tools
+from .lists import register_list_tools
 from .trackers import register_tracker_tools
 from .meetings import MicPause, register_meeting_tools
 from .routines import ensure_briefing, register_routine_tools
@@ -54,6 +55,7 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     if sys.platform == "win32":  # opening Zoom needs the PC; on the server this comes back with the PC helper
         register_meeting_tools(registry, memory, pause)
     register_tracker_tools(registry, memory)
+    register_list_tools(registry, memory)
     gate = ApprovalGate(memory, registry)
     client = client or make_llm_client(settings)
     brain = Brain(settings, memory, registry, gate, client)

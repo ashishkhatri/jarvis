@@ -164,6 +164,8 @@ class RoomSession:
             log.info("[%s] ignoring %r (likely a mis-hearing of background noise)", self.endpoint.name, heard)
             heard = ""
         log.info("[%s] heard: %r", self.endpoint.name, heard)
+        if heard:
+            await self._show("heard", heard)
 
         if not heard and self.state == FOLLOWUP:
             # Only noise in the follow-up window: keep the conversation open.
@@ -186,6 +188,7 @@ class RoomSession:
                 reply = "Sorry, I can't reach my thinking at the moment."
             log.info("[%s] reply: %r", self.endpoint.name, reply)
             self.turns.append((heard, reply))
+            await self._show("reply", reply)
             if reply and not self._barged:
                 await self._say(reply)
 
@@ -200,6 +203,12 @@ class RoomSession:
         self.endpointer.reset(no_speech_timeout=self.followup_seconds)
         await self.endpoint.set_state("listening")
 
+    async def _show(self, kind: str, text: str) -> None:
+        """Rooms with a screen (a browser tab) show what was heard and said."""
+        show = getattr(self.endpoint, "show", None)
+        if show is not None:
+            await show(kind, text)
+
     async def announce(self, text: str) -> None:
         """Queue something for Jarvis to say unprompted (a reminder, a briefing).
 
@@ -211,6 +220,7 @@ class RoomSession:
     async def _deliver_announcement(self) -> None:
         text = self._announcements.get_nowait()
         log.info("[%s] announcing: %r", self.endpoint.name, text)
+        await self._show("announce", text)
         await self.endpoint.play(chime(), 16_000)
         if await self._with_barge_in(self._say(text)):
             await self._listen_after_interrupt()

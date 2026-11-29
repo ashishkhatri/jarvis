@@ -49,7 +49,12 @@ time, allow the microphone.
    behind-proxy: true
    auth-file: "/var/lib/ntfy/user.db"
    auth-default-access: "deny-all"
+   attachment-cache-dir: "/var/cache/ntfy/attachments"
    ```
+   The last line lets Jarvis attach a recording of George saying each reminder; tap it in the
+   ntfy notification to listen. Create the folder first:
+   `mkdir -p /var/cache/ntfy/attachments && chown ntfy:ntfy /var/cache/ntfy/attachments`.
+   (Without it, notifications still arrive as text. To turn voice clips off: `NTFY_VOICE=false`.)
    then `systemctl restart ntfy`.
 3. Create your login and a token for Jarvis:
    ```
@@ -73,3 +78,13 @@ time, allow the microphone.
 
 Then `systemctl restart jarvis` in the container. Reminders now reach your phone; tapping one
 opens the Jarvis app, and approval requests open the Approvals page.
+
+## Hands-free mode
+
+The 🎧 **Hands-free** button at the top of the app turns that tab into a room: it listens for
+"Hey Jarvis", answers out loud, and speaks reminders and heads-ups as they happen. You can cut
+him off mid-sentence with "Hey Jarvis". It needs the https address (browsers only allow the
+microphone on secure sites) and works in any browser: leave a tab open on a desk computer or a
+tablet in the kitchen. The browser cancels Jarvis's own voice, so speakers are fine, not just
+headphones. It remembers the setting per device; after a reload, tap once to let audio start.
+

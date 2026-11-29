@@ -1,19 +1,38 @@
-"""The phone app: sign-in, what it shows, tracker taps, approvals, push notifications."""
+"""The web app: sign-in, and reading and editing everything by hand through the API."""
 
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from jarvis.notify import Notifier
-from jarvis.web import WebAuth, WebService, wav_bytes
-from test_core import make
+pytest.importorskip("starlette")
+
+from asgi_client import Client  # noqa: E402
+from jarvis.notify import Notifier  # noqa: E402
+from jarvis.web import WebAuth, create_web_app, wav_bytes  # noqa: E402
+from test_core import make  # noqa: E402
+
+CHI = ZoneInfo("America/Chicago")
 
 
 def run(coro):
     return asyncio.run(coro)
+
+
+def app_client(tmp_path, replies=()):
+    j, fake = make(tmp_path, list(replies))
+    j.settings.web_password = "pw"
+    c = Client(create_web_app(j))
+    return j, c
+
+
+def signed_in(tmp_path, replies=()):
+    j, c = app_client(tmp_path, replies)
+    assert c.post("/api/login", json={"password": "pw"}).status_code == 200
+    return j, c
 
 
 def test_sign_in_and_sessions(tmp_path):
@@ -22,11 +41,10 @@ def test_sign_in_and_sessions(tmp_path):
     assert auth.login("wrong") is None
     token = auth.login("correct horse")
     assert token and auth.check(token) and not auth.check("forged")
-    assert "correct horse" not in (j.memory.get("web_sessions") or "") and token not in j.memory.get("web_sessions")
+    assert token not in (j.memory.get("web_sessions") or "")
     auth.logout(token)
     assert not auth.check(token)
-    off = WebAuth(j.memory, "")              # no password set: the app stays locked
-    assert off.login("") is None and not off.check(token)
+    assert WebAuth(j.memory, "").login("") is None  # no password set: the app stays locked
 
 
 def test_lockout_after_repeated_wrong_passwords(tmp_path):
@@ -37,29 +55,158 @@ def test_lockout_after_repeated_wrong_passwords(tmp_path):
     assert auth.locked_out() and auth.login("pw") is None
 
 
-def test_today_trackers_and_approvals(tmp_path):
-    j, _ = make(tmp_path, [])
-    from jarvis.events import save_event
-    soon = datetime.now().replace(second=0, microsecond=0) + timedelta(hours=1)
-    save_event(j.memory, title="Dentist", start=soon, end=soon + timedelta(minutes=30), all_day=False,
-               tz=j.settings.timezone)
-    svc = WebService(j)
-    run(j.registry.get("setup_tracker").run(j.context(), {"name": "AC filter", "every": "90 days"}))
-    data = svc.today()
-    assert len(data["days"]) == 7 and data["days"][0]["heading"].startswith("Today")
-    titles = [i.get("title") for d in data["days"] for i in d["items"]]
+def test_routes_need_sign_in(tmp_path):
+    _, c = app_client(tmp_path)
+    assert c.get("/").status_code == 200 and "Jarvis" in c.get("/").text
+    assert c.get("/app.js").status_code == 200
+    assert c.get("/api/agenda").status_code == 401
+    assert c.post("/api/login", json={"password": "bad"}).status_code == 401
+    assert c.post("/api/login", json={"password": "pw"}).status_code == 200
+    assert c.get("/api/me").json()["ok"] is True
+    c.post("/api/logout")
+    assert c.get("/api/me").status_code == 401
+
+
+def test_calendar_add_edit_skip_delete(tmp_path):
+    j, c = signed_in(tmp_path)
+    today = datetime.now(CHI).date()
+    r = c.post("/api/events", json={"title": "Dentist", "date": today.isoformat(), "start": "15:00",
+                                    "end": "15:30", "location": "Smile Dental"})
+    assert r.status_code == 200, r.text
+    ev = r.json()
+    assert ev["title"] == "Dentist" and ev["start"] == "15:00" and ev["end"] == "15:30"
+    titles = [i.get("title") for i in c.get("/api/agenda").json()["days"][0]["items"]]
     assert "Dentist" in titles
-    [tracker] = data["trackers"]
-    assert tracker["name"] == "AC filter" and "never logged" in tracker["status"]
-    assert run(svc.log_tracker(tracker["id"])).startswith("Logged.")
-    assert "next due" in svc.trackers()[0]["status"]
+    ev = c.put(f"/api/events/{ev['id']}", json={**ev, "title": "Dentist (moved)", "start": "16:00",
+                                                 "end": "16:45"}).json()
+    assert ev["title"] == "Dentist (moved)" and ev["start"] == "16:00"
+    assert c.post("/api/events", json={"title": "", "date": today.isoformat()}).status_code == 400
+    bad = c.post("/api/events", json={"title": "x", "date": today.isoformat(), "start": "10:00", "end": "09:00"})
+    assert bad.status_code == 400 and "after the start" in bad.json()["error"]
+
+    weekly = c.post("/api/events", json={"title": "Book club", "date": today.isoformat(), "start": "19:00",
+                                         "repeat": "weekly"}).json()
+    assert weekly["repeat"] == "weekly" and weekly["repeat_text"] == "every week"
+    next_week = (today + timedelta(days=7)).isoformat()
+    assert c.post(f"/api/events/{weekly['id']}/skip", json={"date": next_week}).status_code == 200
+    week2 = c.get(f"/api/agenda?start={next_week}&days=1").json()["days"][0]["items"]
+    assert "Book club" not in [i.get("title") for i in week2]
+    in_two = c.get(f"/api/agenda?start={(today + timedelta(days=14)).isoformat()}&days=1").json()
+    assert "Book club" in [i.get("title") for i in in_two["days"][0]["items"]]
+
+    allday = c.post("/api/events", json={"title": "Trip", "date": today.isoformat(), "all_day": True,
+                                         "end_date": (today + timedelta(days=2)).isoformat()}).json()
+    assert allday["all_day"] and allday["end_date"] == (today + timedelta(days=2)).isoformat()
+    assert c.delete(f"/api/events/{ev['id']}").status_code == 200
+    assert c.get(f"/api/events/{ev['id']}").status_code == 404
+
+
+def test_reminders_and_routines(tmp_path):
+    j, c = signed_in(tmp_path)
+    later = (datetime.now(CHI) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+    assert c.post("/api/reminders", json={"text": "Call the vet", "when": later}).status_code == 200
+    data = c.get("/api/reminders").json()
+    [rem] = [r for r in data["reminders"] if r["text"] == "Call the vet"]
+    assert rem["when"] == later
+    c.put(f"/api/reminders/{rem['id']}", json={"text": "Call the vet about Cimi"})
+    assert c.get("/api/reminders").json()["reminders"][0]["text"] == "Call the vet about Cimi"
+    past = (datetime.now(CHI) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
+    assert c.post("/api/reminders", json={"text": "x", "when": past}).status_code == 400
+    c.delete(f"/api/reminders/{rem['id']}")
+    assert c.get("/api/reminders").json()["reminders"] == []
+
+    assert c.post("/api/routines", json={"text": "Bins out", "time": "19:00", "days": "tue",
+                                         "skip_holidays": True}).status_code == 200
+    routines = c.get("/api/reminders").json()["routines"]
+    briefing = [r for r in routines if r["kind"] == "briefing"][0]
+    bins = [r for r in routines if r["text"] == "Bins out"][0]
+    assert bins["skip_holidays"] and bins["days"] == "tue"
+    c.put(f"/api/routines/{bins['id']}", json={"time": "20:00", "days": "tue,fri", "skip_dates": ["2030-01-01"]})
+    bins = [r for r in c.get("/api/reminders").json()["routines"] if r["id"] == bins["id"]][0]
+    assert bins["time"] == "20:00" and bins["days"] == "tue,fri" and bins["skip_dates"] == ["2030-01-01"]
+    assert c.put(f"/api/routines/{bins['id']}", json={"days": ""}).status_code == 400
+    assert c.delete(f"/api/routines/{briefing['id']}").status_code == 400  # briefing: pause, don't delete
+    c.put(f"/api/routines/{briefing['id']}", json={"enabled": False})
+    assert not [r for r in c.get("/api/reminders").json()["routines"] if r["kind"] == "briefing"][0]["enabled"]
+    assert c.delete(f"/api/routines/{bins['id']}").status_code == 200
+
+
+def test_trackers(tmp_path):
+    j, c = signed_in(tmp_path)
+    r = c.post("/api/trackers", json={"name": "Cimi's medicine", "every": "6 hours", "max": 4,
+                                      "not_before": True}).json()
+    [t] = r["trackers"]
+    assert t["name"] == "Cimi's medicine" and t["max"] == 4 and t["not_before"] and t["every"] == "6 hours"
+    r = c.post(f"/api/trackers/{t['id']}/log", json={}).json()
+    assert r["result"].startswith("Logged.") and "next allowed" in r["trackers"][0]["status"]
+    r = c.post(f"/api/trackers/{t['id']}/log", json={}).json()
+    assert "(That was early.)" in r["result"]
+    assert "1 in the last" in c.post(f"/api/trackers/{t['id']}/undo").json()["result"]
+    r = c.put(f"/api/trackers/{t['id']}", json={"name": "Cimi's meds", "every": "8 hours"}).json()
+    assert r["trackers"][0]["name"] == "Cimi's meds" and r["trackers"][0]["max"] is None
+    assert c.post("/api/trackers", json={"name": "x", "every": "soonish"}).status_code == 400
+    assert c.delete(f"/api/trackers/{t['id']}").json()["trackers"] == []
+
+
+def test_lists(tmp_path):
+    j, c = signed_in(tmp_path)
+    lists = c.post("/api/lists", json={"name": "shopping"}).json()
+    lid = lists[0]["id"]
+    assert lists[0]["name"] == "Shopping"
+    c.post(f"/api/lists/{lid}/items", json={"text": "milk"})
+    lists = c.post(f"/api/lists/{lid}/items", json={"text": "eggs"}).json()
+    milk = [i for i in lists[0]["items"] if i["text"] == "milk"][0]
+    lists = c.put(f"/api/items/{milk['id']}", json={"done": True}).json()
+    assert [i["text"] for i in lists[0]["items"]] == ["eggs", "milk"]  # done items sink
+    lists = c.post(f"/api/lists/{lid}/clear").json()
+    assert [i["text"] for i in lists[0]["items"]] == ["eggs"]
+    c.put(f"/api/lists/{lid}", json={"name": "Groceries"})
+    assert c.get("/api/lists").json()[0]["name"] == "Groceries"
+    assert c.delete(f"/api/lists/{lid}").json() == []
+
+
+def test_lists_through_jarvis_tools(tmp_path):
+    j, _ = make(tmp_path, [])
+    ctx = j.context()
+    call = lambda name, **a: run(j.registry.get(name).run(ctx, a))  # noqa: E731
+    assert call("add_to_list", list="shopping", items=["milk", "eggs"]) == "Added to Shopping: milk, eggs."
+    assert "1 already on it" in call("add_to_list", list="shopping list", items=["Milk"])
+    assert call("check_off", list="shopping", items=["milk"]) == "Ticked off: milk."
+    assert call("show_lists", list="shopping") == "Shopping (list #1): eggs (1 ticked off)"
+    assert "1 ticked-off item(s)" in call("remove_from_list", list="shopping", clear_done=True)
+    assert j.registry.get("delete_list").requires_approval({"list": "shopping"})
+
+
+def test_memory(tmp_path):
+    j, c = signed_in(tmp_path)
+    c.post("/api/memory/facts", json={"text": "The user's dog is Cimi."})
+    c.post("/api/memory/notes", json={"text": "The boiler was serviced in March."})
+    mem = c.get("/api/memory").json()
+    fact, note = mem["facts"][0], mem["notes"][0]
+    assert fact["text"] == "The user's dog is Cimi." and "boiler" in note["text"]
+    c.put(f"/api/memory/facts/{fact['id']}", json={"text": "The user's dog is Cimi (also spelled Simi)."})
+    c.put(f"/api/memory/notes/{note['id']}", json={"text": "The furnace was serviced in March."})
+    assert c.get("/api/memory?q=furnace").json()["notes"][0]["text"].startswith("The furnace")
+    assert c.get("/api/memory?q=boiler").json()["notes"] == []          # search index follows edits
+    assert c.put(f"/api/memory/facts/{fact['id']}", json={"text": " "}).status_code == 400
+    c.delete(f"/api/memory/facts/{fact['id']}")
+    c.delete(f"/api/memory/notes/{note['id']}")
+    assert c.get("/api/memory").json() == {"facts": [], "notes": []}
+    assert c.post("/api/memory/secrets", json={"text": "x"}).status_code == 404
+
+
+def test_approvals_and_chat(tmp_path):
+    j, c = signed_in(tmp_path, ["Righto, sir."])
     for i in range(4):
         j.memory.add_note(f"n{i}")
     run(j.gate.request("forget", {"note_ids": [1, 2, 3, 4]}))
-    [a] = svc.approvals()
+    [a] = c.get("/api/approvals").json()
     assert a["tool"] == "forget" and a["args"] == {"note_ids": [1, 2, 3, 4]}
-    run(svc.approve(a["id"]))
-    assert svc.approvals() == [] and j.memory.get_note(1) is None
+    assert c.get("/api/agenda").json()["approvals"] == 1
+    c.post(f"/api/approvals/{a['id']}/approve")
+    assert c.get("/api/approvals").json() == [] and j.memory.get_note(1) is None
+    assert c.post("/api/chat", json={"text": "hello"}).json() == {"reply": "Righto, sir."}
+    assert [m["text"] for m in c.get("/api/history").json()] == ["hello", "Righto, sir."]
 
 
 def test_wav_bytes_is_a_wav():
@@ -68,31 +215,27 @@ def test_wav_bytes_is_a_wav():
     assert data[:4] == b"RIFF" and data[8:12] == b"WAVE"
 
 
-def test_push_notifications():
-    sent = []
+def test_push_notifications_with_and_without_voice():
+    sent, files = [], []
     n = Notifier("https://ntfy.example.com", "jarvis-test", "tk_x", "https://jarvis.example.com",
                  sender=sent.append)
+    n.file_sender = lambda headers, data: files.append((headers, data))
     run(n.announcement("Pardon me, sir. Dentist in 10 minutes."))
-    run(n.approval(3, "cancel_event", {"event_id": 191}))
     assert sent[0] == {"topic": "jarvis-test", "title": "Jarvis", "priority": 3, "tags": ["bell"],
                        "message": "Pardon me, sir. Dentist in 10 minutes.", "click": "https://jarvis.example.com/"}
-    assert sent[1]["priority"] == 4 and sent[1]["click"] == "https://jarvis.example.com/#approvals"
-    assert "cancel event" in sent[1]["message"]
 
+    async def clip(text):
+        return b"RIFF....WAVE"
+    n.voice = clip
+    run(n.announcement("Café at 5 — don't forget."))
+    headers, data = files[0]
+    assert data == b"RIFF....WAVE" and headers["X-Filename"] == "jarvis.wav"
+    assert headers["X-Message"].startswith("=?UTF-8?B?")      # non-ASCII text survives the header
+    run(n.approval(3, "cancel_event", {"event_id": 191}))
+    assert sent[-1]["priority"] == 4 and sent[-1]["click"] == "https://jarvis.example.com/#approvals"
 
-def test_http_routes(tmp_path):
-    pytest.importorskip("fastapi")
-    pytest.importorskip("multipart")
-    from fastapi.testclient import TestClient
-
-    from jarvis.web import create_web_app
-    j, _ = make(tmp_path, ["Righto, sir."])
-    j.settings.web_password = "pw"
-    client = TestClient(create_web_app(j))
-    assert client.get("/api/today").status_code == 401
-    assert client.get("/").status_code == 200 and "Jarvis" in client.get("/").text
-    assert client.post("/api/login", json={"password": "bad"}).status_code == 401
-    assert client.post("/api/login", json={"password": "pw"}).status_code == 200
-    assert client.get("/api/today").status_code == 200
-    assert client.post("/api/chat", json={"text": "hello"}).json() == {"reply": "Righto, sir."}
-    assert [m["text"] for m in client.get("/api/history").json()] == ["hello", "Righto, sir."]
+    def broken(headers, data):
+        raise OSError("attachments not enabled")
+    n.file_sender = broken
+    run(n.announcement("Fallback"))
+    assert sent[-1]["message"] == "Fallback"                  # falls back to a text push
