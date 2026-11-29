@@ -219,9 +219,19 @@ def test_schedule_is_in_the_prompt(tmp_path):
     j.memory.add_routine("reminder", "Daily meeting", "09:30", "mon,tue,wed,thu,fri")
     j.memory.add_reminder("2099-01-01T15:00:00+00:00", "Call the vet")
     run(j.brain.respond("What's on?"))
-    system = client.requests[0]["messages"][0]["content"]
+    system = client.requests[0]["messages"][-1]["content"]
     assert "Daily meeting, 9:30 AM on weekdays" in system and "Morning briefing" in system
     assert "Call the vet" in system
+
+
+def test_system_prompt_stays_the_same_between_turns(tmp_path):
+    j, client = make(tmp_path, ["One, sir.", "Two, sir."])
+    run(j.brain.respond("hello"))
+    run(j.brain.respond("what's on today?"))
+    first, second = (r["messages"] for r in client.requests)
+    assert first[0] == second[0]                       # cacheable prefix
+    assert second[1]["content"] == "hello"             # history is stored without the context block
+    assert second[-1]["content"].startswith("<context>\n# Right now")
 
 
 def test_truncation_warning(tmp_path, caplog):
@@ -301,7 +311,7 @@ def test_relevant_notes_are_put_in_front_of_the_model(tmp_path):
     j.memory.add_note("The user's dog is named Cimi. Cimi takes medicine four times a day.")
     j.memory.add_note("The boiler was serviced in March.")
     run(j.brain.respond("when is Cimi supposed to get her medicine?"))
-    system = client.requests[-1]["messages"][0]["content"]
+    system = client.requests[-1]["messages"][-1]["content"]
     assert "Notes that may be relevant" in system and "dog is named Cimi" in system
     assert "boiler" not in system
 

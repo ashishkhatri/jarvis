@@ -129,21 +129,39 @@ class Brain:
         return text.replace("{user_name}", self.settings.user_name)
 
     def build_system_prompt(self, channel: str) -> str:
-        tz = ZoneInfo(self.settings.timezone)
-        now = datetime.now(tz).strftime("%A %d %B %Y, %I:%M %p %Z").replace(" 0", " ")
+        """The part of the prompt that stays the same from one request to the next.
+
+        The model server reuses its work on an unchanged start of the prompt, and the tool
+        definitions are placed after this text. Anything that changes every turn (the time,
+        the agenda) therefore goes in build_context, with the user's message, not here.
+        """
         facts = self.memory.list_facts()
         facts_block = "\n".join(f"- {f['text']}" for f in facts) or "- (nothing saved yet)"
         return (
             f"{self._persona().strip()}\n\n"
             f"# Key facts about the user (from your permanent memory; these are true even if "
             f"earlier replies in the chat said otherwise)\n{facts_block}\n\n"
+            f"# This conversation\n{CHANNEL_NOTES.get(channel, CHANNEL_NOTES['text'])}\n\n"
+            f"# Live context\nThe user's latest message begins with a <context> block written by the app, "
+            f"not by the user: the current time, the agenda and what's scheduled, always up to date. "
+            f"Use it; don't mention it."
+        )
+
+    def build_context(self, text: str) -> str:
+        """The parts that change every turn, sent with the user's message."""
+        tz = ZoneInfo(self.settings.timezone)
+        now = datetime.now(tz).strftime("%A %d %B %Y, %I:%M %p %Z").replace(" 0", " ")
+        out = (
+            f"# Right now\n{now}\n\n"
             f"# Agenda (complete and already worked out; type \"event\" = calendar appointments, "
             f"the others are things you announce)\n"
             f"{self._agenda_block(tz)}\n\n"
-            f"# What's scheduled (use these ids with the reminder and routine tools)\n{self._schedule_block(tz)}\n\n"
-            f"# Right now\n{now}\n\n"
-            f"# This conversation\n{CHANNEL_NOTES.get(channel, CHANNEL_NOTES['text'])}"
+            f"# What's scheduled (use these ids with the reminder and routine tools)\n{self._schedule_block(tz)}"
         )
+        related = self._related_notes(text)
+        if related:
+            out += "\n\n# Notes that may be relevant (from your memory)\n" + related
+        return out
 
     def _agenda_block(self, tz) -> str:
         from .routines import agenda_text
@@ -191,10 +209,7 @@ class Brain:
         since = cutoff.isoformat(timespec="seconds")
         for row in self.memory.recent_messages(session, self.settings.history_messages, since):
             messages.append({"role": row["role"], "content": row["content"]})
-        related = self._related_notes(text)
-        if related:
-            messages[0]["content"] += "\n\n# Notes that may be relevant (from your memory)\n" + related
-        messages.append({"role": "user", "content": text})
+        messages.append({"role": "user", "content": f"<context>\n{self.build_context(text)}\n</context>\n\n{text}"})
         return messages
 
     _STOP = set("a an the is are was were be to of and or in on at for with my me i you your it its this "
@@ -293,7 +308,7 @@ class Brain:
         self.memory.log(session, "user", text)
         note = await self._answer_approval(text, session, ctx)
         if note:
-            messages[-1]["content"] = f"{text}\n\n{note}"
+            messages[-1]["content"] += f"\n\n{note}"
         else:
             from .intents import fast_reply
 
@@ -312,7 +327,7 @@ class Brain:
             kwargs["tools"] = schemas
 
         switch = self.profile.get("method", "unknown")
-        if not self.profile.get("think_off"):
+        if not self.profile.get("think_off") and not str(switch).startswith(("off by default", "none needed")):
             log.info("No think-off switch is saved for %s (profile: %s); run 'jarvis check' to find one",
                      self.settings.llm_model, switch)
 
