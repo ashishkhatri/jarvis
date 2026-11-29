@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -72,6 +73,16 @@ CHANNEL_NOTES = {
     "phone": ("The user is texting from the Jarvis app on their phone, possibly away from home. "
               "Keep it short; plain text, line breaks are fine, no markdown."),
 }
+
+
+def thinking_used(msg, usage=None) -> tuple[bool, int | None]:
+    """(did the reply include hidden thinking, how many thinking tokens if the server says)."""
+    extra = getattr(msg, "model_extra", None) or {}
+    text = getattr(msg, "reasoning_content", None) or extra.get("reasoning_content") or extra.get("reasoning") or ""
+    details = getattr(usage, "completion_tokens_details", None) if usage else None
+    tokens = getattr(details, "reasoning_tokens", None) if details else None
+    thought = bool(text) or bool(tokens) or "<think>" in (msg.content or "").lower()
+    return thought, tokens
 
 
 def clean_reply(text: str | None) -> str:
@@ -300,11 +311,17 @@ class Brain:
         if schemas:
             kwargs["tools"] = schemas
 
+        switch = self.profile.get("method", "unknown")
+        if not self.profile.get("think_off"):
+            log.info("No think-off switch is saved for %s (profile: %s); run 'jarvis check' to find one",
+                     self.settings.llm_model, switch)
+
         reply = ""
         tools_used = 1 if note else 0  # an approved action already ran this turn
         nudged = False
         voiced = False
         for _round in range(self.settings.max_tool_rounds + 1):
+            started = time.monotonic()
             resp = await self.client.chat.completions.create(
                 model=self.settings.llm_model,
                 messages=messages,
@@ -314,6 +331,15 @@ class Brain:
             )
             self._check_truncation(resp, messages, kwargs.get("tools"))
             msg = resp.choices[0].message
+            usage = getattr(resp, "usage", None)
+            thought, think_tokens = thinking_used(msg, usage)
+            log.info("Model call %d: %.1f s, %s reply tokens, thinking %s (switch sent: %s)",
+                     _round + 1, time.monotonic() - started, getattr(usage, "completion_tokens", "?"),
+                     (f"ON, {think_tokens} tokens" if think_tokens else "ON") if thought else "off",
+                     json.dumps(extra) if extra else "none")
+            if thought:
+                log.warning("The model thought on a normal turn, so the think-off switch isn't working. "
+                            "Run 'jarvis check' to find one that does.")
             tool_calls = getattr(msg, "tool_calls", None) or []
 
             if not tool_calls:
