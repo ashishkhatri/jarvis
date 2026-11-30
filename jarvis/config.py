@@ -63,6 +63,9 @@ class Settings:
 
     # How many recent messages (user + assistant) go into each prompt.
     history_messages: int = 12
+    auto_memory: bool = False          # save notes after each exchange (on by default via .env loading)
+    embed_model: str = ""              # LM Studio embedding model id; empty = keyword search only
+    embed_min_similarity: float = 0.55
     # Safety stop for tool-calling loops.
     max_tool_rounds: int = 5
 
@@ -94,6 +97,9 @@ def load_settings(env_file: str | None = None) -> Settings:
         llm_api_key=env.get("LLM_API_KEY", Settings.llm_api_key),
         llm_model=env.get("LLM_MODEL", Settings.llm_model),
         llm_temperature=float(env.get("LLM_TEMPERATURE", Settings.llm_temperature)),
+        auto_memory=env.get("AUTO_MEMORY", "1").lower() not in ("0", "false", "no", "off"),
+        embed_model=env.get("EMBED_MODEL", ""),
+        embed_min_similarity=float(env.get("EMBED_MIN_SIMILARITY", "0.55")),
         llm_extra_body=extra,
         llm_max_tokens=int(env.get("LLM_MAX_TOKENS", Settings.llm_max_tokens)),
         llm_timeout=float(env.get("LLM_TIMEOUT", Settings.llm_timeout)),

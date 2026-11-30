@@ -1,0 +1,260 @@
+"""Jarvis's long-term notes: saved without being asked, found by meaning, kept up to date.
+
+Two parts:
+
+- Capture. After each exchange, a short separate model call reads what the user said and
+  decides what is worth keeping: add a note, update one that's out of date, or nothing.
+  It runs after the reply, so it never slows Jarvis down, and the conversation model no
+  longer has to remember to save things while it's also answering.
+
+- Search. Notes are found by keywords and, when an embedding model is set (EMBED_MODEL),
+  by meaning too, so "travel documents" finds "the passport is in the blue folder".
+  Without an embedding model, keyword search is used on its own.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+import re
+import struct
+import time
+
+log = logging.getLogger(__name__)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS note_vectors (
+    note_id INTEGER PRIMARY KEY,
+    model   TEXT NOT NULL,
+    text    TEXT NOT NULL,
+    vec     BLOB NOT NULL
+);
+"""
+
+CAPTURE_PROMPT = """You keep the long-term notes of {user}'s home assistant, Jarvis.
+Read the latest exchange and decide what, if anything, is worth remembering for later.
+
+Save only things the user stated that will still be useful in weeks or months:
+where things are kept, sizes and model numbers, people and pets and details about them,
+what someone (a vet, doctor, plumber) told them, plans, preferences, how things in the
+house work, decisions they've made.
+
+Do not save:
+- questions, small talk, or requests that were just answered
+- calendar events, reminders, list items or tracker logs (the app already stores those)
+- anything Jarvis said that the user didn't confirm
+- passing moods, or what's happening only today
+
+Write each note as one standalone sentence that makes sense months later on its own:
+use names instead of "he", "she" or "it", and include the details that matter.
+If an existing note covers the same thing and is now out of date or incomplete, update it
+instead of adding a new one. If an existing note is now wrong and there's nothing to replace
+it with, delete it. Key facts are short lasting facts about the household that Jarvis always
+sees; update one only if the user corrected it.
+
+Existing key facts:
+{facts}
+
+Existing notes that may be related:
+{notes}
+
+Reply with JSON only, no other text:
+{{"actions": [
+  {{"op": "add", "text": "..."}},
+  {{"op": "update", "id": 12, "text": "..."}},
+  {{"op": "delete", "id": 12}},
+  {{"op": "update_fact", "id": 3, "text": "..."}}
+]}}
+Use {{"actions": []}} when there is nothing to save, which is most of the time."""
+
+_STOP = set("""a an the is are was were be been to of and or in on at for with my me i you your it its this
+that what when where who why how do does did can could would will shall should her his their our we they
+he she him them please jarvis hey okay ok so just about any some there here have has had get got""".split())
+
+
+def keywords(text: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if w not in _STOP and len(w) > 2]
+
+
+def _pack(vec: list[float]) -> bytes:
+    norm = math.sqrt(sum(x * x for x in vec)) or 1.0
+    return struct.pack(f"{len(vec)}f", *(x / norm for x in vec))
+
+
+def _unpack(blob: bytes) -> list[float]:
+    return list(struct.unpack(f"{len(blob) // 4}f", blob))
+
+
+def _dot(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+class Notebook:
+    def __init__(self, settings, memory, client):
+        self.settings = settings
+        self.memory = memory
+        self.client = client
+        self.model = settings.embed_model
+        self._embed_off_until = 0.0
+        self._tasks: set[asyncio.Task] = set()
+        self.think_off: dict = {}  # the request fields that switch thinking off for this model
+        memory._db.executescript(SCHEMA)
+
+    # --- embeddings ------------------------------------------------------------
+    def _prefix(self, kind: str) -> str:
+        # nomic-embed models are trained with these prefixes and match much better with them
+        if "nomic" in self.model.lower():
+            return "search_query: " if kind == "query" else "search_document: "
+        return ""
+
+    async def _embed(self, texts: list[str], kind: str) -> list[list[float]] | None:
+        if not self.model or time.monotonic() < self._embed_off_until or not texts:
+            return None
+        try:
+            resp = await self.client.embeddings.create(
+                model=self.model, input=[self._prefix(kind) + t for t in texts])
+            return [d.embedding for d in resp.data]
+        except Exception as exc:
+            # Don't keep hammering a model that isn't loaded; try again in ten minutes.
+            self._embed_off_until = time.monotonic() + 600
+            log.warning("Embedding model %r failed (%s); using keyword search for now", self.model, exc)
+            return None
+
+    async def _vectors(self) -> dict[int, list[float]]:
+        """Vectors for every note, embedding any that are new or have changed."""
+        notes = {r["id"]: r["text"] for r in self.memory.list_notes(limit=5000)}
+        have = {r["note_id"]: r for r in self.memory._query(
+            "SELECT note_id, text, vec FROM note_vectors WHERE model=?", (self.model,))}
+        stale = [i for i, t in notes.items() if i not in have or have[i]["text"] != t]
+        for start in range(0, len(stale), 64):
+            batch = stale[start:start + 64]
+            vecs = await self._embed([notes[i] for i in batch], "document")
+            if vecs is None:
+                break
+            for i, v in zip(batch, vecs):
+                self.memory._exec(
+                    "INSERT OR REPLACE INTO note_vectors(note_id, model, text, vec) VALUES (?, ?, ?, ?)",
+                    (i, self.model, notes[i], _pack(v)))
+        rows = self.memory._query("SELECT note_id, text, vec FROM note_vectors WHERE model=?", (self.model,))
+        return {r["note_id"]: _unpack(r["vec"]) for r in rows
+                if r["note_id"] in notes and notes[r["note_id"]] == r["text"]}
+
+    # --- search ----------------------------------------------------------------
+    async def search(self, query: str, limit: int = 5, strict: bool = False) -> list[dict]:
+        """Notes matching the query by keywords and by meaning, best first.
+
+        strict is for searches nobody asked for (the notes added to every prompt): only
+        clear matches, so unrelated notes don't distract the model.
+        """
+        scores: dict[int, float] = {}
+        words = keywords(query)
+        if words:
+            for rank, row in enumerate(self.memory.search_notes(" ".join(words), limit=10)):
+                scores[row["id"]] = scores.get(row["id"], 0) + 1 / (60 + rank)
+        qvec = await self._embed([query], "query")
+        if qvec:
+            vectors = await self._vectors()
+            floor = self.settings.embed_min_similarity + (0.05 if strict else 0)
+            ranked = sorted(((_dot(qvec[0], v), i) for i, v in vectors.items()), reverse=True)[:10]
+            for rank, (sim, i) in enumerate(ranked):
+                if sim >= floor:
+                    scores[i] = scores.get(i, 0) + 1 / (60 + rank) + sim / 100
+        best = sorted(scores, key=scores.get, reverse=True)[:limit]
+        out = []
+        for i in best:
+            row = self.memory.get_note(i)
+            if row:
+                out.append({"id": row["id"], "text": row["text"], "created": row["created"]})
+        return out
+
+    # --- capture ---------------------------------------------------------------
+    def after_turn(self, user_text: str, reply: str) -> None:
+        """Start the capture pass in the background; the caller doesn't wait for it."""
+        if not self.settings.auto_memory or len(user_text.split()) < 4 or user_text.startswith("["):
+            return
+        task = asyncio.create_task(self._capture(user_text, reply))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def wait(self) -> None:
+        """Finish any capture passes still running (tests, shutdown)."""
+        if self._tasks:
+            await asyncio.gather(*list(self._tasks), return_exceptions=True)
+
+    async def _capture(self, user_text: str, reply: str) -> list[str]:
+        started = time.monotonic()
+        try:
+            related = await self.search(user_text, limit=6)
+            facts = self.memory.list_facts()
+            prompt = CAPTURE_PROMPT.format(
+                user=self.settings.user_name,
+                facts="\n".join(f"#{f['id']}: {f['text']}" for f in facts) or "(none)",
+                notes="\n".join(f"#{n['id']}: {n['text']}" for n in related) or "(none)",
+            )
+            extra = {**self.settings.llm_extra_body, **self.think_off}
+            resp = await self.client.chat.completions.create(
+                model=self.settings.llm_model,
+                messages=[{"role": "system", "content": prompt},
+                          {"role": "user", "content": f"User said: {user_text}\nJarvis replied: {reply}"}],
+                temperature=0, max_tokens=400, extra_body=extra or None,
+            )
+            actions = parse_actions(resp.choices[0].message.content or "")
+            done = self.apply(actions, related)
+            if done:
+                log.info("Memory (%.1f s): %s", time.monotonic() - started, "; ".join(done))
+            return done
+        except Exception:
+            log.exception("Saving notes after the turn failed")
+            return []
+
+    def apply(self, actions: list[dict], related: list[dict]) -> list[str]:
+        """Carry out the capture pass's decisions, guarding against duplicates and wrong ids."""
+        allowed = {n["id"] for n in related}
+        facts = {f["id"] for f in self.memory.list_facts()}
+        done = []
+        for a in actions[:5]:
+            op, text = a.get("op"), str(a.get("text") or "").strip()
+            try:
+                nid = int(a.get("id")) if a.get("id") is not None else None
+            except (TypeError, ValueError):
+                nid = None
+            if op == "add" and text:
+                dupe = next((n for n in related if _similar(n["text"], text)), None)
+                if dupe:
+                    continue
+                new = self.memory.add_note(text)
+                related.append({"id": new, "text": text})
+                done.append(f"added note #{new}: {text}")
+            elif op == "update" and text and nid in allowed:
+                self.memory.update_note(nid, text)
+                done.append(f"updated note #{nid}: {text}")
+            elif op == "delete" and nid in allowed:
+                self.memory.delete_note(nid)
+                done.append(f"deleted note #{nid}")
+            elif op == "update_fact" and text and nid in facts:
+                self.memory.update_fact(nid, text)
+                done.append(f"updated key fact #{nid}: {text}")
+        return done
+
+
+def parse_actions(raw: str) -> list[dict]:
+    """The actions list from the model's reply, tolerating code fences and stray text."""
+    raw = re.sub(r"<think>.*?</think>", "", raw, flags=re.S).strip()
+    start, end = raw.find("{"), raw.rfind("}")
+    if start < 0 or end <= start:
+        return []
+    try:
+        data = json.loads(raw[start:end + 1])
+    except json.JSONDecodeError:
+        return []
+    actions = data.get("actions") if isinstance(data, dict) else None
+    return [a for a in actions if isinstance(a, dict)] if isinstance(actions, list) else []
+
+
+def _similar(a: str, b: str) -> bool:
+    wa, wb = set(keywords(a)), set(keywords(b))
+    if not wa or not wb:
+        return a.strip().lower() == b.strip().lower()
+    return len(wa & wb) / len(wa | wb) >= 0.8

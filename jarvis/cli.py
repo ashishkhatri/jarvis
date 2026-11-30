@@ -149,6 +149,18 @@ def _check(args) -> None:
         start = time.monotonic()
         reply = await j.brain.respond("How are you today?", session="selftest")
         print(f"   Reply in {time.monotonic() - start:.1f} s: {reply}")
+
+        model = j.settings.embed_model
+        print(f"5. Searching notes by meaning (EMBED_MODEL={model or 'not set'}) ...")
+        if not model:
+            print("   Off: notes are found by keywords only. See EMBED_MODEL in .env.example.")
+        else:
+            start = time.monotonic()
+            vec = await j.brain.notebook._embed(["where is the passport"], "query")
+            if vec:
+                print(f"   OK: {len(vec[0])}-number vectors in {time.monotonic() - start:.1f} s.")
+            else:
+                print(f"   FAILED: is {model!r} loaded in LM Studio, with that exact id?")
         return 0
 
     sys.exit(asyncio.run(run()))

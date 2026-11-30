@@ -52,9 +52,10 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
             "required": ["query"],
         },
     )
-    def recall(ctx: ToolContext, query: str) -> str:
+    async def recall(ctx: ToolContext, query: str) -> str:
         facts = ctx.memory.search_facts(query)
-        rows = ctx.memory.search_notes(query, limit=5)
+        notebook = ctx.extras.get("notebook")
+        rows = await notebook.search(query, limit=6) if notebook else ctx.memory.search_notes(query, limit=5)
         out = [f"Key fact: {f['text']}" for f in facts]
         out += [f"Note #{r['id']} ({r['created'][:10]}): {r['text']}" for r in rows]
         if not out:

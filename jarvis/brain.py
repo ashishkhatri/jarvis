@@ -34,8 +34,8 @@ _PROMISE = re.compile(
     r"saved|done|added|scheduled|cancell?ed|deleted|removed|booked|updated|changed|remembered|stored|"
     r"set|reminder set|all set|sorted)\b"
     r"|\bI\s+(checked|looked|searched|went through|saved|set|added|scheduled|cancell?ed|deleted|removed|"
-    r"updated|changed|noted|remembered|booked)\b"
-    r"|\bnoted\b|\bconsider it done\b|\bon it\b",
+    r"updated|changed|booked)\b"
+    r"|\bconsider it done\b|\bon it\b",
     re.IGNORECASE,
 )
 PROMISE_NUDGE = (
@@ -120,6 +120,7 @@ class Brain:
         self.last_prompt_tokens = 0
         self.awaiting: dict[str, tuple[int, datetime]] = {}  # session -> (approval id, when asked)
         self._turn: dict = {"model": [], "tools": []}       # timings for the current request
+        self.notebook = None                                 # long-term notes (set up in app.build)
 
     # --- prompt ------------------------------------------------------------
     def _persona(self) -> str:
@@ -148,7 +149,7 @@ class Brain:
             f"Use it; don't mention it."
         )
 
-    def build_context(self, text: str) -> str:
+    def build_context(self, text: str, related: str | None = None) -> str:
         """The parts that change every turn, sent with the user's message."""
         tz = ZoneInfo(self.settings.timezone)
         now = datetime.now(tz).strftime("%A %d %B %Y, %I:%M %p %Z").replace(" 0", " ")
@@ -159,7 +160,8 @@ class Brain:
             f"{self._agenda_block(tz)}\n\n"
             f"# What's scheduled (use these ids with the reminder and routine tools)\n{self._schedule_block(tz)}"
         )
-        related = self._related_notes(text)
+        if related is None:
+            related = self._related_notes(text)
         if related:
             out += "\n\n# Notes that may be relevant (from your memory)\n" + related
         return out
@@ -204,13 +206,14 @@ class Brain:
             pass
         return "\n".join(lines) or "- (nothing scheduled)"
 
-    def build_messages(self, text: str, session: str, channel: str) -> list[dict]:
+    def build_messages(self, text: str, session: str, channel: str, related: str | None = None) -> list[dict]:
         messages = [{"role": "system", "content": self.build_system_prompt(channel)}]
         cutoff = max(self.started, datetime.now(timezone.utc) - timedelta(minutes=30))
         since = cutoff.isoformat(timespec="seconds")
         for row in self.memory.recent_messages(session, self.settings.history_messages, since):
             messages.append({"role": row["role"], "content": row["content"]})
-        messages.append({"role": "user", "content": f"<context>\n{self.build_context(text)}\n</context>\n\n{text}"})
+        context = self.build_context(text, related)
+        messages.append({"role": "user", "content": f"<context>\n{context}\n</context>\n\n{text}"})
         return messages
 
     _STOP = set("a an the is are was were be to of and or in on at for with my me i you your it its this "
@@ -309,7 +312,10 @@ class Brain:
         self._turn = {"model": [], "tools": []}
         started = time.monotonic()
         try:
-            return await self._respond(text, session, channel, notify)
+            reply = await self._respond(text, session, channel, notify)
+            if self.notebook and self._turn["model"]:  # skip fast-path and yes/no answers
+                self.notebook.after_turn(text, reply)
+            return reply
         finally:
             t = self._turn
             if t["model"] or t["tools"]:
@@ -323,10 +329,15 @@ class Brain:
         text = text.strip()
         if not text:
             return ""
-        ctx = ToolContext(memory=self.memory, settings=self.settings, session=session, channel=channel)
+        ctx = ToolContext(memory=self.memory, settings=self.settings, session=session, channel=channel,
+                          extras={"notebook": self.notebook} if self.notebook else {})
         if notify:
             ctx.extras["notify"] = notify
-        messages = self.build_messages(text, session, channel)
+        related = None
+        if self.notebook:
+            found = await self.notebook.search(text, limit=3, strict=True)
+            related = "\n".join(f"- #{n['id']}: {n['text']}" for n in found)
+        messages = self.build_messages(text, session, channel, related)
         self.memory.log(session, "user", text)
         note = await self._answer_approval(text, session, ctx)
         if note:

@@ -9,6 +9,7 @@ from .approvals import ApprovalGate
 from .brain import Brain
 from .config import Settings, load_settings
 from .memory import Memory
+from .notebook import Notebook
 from .tools import ToolContext, ToolRegistry
 from .events import register_calendar_tools
 from .lists import register_list_tools
@@ -31,7 +32,9 @@ class Jarvis:
     pause: MicPause = field(default_factory=MicPause)
 
     def context(self, session: str = "default", channel: str = "text") -> ToolContext:
-        return ToolContext(memory=self.memory, settings=self.settings, session=session, channel=channel)
+        extras = {"notebook": self.brain.notebook} if self.brain.notebook else {}
+        return ToolContext(memory=self.memory, settings=self.settings, session=session, channel=channel,
+                           extras=extras)
 
 
 def make_llm_client(settings: Settings):
@@ -60,5 +63,7 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     client = client or make_llm_client(settings)
     brain = Brain(settings, memory, registry, gate, client)
     brain.profile = load_profile(settings)
+    brain.notebook = Notebook(settings, memory, client)
+    brain.notebook.think_off = brain.profile.get("think_off", {})
     register_deep_tools(registry, brain)
     return Jarvis(settings, memory, registry, gate, brain, pause)
