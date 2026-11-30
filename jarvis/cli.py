@@ -154,6 +154,102 @@ def _check(args) -> None:
     sys.exit(asyncio.run(run()))
 
 
+def _bench(args) -> None:
+    """Measure where a request's time goes: reading the prompt, writing the reply, hearing, speaking."""
+    import json as _json
+    import time
+
+    from .app import build
+
+    j = build()
+    brain, settings = j.brain, j.settings
+
+    async def ask(messages, tools, label):
+        kwargs = {"extra_body": {**settings.llm_extra_body, **brain.profile.get("think_off", {})} or None}
+        if tools:
+            kwargs["tools"] = tools
+        start = time.monotonic()
+        first = None
+        usage = None
+        pieces = 0
+        stream = await brain.client.chat.completions.create(
+            model=settings.llm_model, messages=messages, temperature=settings.llm_temperature,
+            max_tokens=settings.llm_max_tokens, stream=True, stream_options={"include_usage": True}, **kwargs)
+        async for chunk in stream:
+            if chunk.usage:
+                usage = chunk.usage
+            if chunk.choices:
+                d = chunk.choices[0].delta
+                if (getattr(d, "content", None) or getattr(d, "tool_calls", None)
+                        or getattr(d, "reasoning_content", None)):
+                    pieces += 1
+                    if first is None:
+                        first = time.monotonic() - start
+        total = time.monotonic() - start
+        first = first if first is not None else total
+        out_tokens = getattr(usage, "completion_tokens", None) or pieces
+        prompt_tokens = getattr(usage, "prompt_tokens", None)
+        writing = max(total - first, 0.001)
+        print(f"   {label:<34} reading prompt {first:5.1f} s | writing {writing:4.1f} s "
+              f"({out_tokens} tokens, {out_tokens / writing:4.0f}/s) | prompt {prompt_tokens or '?'} tokens")
+        return first, total
+
+    async def run() -> int:
+        tools = brain.registry.schemas()
+        tool_chars = len(_json.dumps(tools))
+        msgs = brain.build_messages("What's on my calendar tomorrow?", "bench", "voice")
+        system_chars = len(msgs[0]["content"])
+        print(f"Model: {settings.llm_model} at {settings.llm_base_url}")
+        print(f"Prompt parts: instructions ~{system_chars // 4} tokens, {len(tools)} tools ~{tool_chars // 4} tokens, "
+              f"live context ~{len(msgs[-1]['content']) // 4} tokens\n")
+        print("1. The model (streams each request to separate reading the prompt from writing the reply)")
+        try:
+            a, _ = await ask(msgs, tools, "First request")
+            b, _ = await ask(msgs, tools, "Same request again")
+            c, _ = await ask(brain.build_messages("Is there anything on the shopping list?", "bench", "voice"),
+                             tools, "Different question")
+            d, _ = await ask(msgs, None, "Without any tools")
+        except Exception as exc:
+            print(f"   FAILED: {exc}")
+            return 1
+        print()
+        if b < a * 0.5 and c < a * 0.5:
+            print("   Reuse is working: repeat requests skip re-reading the instructions and tools.")
+        else:
+            print("   Repeat requests aren't getting faster, so LM Studio is re-reading the whole prompt each time.")
+        if d < c * 0.6:
+            print(f"   The tool definitions cost about {c - d:.1f} s per request.")
+
+        if args.voice:
+            print("\n2. Hearing and speaking (on this machine)")
+            try:
+                from .voice.engines import Transcriber, make_speaker
+
+                start = time.monotonic()
+                tts = make_speaker(settings)
+                stt = Transcriber(settings.stt_model, settings.stt_device, settings.stt_compute)
+                print(f"   Loading both: {time.monotonic() - start:.1f} s (once, at start-up)")
+                line = "Tomorrow you have the dentist at two in the afternoon, sir."
+                start = time.monotonic()
+                audio, rate = tts.synthesize(line)
+                print(f"   Text-to-speech, one sentence: {time.monotonic() - start:.1f} s "
+                      f"for {len(audio) / rate:.1f} s of speech")
+                if rate != 16000:  # Whisper wants 16 kHz; a rough resample is fine for timing
+                    import numpy as np
+
+                    idx = np.linspace(0, len(audio) - 1, int(len(audio) * 16000 / rate)).astype(int)
+                    audio = audio[idx]
+                start = time.monotonic()
+                heard = stt.transcribe(audio)
+                print(f"   Speech-to-text ({settings.stt_model} on {settings.stt_device}): "
+                      f"{time.monotonic() - start:.1f} s -> {heard!r}")
+            except Exception as exc:
+                print(f"   Couldn't test voice: {exc}")
+        return 0
+
+    sys.exit(asyncio.run(run()))
+
+
 def _voice_engines(settings):
     from .voice.engines import Transcriber, WakeWordDetector, make_speaker
 
@@ -496,6 +592,9 @@ def main() -> None:
     s.add_argument("--port", type=int)
     s.set_defaults(func=_serve)
 
+    bn = sub.add_parser("bench", help="Measure where the time goes on a request")
+    bn.add_argument("--voice", action="store_true", help="Also time speech-to-text and text-to-speech")
+    bn.set_defaults(func=_bench)
     k = sub.add_parser("check", help="Test the link to the model and tool calling")
     k.set_defaults(func=_check)
 

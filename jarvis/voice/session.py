@@ -84,9 +84,13 @@ class RoomSession:
         text = speakable(text)
         sentences = split_sentences(text) or [text]
         # Make the next sentence while the current one plays.
+        started = time.monotonic()
         pending = asyncio.create_task(asyncio.to_thread(self.tts.synthesize, sentences[0]))
         for i in range(len(sentences)):
             audio, rate = await pending
+            if i == 0:
+                log.info("[%s] text-to-speech: first sentence (%d chars) ready in %.1f s", self.endpoint.name,
+                         len(sentences[0]), time.monotonic() - started)
             if self._barged:
                 return
             if i + 1 < len(sentences):
@@ -159,7 +163,10 @@ class RoomSession:
         audio = np.concatenate(self.buffer) if self.buffer else np.zeros(0, dtype=np.int16)
         self.buffer = []
         await self.endpoint.set_state("thinking")
+        started = time.monotonic()
         heard = strip_wake_phrase(await asyncio.to_thread(self.stt.transcribe, audio))
+        log.info("[%s] speech-to-text: %.1f s of audio in %.1f s", self.endpoint.name,
+                 len(audio) / SAMPLE_RATE, time.monotonic() - started)
         if heard and is_hallucination(heard) and len(audio) < 4 * SAMPLE_RATE:
             log.info("[%s] ignoring %r (likely a mis-hearing of background noise)", self.endpoint.name, heard)
             heard = ""
@@ -180,13 +187,14 @@ class RoomSession:
             return
 
         async def turn() -> None:
+            started = time.monotonic()
             try:
                 reply = await self.brain.respond(heard, session=self.session_id, channel="voice",
                                                  notify=self._say)
             except Exception:
                 log.exception("brain failed")
                 reply = "Sorry, I can't reach my thinking at the moment."
-            log.info("[%s] reply: %r", self.endpoint.name, reply)
+            log.info("[%s] reply in %.1f s: %r", self.endpoint.name, time.monotonic() - started, reply)
             self.turns.append((heard, reply))
             await self._show("reply", reply)
             if reply and not self._barged:

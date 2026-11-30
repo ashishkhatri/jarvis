@@ -119,6 +119,7 @@ class Brain:
         self.started = datetime.now(timezone.utc)
         self.last_prompt_tokens = 0
         self.awaiting: dict[str, tuple[int, datetime]] = {}  # session -> (approval id, when asked)
+        self._turn: dict = {"model": [], "tools": []}       # timings for the current request
 
     # --- prompt ------------------------------------------------------------
     def _persona(self) -> str:
@@ -229,6 +230,13 @@ class Brain:
 
     # --- tools -------------------------------------------------------------
     async def _run_tool(self, name: str, raw_args: str, ctx: ToolContext) -> str:
+        started = time.monotonic()
+        try:
+            return await self._run_tool_inner(name, raw_args, ctx)
+        finally:
+            getattr(self, "_turn", {"tools": []})["tools"].append((name, time.monotonic() - started))
+
+    async def _run_tool_inner(self, name: str, raw_args: str, ctx: ToolContext) -> str:
         tool = self.registry.get(name)
         if tool is None:
             return f"Error: there is no tool called {name!r}."
@@ -298,6 +306,20 @@ class Brain:
     # --- main loop ---------------------------------------------------------
     async def respond(self, text: str, session: str = "default", channel: str = "text", notify=None) -> str:
         """notify(text) is an optional async callback for interim messages (\"one moment...\")."""
+        self._turn = {"model": [], "tools": []}
+        started = time.monotonic()
+        try:
+            return await self._respond(text, session, channel, notify)
+        finally:
+            t = self._turn
+            if t["model"] or t["tools"]:
+                model = sum(x for x, _ in t["model"])
+                tools = ", ".join(f"{n} {x:.1f} s" for n, x in t["tools"]) or "none"
+                log.info("Turn took %.1f s: model %.1f s over %d call(s) [%s]; tools: %s",
+                         time.monotonic() - started, model, len(t["model"]),
+                         ", ".join(f"{x:.1f} s" for x, _ in t["model"]), tools)
+
+    async def _respond(self, text: str, session: str, channel: str, notify) -> str:
         text = text.strip()
         if not text:
             return ""
@@ -348,8 +370,15 @@ class Brain:
             msg = resp.choices[0].message
             usage = getattr(resp, "usage", None)
             thought, think_tokens = thinking_used(msg, usage)
-            log.info("Model call %d: %.1f s, %s reply tokens, thinking %s (switch sent: %s)",
-                     _round + 1, time.monotonic() - started, getattr(usage, "completion_tokens", "?"),
+            secs = time.monotonic() - started
+            self._turn["model"].append((secs, getattr(usage, "prompt_tokens", None)))
+            details = getattr(usage, "prompt_tokens_details", None) if usage else None
+            cached = getattr(details, "cached_tokens", None) if details else None
+            log.info("Model call %d: %.1f s, %s prompt tokens (%s reused), %s reply tokens, thinking %s "
+                     "(switch sent: %s)",
+                     _round + 1, secs, getattr(usage, "prompt_tokens", "?"),
+                     cached if cached is not None else "server didn't say",
+                     getattr(usage, "completion_tokens", "?"),
                      (f"ON, {think_tokens} tokens" if think_tokens else "ON") if thought else "off",
                      json.dumps(extra) if extra else "none")
             if thought:
