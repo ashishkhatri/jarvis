@@ -115,6 +115,7 @@ systemctl start jarvis
 echo "Restored. Jarvis restarted."
 CMD
 install -m 755 "$APP/install/jarvis-update.sh" /usr/local/bin/jarvis-update
+git -C "$APP" rev-parse HEAD > "$HOME_DIR/installed-commit" 2>/dev/null || true  # for jarvis-update's changelog
 chmod 755 /usr/local/bin/jarvis /usr/local/bin/jarvis-restore
 run systemctl daemon-reload
 run systemctl enable --now jarvis
