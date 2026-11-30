@@ -213,7 +213,9 @@ def _bench(args) -> None:
             print(f"   FAILED: {exc}")
             return 1
         print()
-        if b < a * 0.5 and c < a * 0.5:
+        if max(a, b, c) < 1.5:
+            print("   Reading the prompt is fast (under 1.5 s every time).")
+        elif b < a * 0.5 and c < a * 0.5:
             print("   Reuse is working: repeat requests skip re-reading the instructions and tools.")
         else:
             print("   Repeat requests aren't getting faster, so LM Studio is re-reading the whole prompt each time.")
