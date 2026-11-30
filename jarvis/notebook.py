@@ -21,6 +21,10 @@ import math
 import re
 import struct
 import time
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+from . import promises
 
 log = logging.getLogger(__name__)
 
@@ -33,8 +37,9 @@ CREATE TABLE IF NOT EXISTS note_vectors (
 );
 """
 
-CAPTURE_PROMPT = """You keep the long-term notes of {user}'s home assistant, Jarvis.
-Read the latest exchange and decide what, if anything, is worth remembering for later.
+CAPTURE_PROMPT = """You keep the long-term notes and the promise list of {user}'s home assistant, Jarvis.
+Read the latest exchange and decide what, if anything, to record.
+Right now it is {now}.
 
 Save only things the user stated that will still be useful in weeks or months:
 where things are kept, sizes and model numbers, people and pets and details about them,
@@ -46,6 +51,17 @@ Do not save:
 - calendar events, reminders, list items or tracker logs (the app already stores those)
 - anything Jarvis said that the user didn't confirm
 - passing moods, or what's happening only today
+- promises (below), which go on the promise list instead
+
+Promises are things the user says they will do themselves and haven't done yet: "I'll email
+Julie the quote", "I need to call the vet back", "I have to pay the plumber Friday", "I owe Dave
+$20". Not requests for Jarvis to do something, not things Jarvis just set a reminder or calendar
+event for, and not vague wishes ("I should get in shape someday").
+- text: what they'll do, starting with a verb, as it would follow "You said you'd": "email Julie the quote"
+- when: only if they gave one, as a local "YYYY-MM-DD" for a day ("tomorrow", "Friday") or
+  "YYYY-MM-DDTHH:MM" for a time ("by 3"); otherwise "" (Jarvis then asks in the morning briefing)
+If the user says they've done one of the open promises, mark it done; if they say they no longer
+need to, drop it.
 
 Write each note as one standalone sentence that makes sense months later on its own:
 use names instead of "he", "she" or "it", and include the details that matter.
@@ -60,12 +76,18 @@ Existing key facts:
 Existing notes that may be related:
 {notes}
 
+Open promises:
+{promises}
+
 Reply with JSON only, no other text:
 {{"actions": [
   {{"op": "add", "text": "..."}},
   {{"op": "update", "id": 12, "text": "..."}},
   {{"op": "delete", "id": 12}},
-  {{"op": "update_fact", "id": 3, "text": "..."}}
+  {{"op": "update_fact", "id": 3, "text": "..."}},
+  {{"op": "promise", "text": "...", "when": ""}},
+  {{"op": "promise_done", "id": 4}},
+  {{"op": "promise_drop", "id": 4}}
 ]}}
 Use {{"actions": []}} when there is nothing to save, which is most of the time."""
 
@@ -101,6 +123,7 @@ class Notebook:
         self._tasks: set[asyncio.Task] = set()
         self.think_off: dict = {}  # the request fields that switch thinking off for this model
         memory._db.executescript(SCHEMA)
+        promises.ensure_schema(memory)
 
     # --- embeddings ------------------------------------------------------------
     def _prefix(self, kind: str) -> str:
@@ -172,7 +195,7 @@ class Notebook:
     # --- capture ---------------------------------------------------------------
     def after_turn(self, user_text: str, reply: str) -> None:
         """Start the capture pass in the background; the caller doesn't wait for it."""
-        if not self.settings.auto_memory or len(user_text.split()) < 4 or user_text.startswith("["):
+        if not self.settings.auto_memory or len(user_text.split()) < 3 or user_text.startswith("["):
             return
         task = asyncio.create_task(self._capture(user_text, reply))
         self._tasks.add(task)
@@ -188,8 +211,11 @@ class Notebook:
         try:
             related = await self.search(user_text, limit=6)
             facts = self.memory.list_facts()
+            tz = ZoneInfo(self.settings.timezone)
             prompt = CAPTURE_PROMPT.format(
                 user=self.settings.user_name,
+                now=datetime.now(tz).strftime("%A %Y-%m-%d %I:%M %p"),
+                promises="\n".join(promises.summary_lines(self.memory, tz)) or "(none)",
                 facts="\n".join(f"#{f['id']}: {f['text']}" for f in facts) or "(none)",
                 notes="\n".join(f"#{n['id']}: {n['text']}" for n in related) or "(none)",
             )
@@ -212,6 +238,8 @@ class Notebook:
         """Carry out the capture pass's decisions, guarding against duplicates and wrong ids."""
         allowed = {n["id"] for n in related}
         facts = {f["id"] for f in self.memory.list_facts()}
+        tz = ZoneInfo(self.settings.timezone)
+        owed = {p["id"]: p for p in promises.open_promises(self.memory)}
         done = []
         for a in actions[:5]:
             op, text = a.get("op"), str(a.get("text") or "").strip()
@@ -235,6 +263,17 @@ class Notebook:
             elif op == "update_fact" and text and nid in facts:
                 self.memory.update_fact(nid, text)
                 done.append(f"updated key fact #{nid}: {text}")
+            elif op == "promise" and text:
+                if any(_similar(p["text"], text) for p in owed.values()):
+                    continue
+                pid = promises.add(self.memory, text, str(a.get("when") or ""), tz)
+                owed[pid] = promises.get(self.memory, pid)
+                when = promises.when_text(owed[pid], tz)
+                done.append(f"promise #{pid}: {text}" + (f" ({when})" if when else " (next briefing)"))
+            elif op in ("promise_done", "promise_drop") and nid in owed:
+                status = "done" if op == "promise_done" else "dropped"
+                promises.close(self.memory, nid, status)
+                done.append(f"promise #{nid} {status}")
         return done
 
 

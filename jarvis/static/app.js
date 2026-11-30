@@ -159,14 +159,41 @@ function itemHtml(it, day) {
           <div class="sub">${esc(it.type)}${it.repeats ? " · " + esc(it.repeats) : ""}</div></div></button>`;
 }
 
+function promisesHtml(list) {
+  const rows = list.map((p) => `<button class="item promise" data-promise="${p.id}"><div class="time">${esc(p.when_text ? p.when_text[0].toUpperCase() + p.when_text.slice(1) : "Briefing")}</div>
+      <div class="what">${esc(p.text)}</div></button>`).join("");
+  return `<div class="day promises"><h2>Promises <button class="link-btn" id="add-promise">＋ Add</button></h2>
+    ${rows || `<div class="empty">Nothing you've said you'd do</div>`}</div>`;
+}
+
+function promiseSheet(p, refresh) {
+  const isNew = !p;
+  p = p || { text: "", check_in: "", day: todayISO(), time: nowLocal() };
+  const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
+    await (isNew ? post("/api/promises", v) : put(`/api/promises/${p.id}`, v)); toast(isNew ? "Added" : "Saved"); refresh();
+  } }];
+  if (!isNew) {
+    actions.push({ label: "Done", run: async () => { await post(`/api/promises/${p.id}/done`, {}); toast("Marked done"); refresh(); } });
+    actions.push({ label: "Drop", danger: true, run: async () => { await post(`/api/promises/${p.id}/drop`, {}); toast("Dropped"); refresh(); } });
+  }
+  openSheet({ title: isNew ? "New promise" : "Promise", note: "Something you said you'd do. Jarvis checks in about it.", fields: [
+    { name: "text", label: "I'll…", value: p.text, placeholder: "email Julie the quote" },
+    { name: "check_in", label: "Check in", type: "select", value: p.check_in,
+      options: [["", "In the next morning briefing"], ["day", "In a day's morning briefing"], ["time", "At a set time"]] },
+    { name: "day", label: "Day", type: "date", value: p.day || todayISO(), show: (v) => v.check_in === "day" },
+    { name: "time", label: "Time", type: "datetime", value: p.time || nowLocal(), show: (v) => v.check_in === "time" },
+  ], actions });
+}
+
 async function loadToday() {
   const start = weekStart || todayISO();
-  const data = await api(`/api/agenda?start=${start}&days=7`);
+  const [data, owed] = await Promise.all([api(`/api/agenda?start=${start}&days=7`), api("/api/promises")]);
   setBadge(data.approvals);
   let html = `<div class="weeknav"><button class="btn small" id="prev-week">‹ Earlier</button>
     <button class="btn small ${weekStart ? "" : "hidden"}" id="this-week">Today</button>
     <button class="btn small" id="next-week">Later ›</button></div>`;
   if (data.approvals) html += `<button class="banner" id="approvals-banner">${data.approvals} action(s) waiting for your OK</button>`;
+  if (!weekStart) html += promisesHtml(owed.promises);
   data.days.forEach((d) => {
     html += `<div class="day ${d.date === todayISO() ? "today" : ""}"><h2>${esc(d.heading)}</h2>`;
     html += d.items.length ? d.items.map((it) => itemHtml(it, d.date)).join("") : `<div class="empty">Nothing scheduled</div>`;
@@ -179,6 +206,10 @@ async function loadToday() {
   $("#this-week").onclick = () => { weekStart = null; loadToday(); };
   if ($("#approvals-banner")) $("#approvals-banner").onclick = () => { go("more"); };
   $("#add-event").onclick = () => eventSheet(null, start === todayISO() ? todayISO() : start);
+  if ($("#add-promise")) $("#add-promise").onclick = () => promiseSheet(null, loadToday);
+  $$("[data-promise]", page).forEach((b) => (b.onclick = () => {
+    const p = owed.promises.find((x) => x.id === Number(b.dataset.promise)); if (p) promiseSheet(p, loadToday);
+  }));
   $$("[data-event]", page).forEach((b) => (b.onclick = () => guarded(async () => eventSheet(await api(`/api/events/${b.dataset.event}`), b.dataset.day))));
   $$("[data-routine]", page).forEach((b) => (b.onclick = () => guarded(async () => {
     const r = (await api("/api/reminders")).routines.find((x) => x.id === Number(b.dataset.routine)); if (r) routineSheet(r, loadToday);

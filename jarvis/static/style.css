@@ -154,3 +154,8 @@ h2.section:first-child { margin-top: 4px; }
 .sheet-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 .sheet-actions .btn { flex: 1 1 40%; }
 @media (min-width: 700px) { .sheet { bottom: auto; top: 8vh; border-radius: 18px; border: 1px solid var(--line); } }
+
+.day.promises h2 { display: flex; justify-content: space-between; align-items: center; }
+.link-btn { background: none; border: 0; color: var(--accent2); font: inherit; font-size: 13px; text-transform: none;
+  letter-spacing: 0; cursor: pointer; padding: 0 4px; }
+.item.promise .time { min-width: 86px; }

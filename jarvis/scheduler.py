@@ -93,10 +93,21 @@ class Scheduler:
                 await self._say(f"{name.capitalize()}, earlier you asked me to remind you: {r['text']}.")
             else:
                 await self._say(f"Pardon the interruption, {name}. A reminder: {r['text']}.")
+        await self._promise_checkins(now)
         await self._run_routines()
         if self._last_alert_check is None or now - self._last_alert_check >= timedelta(seconds=55):
             self._last_alert_check = now
             await self._event_alerts()
+
+    async def _promise_checkins(self, now: datetime) -> None:
+        """Ask about a promise when the time the user gave comes round (not in quiet hours)."""
+        from . import promises
+
+        if self.quiet():
+            return  # still due afterwards, so it's asked once quiet hours end
+        for p in promises.due_checkins(self.j.memory, now):
+            promises.mark_checked(self.j.memory, [p["id"]], now)
+            await self._say(promises.checkin_text(p, self.j.settings.user_name))
 
     async def _event_alerts(self) -> None:
         """Speak a heads-up before calendar events (per-event alert, else EVENT_ALERT_MINUTES)."""
@@ -161,12 +172,20 @@ class Scheduler:
                 await self._say(f"Pardon the interruption, {self.j.settings.user_name}. A reminder: {r['text']}.")
 
     async def briefing(self) -> None:
+        from . import promises
+
         held = self.j.memory.take_held()
         extra = ("Also mention these, held overnight: " + "; ".join(held) + ". ") if held else ""
+        owed = promises.for_briefing(self.j.memory, self.now_local().date(), self.tz)
+        if owed:
+            extra += ("Then ask about these things the user said they'd do, briefly and in one go "
+                      "(they can say which are done): " + "; ".join(f"#{p['id']} {p['text']}" for p in owed[:5]) +
+                      (f" (and {len(owed) - 5} more)" if len(owed) > 5 else "") + ". ")
+            promises.mark_checked(self.j.memory, [p["id"] for p in owed], self._now())
         reply = await self.j.brain.respond(
             "[Morning briefing, not said by the user] Give the user their morning briefing: greet them, "
             "the weather (get_weather), and today's events and reminders from the agenda in your instructions. " + extra +
-            "Spoken, warm, under 70 words.",
+            f"Spoken, warm, under {90 if owed else 70} words.",
             session=self.session, channel="voice",
         )
         if reply:

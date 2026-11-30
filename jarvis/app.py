@@ -13,6 +13,7 @@ from .notebook import Notebook
 from .tools import ToolContext, ToolRegistry
 from .events import register_calendar_tools
 from .lists import register_list_tools
+from .promises import register_promise_tools
 from .trackers import register_tracker_tools
 from .meetings import MicPause, register_meeting_tools
 from .routines import ensure_briefing, register_routine_tools
@@ -59,6 +60,7 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
         register_meeting_tools(registry, memory, pause)
     register_tracker_tools(registry, memory)
     register_list_tools(registry, memory)
+    register_promise_tools(registry, memory)
     gate = ApprovalGate(memory, registry)
     client = client or make_llm_client(settings)
     brain = Brain(settings, memory, registry, gate, client)

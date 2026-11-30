@@ -204,6 +204,15 @@ class Brain:
                     f"{l['name']} ({sum(not i['done'] for i in l['items'])} open)" for l in lists))
         except Exception:
             pass
+        try:
+            from .promises import summary_lines
+
+            owed = summary_lines(self.memory, tz)
+            lines.append("Open promises (things the user said they'd do; update_promise when they finish "
+                         "or drop one):\n" + "\n".join(f"- {x}" for x in owed) if owed else
+                         "Open promises: none.")
+        except Exception:
+            pass
         return "\n".join(lines) or "- (nothing scheduled)"
 
     def build_messages(self, text: str, session: str, channel: str, related: str | None = None) -> list[dict]:

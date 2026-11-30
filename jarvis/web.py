@@ -215,6 +215,56 @@ class WebService:
         local = occ[0].start.astimezone(ZoneInfo(row["tz"])).replace(tzinfo=None)
         skip_occurrence(self.m, row, _fmt_local(local, bool(row["all_day"])))
 
+    # promises ---------------------------------------------------------------------
+    def promises(self) -> dict:
+        from . import promises as pr
+
+        out = []
+        for p in pr.open_promises(self.m):
+            item = {"id": p["id"], "text": p["text"], "when_text": pr.when_text(p, self.tz),
+                    "check_in": "", "day": "", "time": ""}
+            if p["due_utc"]:
+                item.update(check_in="time", time=self._local_iso(p["due_utc"]))
+            elif p["due_day"]:
+                item.update(check_in="day", day=p["due_day"])
+            out.append(item)
+        return {"promises": out}
+
+    def _promise_when(self, data: dict) -> str:
+        kind = data.get("check_in") or ""
+        if kind == "day":
+            need(data.get("day"), "Pick a day.")
+            return data["day"]
+        if kind == "time":
+            need(data.get("time"), "Pick a date and time.")
+            return data["time"]
+        return ""
+
+    def add_promise(self, data: dict) -> dict:
+        from . import promises as pr
+
+        text = (data.get("text") or "").strip()
+        need(text, "What do you need to do?")
+        return {"id": pr.add(self.m, text, self._promise_when(data), self.tz)}
+
+    def update_promise(self, pid: int, data: dict) -> None:
+        from . import promises as pr
+
+        text = (data.get("text") or "").strip()
+        need(text, "What do you need to do?")
+        need(pr.update(self.m, pid, text=text, when=self._promise_when(data), tz=self.tz, set_when=True),
+             "That promise no longer exists.", 404)
+
+    def close_promise(self, pid: int, status: str) -> None:
+        from . import promises as pr
+
+        need(pr.close(self.m, pid, status), "That promise is already closed.", 404)
+
+    def delete_promise(self, pid: int) -> None:
+        from . import promises as pr
+
+        need(pr.delete(self.m, pid), "That promise no longer exists.", 404)
+
     # reminders and routines ---------------------------------------------------------
     def _local_iso(self, utc_iso: str) -> str:
         return datetime.fromisoformat(utc_iso).astimezone(self.tz).strftime("%Y-%m-%dT%H:%M")
@@ -554,6 +604,24 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
     async def reminders(req, p):
         return svc.reminders()
 
+    async def promises_list(req, p):
+        return svc.promises()
+
+    async def promise_create(req, p):
+        return svc.add_promise(await body(req))
+
+    async def promise_update(req, p):
+        svc.update_promise(p["id"], await body(req))
+
+    async def promise_done(req, p):
+        svc.close_promise(p["id"], "done")
+
+    async def promise_drop(req, p):
+        svc.close_promise(p["id"], "dropped")
+
+    async def promise_delete(req, p):
+        svc.delete_promise(p["id"])
+
     async def reminder_create(req, p):
         svc.add_reminder(await body(req))
 
@@ -704,6 +772,12 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/events/{id:int}", E(event_update), methods=["PUT"]),
         Route("/api/events/{id:int}", E(event_delete), methods=["DELETE"]),
         Route("/api/events/{id:int}/skip", E(event_skip), methods=["POST"]),
+        Route("/api/promises", E(promises_list), methods=["GET"]),
+        Route("/api/promises", E(promise_create), methods=["POST"]),
+        Route("/api/promises/{id:int}", E(promise_update), methods=["PUT"]),
+        Route("/api/promises/{id:int}", E(promise_delete), methods=["DELETE"]),
+        Route("/api/promises/{id:int}/done", E(promise_done), methods=["POST"]),
+        Route("/api/promises/{id:int}/drop", E(promise_drop), methods=["POST"]),
         Route("/api/reminders", E(reminders), methods=["GET"]),
         Route("/api/reminders", E(reminder_create), methods=["POST"]),
         Route("/api/reminders/{id:int}", E(reminder_update), methods=["PUT"]),
