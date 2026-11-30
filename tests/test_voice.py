@@ -312,3 +312,12 @@ def test_whisper_hallucinations_are_ignored():
     from jarvis.voice.session import is_hallucination
     assert is_hallucination("Thanks for watching.") and is_hallucination(" you")
     assert not is_hallucination("Thank you, Jarvis") and not is_hallucination("watch the oven")
+
+
+def test_blank_lines_between_sentences_dont_make_empty_sentences():
+    from jarvis.voice.engines import speakable
+    text = speakable("Tomorrow's drier, low of forty-four.\n\nAs for your week: nothing today.\n\n\nAnything else?")
+    assert text == "Tomorrow's drier, low of forty-four. As for your week: nothing today. Anything else?"
+    assert split_sentences(text) == ["Tomorrow's drier, low of forty-four.", "As for your week: nothing today.",
+                                     "Anything else?"]
+    assert split_sentences("Right. . — . Done.") == ["Right.", "Done."]

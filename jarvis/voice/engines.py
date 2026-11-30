@@ -229,8 +229,9 @@ _MARKDOWN = [
     (re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+", re.M), ""),           # list markers
     (re.compile(r"\[([^\]]+)\]\([^)]+\)"), r"\1"),                    # [text](link)
     (re.compile(r"https?://\S+"), "the link"),
-    (re.compile(r"(?<![.!?:;,])\s*\n+\s*"), ". "),                     # line breaks end sentences
-    (re.compile(r"\s*\n+\s*"), " "),
+    # Line breaks end sentences; any run of them (a blank line) counts once, and a line that
+    # already ends in punctuation keeps it rather than getting a second full stop.
+    (re.compile(r"([.!?:;,])?[ \t]*\n\s*"), lambda m: f"{m.group(1)} " if m.group(1) else ". "),
 ]
 
 
@@ -245,7 +246,8 @@ def speakable(text: str) -> str:
 
 def split_sentences(text: str) -> list[str]:
     """Split a reply into sentences so the first one can play while the next is made."""
-    return [s.strip() for s in _SENTENCE_END.split(text.strip()) if s.strip()]
+    # Pieces with no words (a stray "." or a dash) make the voice stutter, so they're dropped.
+    return [s.strip() for s in _SENTENCE_END.split(text.strip()) if re.search(r"\w", s)]
 
 
 def chime(sample_rate: int = 16_000) -> np.ndarray:
