@@ -202,8 +202,7 @@ class Notebook:
             )
             actions = parse_actions(resp.choices[0].message.content or "")
             done = self.apply(actions, related)
-            if done:
-                log.info("Memory (%.1f s): %s", time.monotonic() - started, "; ".join(done))
+            log.info("Memory (%.1f s): %s", time.monotonic() - started, "; ".join(done) or "nothing to save")
             return done
         except Exception:
             log.exception("Saving notes after the turn failed")

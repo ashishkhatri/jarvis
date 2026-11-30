@@ -136,12 +136,11 @@ def _check(args) -> None:
         j.brain.profile = profile
         print(f"   Saved: method = {profile['method']}")
 
-        print("3. Asking for the time (should use the get_time tool, thinking off) ...")
+        print("3. A question that needs a tool (should use get_agenda) ...")
         start = time.monotonic()
-        reply = await j.brain.respond("What time is it?", session="selftest")
+        reply = await j.brain.respond("What's on my calendar ten days from now?", session="selftest")
         secs = time.monotonic() - start
-        used = any("get_time(" in r["content"] for r in j.memory._query(
-            "SELECT content FROM messages WHERE session='selftest' AND role='tool' ORDER BY id DESC LIMIT 3"))
+        used = bool(j.brain._turn["tools"])
         print(f"   Reply in {secs:.1f} s: {reply}")
         print("   OK: tool calling works." if used else "   WARNING: the model answered without using the tool.")
 
