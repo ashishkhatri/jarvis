@@ -352,13 +352,18 @@ class Brain:
         if note:
             messages[-1]["content"] += f"\n\n{note}"
         else:
-            from .intents import fast_reply
+            from .intents import fast_reply, wants_briefing
 
-            quick = fast_reply(text, self.settings)
-            if quick:  # simple, exact requests (the time, the date) are answered directly
+            quick = fast_reply(text, self.settings, self.memory)
+            if quick:  # exact commands (the time, list adds, tracker logs) are answered directly
                 log.info("Answered without the model: %r", quick)
                 self.memory.log(session, "assistant", quick)
                 return quick
+            if wants_briefing(text):  # "give me my briefing": the same one the morning gets
+                from .scheduler import briefing_request
+
+                request = briefing_request(self.memory, datetime.now(timezone.utc), ZoneInfo(self.settings.timezone))
+                messages[-1]["content"] = messages[-1]["content"][: -len(text)] + request
 
         kwargs = {}
         extra = {**self.settings.llm_extra_body, **self.profile.get("think_off", {})}

@@ -1,11 +1,15 @@
-"""Fast answers for simple requests, without the language model.
+"""A few exact commands answered straight from the database, without the language model.
 
-The usual design for voice assistants (Home Assistant's "prefer handling commands locally",
-Alexa, Google): match common, unambiguous requests with patterns and answer them directly,
-and send everything else to the model. It's instant and can't get the answer wrong.
+Only short, unambiguous commands where speed matters and wording doesn't:
+- the time and the date
+- adding to, ticking off and removing from a list ("add milk to the shopping list")
+- logging a tracker ("I gave Cimi her medicine")
 
-Only exact, simple phrasings are matched; anything with more to it ("what time is my
-dentist?") still goes to the model.
+Questions that need a sentence put together ("what's on tomorrow?", "what's the weather?")
+stay with the model, which phrases them better. Anything with more to it ("I gave Cimi her
+medicine at 3", "add the dentist to my calendar") goes to the model too.
+
+wants_briefing() spots a request for the morning briefing, which the model then gives.
 """
 
 from __future__ import annotations
@@ -14,35 +18,230 @@ import re
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
-_FILLER = r"(?:(?:hey|ok|okay|so|um|uh|and|but|well|jarvis)[,.]? +)*"
-_PLEASE = r"(?:,? (?:please|now|right now|then|jarvis|sir))*[?.! ]*"
+_LEAD = re.compile(r"^(?:(?:hey|hi|ok|okay|so|um|uh|and|but|well|jarvis|please|alright|right)\b[,.!]?\s*)+", re.I)
+_ASK = re.compile(r"^(?:(?:can|could|would|will) you (?:please )?|please )", re.I)
+_TAIL = re.compile(r"(?:,?\s+(?:please|now|right now|then|jarvis|sir|for me|thanks|thank you))+$", re.I)
 
 
-def _pattern(core: str) -> re.Pattern:
-    return re.compile(rf"^{_FILLER}{core}{_PLEASE}$", re.IGNORECASE)
+def _core(text: str) -> str:
+    """The request without greetings, 'can you', 'please' and punctuation at the ends."""
+    t = " ".join(text.strip().split()).replace("’", "'")
+    while True:
+        before = t
+        t = t.strip(" ?.!,")
+        t = _LEAD.sub("", t)
+        t = _ASK.sub("", t)
+        t = _TAIL.sub("", t)
+        if t == before:
+            return t
 
 
-TIME = _pattern(r"(?:what(?:'s| is) the time|what time is it|(?:do you know |can you tell me )?what time it is|"
-                r"(?:tell me )?the time|time(?: check)?)")
-DATE = _pattern(r"(?:what(?:'s| is) (?:the date|today's date|the date today)|what day is (?:it|today)|"
-                r"what(?:'s| is) today|(?:tell me )?(?:the|today's) date)")
+def _c(core: str) -> re.Pattern:
+    return re.compile(rf"^(?:{core})$", re.IGNORECASE)
 
 
 def clock(dt: datetime) -> str:
-    return dt.strftime("%I:%M %p").lstrip("0")
+    return dt.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
 
 
 def _nth(n: int) -> str:
     return f"{n}{'th' if 10 <= n % 100 <= 20 else {1: 'st', 2: 'nd', 3: 'rd'}.get(n % 10, 'th')}"
 
 
-def fast_reply(text: str, settings, now: datetime | None = None) -> str | None:
-    """The answer to a simple request, or None if the model should handle it."""
-    t = " ".join(text.strip().split())
-    now = now or datetime.now(ZoneInfo(settings.timezone))
+def _and(parts: list[str]) -> str:
+    if len(parts) <= 2:
+        return " and ".join(parts)
+    return ", ".join(parts[:-1]) + ", and " + parts[-1]
+
+
+# --- time and date --------------------------------------------------------------
+TIME = _c(r"what(?:'s| is) the time|what time is it|(?:do you know |tell me )?what time it is|"
+          r"(?:tell me )?the time|time(?: check)?")
+DATE = _c(r"what(?:'s| is) (?:the date|today's date|the date today)|what day is (?:it|today)|"
+          r"what(?:'s| is) today|(?:tell me )?(?:the|today's) date")
+
+# --- briefing -------------------------------------------------------------------
+BRIEFING = _c(r"(?:give me |read me |tell me |let's (?:have|hear) |what's |what is |play |run |do )?"
+              r"(?:my |the |today's |this morning's )?(?:morning )?(?:briefing|brief|rundown|daily brief(?:ing)?)"
+              r"(?: for today| for (?:this )?morning| now)?|"
+              r"(?:brief me|catch me up)(?: on (?:today|my day|the day))?")
+
+
+def wants_briefing(text: str) -> bool:
+    return bool(BRIEFING.match(_core(text)))
+
+
+# --- lists ----------------------------------------------------------------------
+NOT_LISTS = {"calendar", "my calendar", "the calendar", "schedule", "agenda", "reminders", "reminder", "memory",
+             "notes", "contacts", "tracker", "trackers", "promises", "my", "the", "our", "a", "list", ""}
+_L = r"(?:the |my |our )?(?P<list>[\w' -]+?)"
+LIST_ADD = _c(rf"(?:add|put) (?P<items>.+?) (?:to|on|onto) {_L}(?P<word> list)?")
+LIST_TICK = [
+    _c(rf"(?:check|tick|cross|mark) (?P<items>.+?) off {_L}(?: list)?"),
+    _c(rf"(?:check|tick|cross) off (?P<items>.+?) (?:on|from) {_L}(?: list)?"),
+]
+LIST_REMOVE = _c(rf"(?:remove|delete|take) (?P<items>.+?) (?:off of|off|from|out of) {_L}(?: list)?")
+
+
+def _split_items(text: str) -> list[str]:
+    parts = re.split(r"\s*,\s*(?:and\s+)?|\s+and\s+", text.strip())
+    return [re.sub(r"^(?:some|a|an|more)\s+", "", p, flags=re.I).strip() for p in parts if p.strip()]
+
+
+def _list_name(raw: str) -> str:
+    return raw.strip().removesuffix(" list").strip()
+
+
+def _your(lst) -> str:
+    return f"your {lst['name'].lower()} list"
+
+
+def _list_add(memory, settings, raw_items: str, raw_list: str, said_list: bool) -> str | None:
+    from .lists import add_items, create_list, find_list
+
+    lname = _list_name(raw_list)
+    if lname.lower() in NOT_LISTS:
+        return None
+    lst = find_list(memory, lname)
+    if lst is None and not said_list:
+        return None  # "add the dentist to Tuesday" isn't about a list
+    items = _split_items(raw_items)
+    if not items:
+        return None
+    new = lst is None
+    if new:
+        create_list(memory, lname)
+        lst = find_list(memory, lname)
+    added = add_items(memory, lst["id"], items)
     name = settings.user_name
-    if TIME.match(t):
+    if new:
+        return f"Started {_your(lst)} with {_and(added)}, {name}."
+    if not added:
+        return f"{_and(items).capitalize()} {'is' if len(items) == 1 else 'are'} already on {_your(lst)}, {name}."
+    already = [i for i in items if i not in added]
+    extra = f" {_and(already).capitalize()} {'was' if len(already) == 1 else 'were'} already on it." if already else ""
+    return f"Added {_and(added)} to {_your(lst)}, {name}.{extra}"
+
+
+def _list_change(memory, settings, raw_items: str, raw_list: str, remove: bool) -> str | None:
+    from .lists import _match_items, find_list
+
+    lname = _list_name(raw_list)
+    if lname.lower() in NOT_LISTS:
+        return None
+    lst = find_list(memory, lname)
+    if lst is None:
+        return None
+    done, missing = [], []
+    for word in _split_items(raw_items):
+        hits = [r for r in _match_items(memory, lst["id"], word) if remove or not r["done"]]
+        if not hits:
+            missing.append(word)
+            continue
+        if remove:
+            memory._exec("DELETE FROM list_items WHERE id=?", (hits[0]["id"],))
+        else:
+            memory._exec("UPDATE list_items SET done=1 WHERE id=?", (hits[0]["id"],))
+        done.append(hits[0]["text"])
+    name = settings.user_name
+    if not done:
+        return f"I couldn't find {_and(missing)} on {_your(lst)}, {name}."
+    out = f"{'Took' if remove else 'Ticked'} {_and(done)} off {_your(lst)}, {name}."
+    if missing:
+        out += f" {_and(missing).capitalize()} wasn't on it."
+    return out
+
+
+# --- trackers -------------------------------------------------------------------
+_GRAMMAR = set("""i we you she he they it me my our your her his their its the a an to for of on and
+just already now please""".split())
+_DOING = set("""gave give fed did done changed replaced watered cleaned took taken logged finished had got
+completed been is was are were has""".split())
+_GENERIC = {"dose", "medicine", "medication", "med", "pill", "treatment", "shot"}
+
+LOG_TRACKER = re.compile(r"^(?:(?:i|we|she|he|they)\s+)?(?:just\s+)?(?:gave|fed|did|changed|replaced|watered|cleaned|"
+                         r"took|logged|finished|completed)\b|^\w+(?:'s)?\s+(?:just\s+)?(?:got|had|took)\b|"
+                         r"\b(?:is|was|has been|are|were) (?:done|given|changed|fed|watered|taken|finished)$", re.I)
+# "I didn't give...", "I'll give... later", "...at 3" and "...an hour ago" go to the model.
+NEGATED = re.compile(r"\b(?:not|never|\w+n't|forgot|forget|should|need|needs|going to|gonna|will|'ll|"
+                     r"about to|later|tonight|tomorrow|at|ago|before|after|yesterday|when|did i|have i)\b", re.I)
+
+
+def _stem(w: str) -> str:
+    w = w.lower().replace("'s", "").strip("'")
+    return w[:-1] if len(w) > 3 and w.endswith("s") and not w.endswith("ss") else w
+
+
+def _words(text: str) -> list[str]:
+    return [_stem(w) for w in re.findall(r"[A-Za-z0-9']+", text)]
+
+
+def _tracker_for(memory, text: str):
+    """The one tracker the words name, or None. Every remaining word has to be part of its name."""
+    from .trackers import all_trackers
+
+    words = [w for w in _words(text) if w not in _GRAMMAR and w not in _DOING]
+    if not words:
+        return None
+    best, best_score, tie = None, 0, False
+    for t in all_trackers(memory):
+        name = set(_words(t["name"]))
+        if any(w not in name and w not in _GENERIC for w in words):
+            continue
+        score = sum(1 for w in words if w in name)
+        if score > best_score:
+            best, best_score, tie = t, score, False
+        elif score == best_score and score:
+            tie = True
+    return best if best_score and not tie else None
+
+
+def _tracker_log(memory, settings, core: str, tz, now: datetime) -> str | None:
+    from .trackers import _clock, record, spoken_status
+
+    if not LOG_TRACKER.search(core) or NEGATED.search(core):
+        return None
+    t = _tracker_for(memory, core)
+    if t is None:
+        return None
+    early = record(memory, t, now.astimezone(ZoneInfo("UTC")))
+    t = memory._query("SELECT * FROM trackers WHERE id=?", (t["id"],))[0]
+    status = spoken_status(memory, t, tz)
+    nxt = status.split(". ", 1)[1] if ". " in status else ""
+    out = f"Logged {t['name']} at {clock(now)}, {settings.user_name}."
+    if early:
+        out += f" Careful, that was early: the next one wasn't allowed until {_clock(early, tz)}."
+    return f"{out} {nxt}".strip()
+
+
+# --- entry point ----------------------------------------------------------------
+def fast_reply(text: str, settings, memory=None, now: datetime | None = None) -> str | None:
+    """The answer to an exact command, or None if the model should handle it."""
+    core = _core(text)
+    tz = ZoneInfo(settings.timezone)
+    now = (now or datetime.now(tz)).astimezone(tz)
+    name = settings.user_name
+    if TIME.match(core):
         return f"It's {clock(now)}, {name}."
-    if DATE.match(t):
+    if DATE.match(core):
         return f"It's {now.strftime('%A')}, {now.strftime('%B')} {_nth(now.day)}, {name}."
-    return None
+    if memory is None:
+        return None
+
+    m = LIST_ADD.match(core)
+    if m:
+        reply = _list_add(memory, settings, m["items"], m["list"], bool(m["word"]))
+        if reply:
+            return reply
+    for pat in LIST_TICK:
+        m = pat.match(core)
+        if m:
+            reply = _list_change(memory, settings, m["items"], m["list"], remove=False)
+            if reply:
+                return reply
+    m = LIST_REMOVE.match(core)
+    if m:
+        reply = _list_change(memory, settings, m["items"], m["list"], remove=True)
+        if reply:
+            return reply
+    return _tracker_log(memory, settings, core, tz, now)

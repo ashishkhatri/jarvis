@@ -21,6 +21,26 @@ from zoneinfo import ZoneInfo
 
 from .routines import parse_days, parse_hhmm, runs_on
 
+def briefing_request(memory, now_utc, tz) -> str:
+    """What to ask the model for the morning briefing, whether it's the scheduled one or asked for.
+
+    Takes the announcements held overnight and marks the promises it brings up as asked about.
+    """
+    from . import promises
+
+    held = memory.take_held()
+    extra = ("Also mention these, held overnight: " + "; ".join(held) + ". ") if held else ""
+    owed = promises.for_briefing(memory, now_utc.astimezone(tz).date(), tz)
+    if owed:
+        extra += ("Then ask about these things the user said they'd do, briefly and in one go "
+                  "(they can say which are done): " + "; ".join(f"#{p['id']} {p['text']}" for p in owed[:5]) +
+                  (f" (and {len(owed) - 5} more)" if len(owed) > 5 else "") + ". ")
+        promises.mark_checked(memory, [p["id"] for p in owed], now_utc)
+    return ("Give the user their morning briefing: greet them, the weather (get_weather), and today's events "
+            "and reminders from the agenda in the context block. " + extra +
+            f"Spoken, warm, under {90 if owed else 70} words.")
+
+
 log = logging.getLogger(__name__)
 
 Announce = Callable[[str], Awaitable[None]]
@@ -172,20 +192,8 @@ class Scheduler:
                 await self._say(f"Pardon the interruption, {self.j.settings.user_name}. A reminder: {r['text']}.")
 
     async def briefing(self) -> None:
-        from . import promises
-
-        held = self.j.memory.take_held()
-        extra = ("Also mention these, held overnight: " + "; ".join(held) + ". ") if held else ""
-        owed = promises.for_briefing(self.j.memory, self.now_local().date(), self.tz)
-        if owed:
-            extra += ("Then ask about these things the user said they'd do, briefly and in one go "
-                      "(they can say which are done): " + "; ".join(f"#{p['id']} {p['text']}" for p in owed[:5]) +
-                      (f" (and {len(owed) - 5} more)" if len(owed) > 5 else "") + ". ")
-            promises.mark_checked(self.j.memory, [p["id"] for p in owed], self._now())
         reply = await self.j.brain.respond(
-            "[Morning briefing, not said by the user] Give the user their morning briefing: greet them, "
-            "the weather (get_weather), and today's events and reminders from the agenda in your instructions. " + extra +
-            f"Spoken, warm, under {90 if owed else 70} words.",
+            "[Morning briefing, not said by the user] " + briefing_request(self.j.memory, self._now(), self.tz),
             session=self.session, channel="voice",
         )
         if reply:

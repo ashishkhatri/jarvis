@@ -204,6 +204,36 @@ def _reschedule(memory, t) -> int | None:
     return reminder_id
 
 
+def record(memory, t, at: datetime | None = None, note: str = "") -> datetime | None:
+    """Log one occurrence and reset the reminder. Returns when it was allowed, if this was early."""
+    at = at or _now()
+    allowed = next_due(t, [x for x in events(memory, t) if x < at])
+    memory._exec("INSERT INTO tracker_events(tracker_id, at_utc, note) VALUES (?, ?, ?)",
+                 (t["id"], at.isoformat(timespec="seconds"), note or ""))
+    _reschedule(memory, t)
+    early = t["not_before"] and allowed and at < allowed - timedelta(minutes=5)
+    return allowed if early else None
+
+
+def spoken_status(memory, t, tz: ZoneInfo) -> str:
+    """The status as a sentence to say out loud."""
+    times = events(memory, t)
+    last = times[-1] if times else last_event(memory, t)
+    if last is None:
+        return f"{t['name']} hasn't been logged yet."
+    out = f"{t['name']} was last logged at {_clock(last, tz)}."
+    if t["max_count"] and t["per_hours"]:
+        n = len([x for x in times if x > _now() - timedelta(hours=t["per_hours"])])
+        window = _fmt_hours(t["per_hours"]).replace("1 day", "24 hours")
+        out += f" That's {n} in the last {window}."
+    nxt = next_due(t, times, last)
+    if nxt <= _now():
+        out += " The next one is allowed now." if t["not_before"] else f" It's been due since {_clock(nxt, tz)}."
+    else:
+        out += f" The next one is {'allowed' if t['not_before'] else 'due'} at {_clock(nxt, tz)}."
+    return out
+
+
 def register_tracker_tools(registry, memory) -> None:
     ensure_schema(memory)
 
@@ -267,12 +297,9 @@ def register_tracker_tools(registry, memory) -> None:
         if when:
             local = datetime.fromisoformat(when.strip().replace(" ", "T"))
             at = (local if local.tzinfo else local.replace(tzinfo=tz)).astimezone(UTC)
-        allowed = next_due(t, [x for x in events(memory, t) if x < at])
-        memory._exec("INSERT INTO tracker_events(tracker_id, at_utc, note) VALUES (?, ?, ?)",
-                     (t["id"], at.isoformat(timespec="seconds"), note or ""))
-        _reschedule(memory, t)
+        allowed = record(memory, t, at, note)
         out = "Logged. " + status_text(memory, reload(t), tz)
-        if t["not_before"] and allowed and at < allowed - timedelta(minutes=5):
+        if allowed:
             out += f". WARNING: that was early; the next one wasn't allowed until {_clock(allowed, tz)}. Tell the user."
         return out
 
