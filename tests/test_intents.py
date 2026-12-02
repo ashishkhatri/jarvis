@@ -61,10 +61,10 @@ def test_list_commands(tmp_path):
 def test_list_lookalikes_go_to_the_model(tmp_path):
     j, _ = make(tmp_path, [])
     m, s = j.memory, j.settings
-    for said in ["add the dentist to my calendar", "add a reminder to call mom", "add eggs to my list",
+    for said in ["add the dentist to my calendar", "add a reminder to call mom",
                  "put the kettle on", "add a meeting to Tuesday", "remove the reminder from tomorrow"]:
         assert fast_reply(said, s, m) is None, said
-    assert m._query("SELECT COUNT(*) AS n FROM lists")[0]["n"] == 0
+    assert m._query("SELECT COUNT(*) AS n FROM lists")[0]["n"] == 0  # no stray lists made
 
 
 def test_tracker_log(tmp_path):
@@ -108,3 +108,22 @@ def test_asking_for_the_briefing_gives_the_briefing(tmp_path):
     assert sent.split("</context>")[1].strip().startswith("Give the user their morning briefing")
     assert "#1 call the vet back" in sent.split("</context>")[1]
     assert j.memory.recent_messages("default", 5)[0]["content"] == "give me my briefing"  # history keeps your words
+
+
+def test_adding_without_naming_a_list_uses_the_shopping_list(tmp_path):
+    j, client = make(tmp_path, [])
+    m, s = j.memory, j.settings
+    assert fast_reply("Add milk and eggs.", s, m) == "Started your shopping list with milk and eggs, sir."
+    assert fast_reply("add bread to my list", s, m) == "Added bread to your shopping list, sir."
+    run(j.registry.get("add_to_list").run(j.context(), {"list": "Hardware", "items": ["nails"]}))
+    assert fast_reply("add butter", s, m) == "Added butter to your shopping list, sir."  # not the only list now
+    for said in ["add it", "add that to the list", "add a reminder for tomorrow", "add the dentist on Tuesday",
+                 "add 10 minutes to the timer", "add a note that the filter is 16x25x1", "add them up"]:
+        assert fast_reply(said, s, m) is None, said
+    assert client.requests == []
+
+
+def test_adding_without_a_list_uses_the_only_list(tmp_path):
+    j, _ = make(tmp_path, [])
+    run(j.registry.get("add_to_list").run(j.context(), {"list": "Groceries", "items": ["rice"]}))
+    assert fast_reply("add milk", j.settings, j.memory) == "Added milk to your groceries list, sir."

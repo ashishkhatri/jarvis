@@ -76,6 +76,14 @@ NOT_LISTS = {"calendar", "my calendar", "the calendar", "schedule", "agenda", "r
              "notes", "contacts", "tracker", "trackers", "promises", "my", "the", "our", "a", "list", ""}
 _L = r"(?:the |my |our )?(?P<list>[\w' -]+?)"
 LIST_ADD = _c(rf"(?:add|put) (?P<items>.+?) (?:to|on|onto) {_L}(?P<word> list)?")
+# "add milk and eggs", "add milk to my list": no list named, so the default list
+LIST_ADD_DEFAULT = _c(r"(?:add|put) (?P<items>.+?)(?: (?:to|on|onto) (?:my|the|our) list)?")
+# ...but not when it's clearly about something else
+_NOT_GROCERIES = re.compile(r"\b(?:reminder|remind|event|appointment|meeting|calendar|note|alarm|timer|tracker|"
+                            r"promise|list|today|tonight|tomorrow|yesterday|monday|tuesday|wednesday|thursday|"
+                            r"friday|saturday|sunday|morning|afternoon|evening|week|month|at|on|for|every|"
+                            r"that|to|from|in|by|minutes?|hours?|days?|it|this|them|those|these|one|something|"
+                            r"anything|everything|more|up)\b", re.I)
 LIST_TICK = [
     _c(rf"(?:check|tick|cross|mark) (?P<items>.+?) off {_L}(?: list)?"),
     _c(rf"(?:check|tick|cross) off (?P<items>.+?) (?:on|from) {_L}(?: list)?"),
@@ -121,6 +129,19 @@ def _list_add(memory, settings, raw_items: str, raw_list: str, said_list: bool) 
     already = [i for i in items if i not in added]
     extra = f" {_and(already).capitalize()} {'was' if len(already) == 1 else 'were'} already on it." if already else ""
     return f"Added {_and(added)} to {_your(lst)}, {name}.{extra}"
+
+
+def _default_list(memory):
+    """The list 'add milk' means: the only list, else the shopping or grocery list, else a new Shopping list."""
+    from .lists import all_lists, find_list
+
+    lists = all_lists(memory)
+    if len(lists) == 1:
+        return lists[0]["name"]
+    for name in ("shopping", "groceries", "grocery"):
+        if find_list(memory, name):
+            return name
+    return "shopping"
 
 
 def _list_change(memory, settings, raw_items: str, raw_list: str, remove: bool) -> str | None:
@@ -231,6 +252,11 @@ def fast_reply(text: str, settings, memory=None, now: datetime | None = None) ->
     m = LIST_ADD.match(core)
     if m:
         reply = _list_add(memory, settings, m["items"], m["list"], bool(m["word"]))
+        if reply:
+            return reply
+    m = LIST_ADD_DEFAULT.match(core)
+    if m and not _NOT_GROCERIES.search(m["items"]) and len(m["items"].split()) <= 8:
+        reply = _list_add(memory, settings, m["items"], _default_list(memory), said_list=True)
         if reply:
             return reply
     for pat in LIST_TICK:
