@@ -160,6 +160,12 @@ class Brain:
             now += (f"\nIt's after midnight: today is {local.strftime('%A')} {local.day} {local.strftime('%B')}, "
                     f"and 'tomorrow' means {tomorrow.strftime('%A')} {tomorrow.day} {tomorrow.strftime('%B')}. "
                     f"A question about the schedule with no day named is about today.")
+        try:
+            home = json.loads(self.memory.get("home_location") or "null")
+        except ValueError:
+            home = None
+        now += (f"\nHome: {home['label']} (where the weather and local times are for)" if home else
+                "\nHome: not saved yet (ask which city they live in, then set_home_location)")
         out = (
             f"# Right now\n{now}\n\n"
             f"# Agenda (complete and already worked out; type \"event\" = calendar appointments, "

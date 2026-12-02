@@ -374,3 +374,13 @@ def test_after_midnight_today_is_spelled_out(tmp_path, monkeypatch):
     run(j.brain.respond("what does my schedule look like?"))
     sent = client.requests[0]["messages"][-1]["content"]
     assert "It's after midnight: today is Wednesday 2 December, and 'tomorrow' means Thursday 3 December" in sent
+
+
+def test_home_location_is_in_the_context(tmp_path):
+    import json
+    j, client = make(tmp_path, ["Pearland, sir.", "Somewhere, sir."])
+    run(j.brain.respond("where is the weather for?"))
+    assert "Home: not saved yet" in client.requests[0]["messages"][-1]["content"]
+    j.memory.put("home_location", json.dumps({"label": "Pearland, Texas, United States", "lat": 29.5, "lon": -95.3}))
+    run(j.brain.respond("where is the weather for?"))
+    assert "Home: Pearland, Texas, United States" in client.requests[1]["messages"][-1]["content"]
