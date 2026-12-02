@@ -167,3 +167,4 @@ h2.section:first-child { margin-top: 4px; }
 .link-btn { background: none; border: 0; color: var(--accent2); font: inherit; font-size: 13px; text-transform: none;
   letter-spacing: 0; cursor: pointer; padding: 0 4px; }
 .item.promise .time { min-width: 86px; }
+.version { text-align: center; color: var(--muted); font-size: 12px; margin: 18px 0 8px; }

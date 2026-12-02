@@ -6,6 +6,17 @@ const pages = { today: "Today", chat: "Chat", lists: "Lists", trackers: "Tracker
 let current = "today";
 let weekStart = null; // ISO date the Today page starts at (null = today)
 
+// After an update, a page that was already open is still running the old code. When the
+// server reports a new version, reload once to pick up the new app.
+let loadedVersion = document.querySelector('meta[name="jarvis-version"]')?.content || null;
+function checkVersion(v) {
+  if (!v) return;
+  if (!loadedVersion) { loadedVersion = v; return; }
+  if (v !== loadedVersion && sessionStorage.getItem("jarvis-reloaded-for") !== v) {
+    sessionStorage.setItem("jarvis-reloaded-for", v);
+    location.reload();
+  }
+}
 async function api(path, opts = {}) {
   const init = { credentials: "same-origin", ...opts };
   if (opts.json !== undefined) {
@@ -14,6 +25,7 @@ async function api(path, opts = {}) {
     delete init.json;
   }
   const res = await fetch(path, init);
+  checkVersion(res.headers.get("X-Jarvis-Version"));
   if (res.status === 401 && path !== "/api/login") { showLogin(); throw new Error("signed out"); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Error ${res.status}`);
@@ -522,7 +534,8 @@ async function loadMore() {
     ${mem.notes.map((n) => `<button class="item mem" data-note="${n.id}"><div class="what">${esc(n.text)}<div class="sub">${esc(n.created)}</div></div></button>`).join("") || `<div class="empty">No notes${memoryQuery ? " match" : ""}.</div>`}
     <h2 class="section">Settings</h2>
     <div class="card"><p>Hands-free mode keeps this tab listening for “Hey Jarvis” and speaks reminders aloud. Turn it on with the button at the top.</p>
-      <div class="row"><button class="btn" id="sign-out">Sign out</button></div></div>`;
+      <div class="row"><button class="btn" id="sign-out">Sign out</button></div></div>
+    <div class="version">Jarvis ${esc(loadedVersion || "")}</div>`;
   const refresh = () => loadMore();
   $$("[data-approval]", page).forEach((c) => {
     const id = c.dataset.approval;

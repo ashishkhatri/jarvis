@@ -29,6 +29,17 @@ from zoneinfo import ZoneInfo
 log = logging.getLogger(__name__)
 
 STATIC = Path(__file__).parent / "static"
+
+
+def app_version() -> str:
+    """Jarvis's version, from pyproject.toml; open pages use it to notice an update."""
+    import tomllib
+
+    try:
+        with open(Path(__file__).parent.parent / "pyproject.toml", "rb") as f:
+            return tomllib.load(f)["project"]["version"]
+    except (OSError, KeyError, ValueError):
+        return "unknown"
 SESSION_DAYS = 90
 COOKIE = "jarvis_session"
 PHONE_SESSION = "phone"
@@ -562,6 +573,11 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
 
     def endpoint(fn, public: bool = False):
         async def handler(request: Request):
+            resp = await _handle(request)
+            resp.headers["X-Jarvis-Version"] = version  # an open page reloads when this changes
+            return resp
+
+        async def _handle(request: Request):
             if not public and not auth.check(request.cookies.get(COOKIE)):
                 return JSONResponse({"error": "Please sign in."}, status_code=401)
             try:
@@ -784,6 +800,14 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
             return resp
         return handler
 
+    version = app_version()
+
+    async def index_page(request):
+        # The page carries the version it was built from, so it can tell when the server moves on.
+        html = (STATIC / "index.html").read_text().replace(
+            "</head>", f'  <meta name="jarvis-version" content="{version}">\n</head>', 1)
+        return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
+
     E = endpoint
     routes = [
         Route("/api/login", E(login, public=True), methods=["POST"]),
@@ -836,7 +860,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/room/{rid:str}/audio", E(room_audio), methods=["POST"]),
         Route("/api/room/{rid:str}/played", E(room_played), methods=["POST"]),
         Route("/health", E(health, public=True)),
-        Route("/", static("index.html")),
+        Route("/", index_page),
         Route("/app.js", static("app.js", "text/javascript")),
         Route("/style.css", static("style.css", "text/css")),
         Route("/sw.js", static("sw.js", "text/javascript")),

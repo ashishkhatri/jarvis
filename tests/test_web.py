@@ -274,3 +274,15 @@ def test_history_covers_every_device_with_times_and_pages_back(tmp_path):
     assert not any("How are you" in x["text"] or "get_time" in x["text"] for x in msgs)
     older = c.get(f"/api/history?before={msgs[0]['id']}").json()
     assert not older["more"] and older["messages"][0]["text"] == "typed 0"
+
+
+def test_pages_know_their_version_so_they_reload_after_an_update(tmp_path):
+    from jarvis.web import app_version
+    from test_core import make
+    j, _ = make(tmp_path, [])
+    j.settings.web_password = "pw"
+    c = Client(create_web_app(j))
+    v = app_version()
+    assert v.count(".") == 2
+    assert f'<meta name="jarvis-version" content="{v}">' in c.get("/").text
+    assert c.post("/api/login", json={"password": "pw"}).headers["x-jarvis-version"] == v
