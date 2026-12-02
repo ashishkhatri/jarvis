@@ -257,18 +257,79 @@ function eventSheet(ev, day) {
 }
 
 // --- chat ----------------------------------------------------------------------------------
-function addMsg(role, text, extra = "") {
+// The whole conversation log, from every device, with a time on each message and a heading per day.
+const chat = { oldest: null, more: true, loading: false, lastDay: null, firstDay: null };
+const dayLabel = (d) => {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const day = new Date(d); day.setHours(0, 0, 0, 0);
+  const diff = Math.round((today - day) / 864e5);
+  if (diff === 0) return "Today";
+  if (diff === 1) return "Yesterday";
+  return d.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric",
+    year: d.getFullYear() === today.getFullYear() ? undefined : "numeric" });
+};
+const timeLabel = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+
+function msgNode(role, text, at, source, extra = "") {
+  const wrap = document.createElement("div");
+  wrap.className = `msg-row ${role}`;
   const div = document.createElement("div");
   div.className = `msg ${role} ${extra}`; div.textContent = text;
-  $("#messages").appendChild(div); $("#messages").scrollTop = 1e9;
-  return div;
+  const meta = document.createElement("div");
+  meta.className = "msg-meta";
+  meta.textContent = [timeLabel(at), source && source !== "Typed" ? source : ""].filter(Boolean).join(" · ");
+  wrap.append(div, meta);
+  return wrap;
+}
+function dayNode(d) {
+  const h = document.createElement("div");
+  h.className = "chat-day"; h.textContent = dayLabel(d);
+  return h;
+}
+function addMsg(role, text, extra = "", at = new Date(), source = "") {
+  const box = $("#messages");
+  const key = at.toDateString();
+  if (chat.lastDay !== key) { box.appendChild(dayNode(at)); chat.lastDay = key; if (!chat.firstDay) chat.firstDay = key; }
+  const row = msgNode(role, text, at, source, extra);
+  box.appendChild(row); box.scrollTop = 1e9;
+  return row.querySelector(".msg");
+}
+async function loadEarlier() {
+  if (chat.loading || !chat.more) return;
+  chat.loading = true;
+  const box = $("#messages");
+  try {
+    const page = await api(`/api/history${chat.oldest ? `?before=${chat.oldest}` : ""}`);
+    chat.more = page.more;
+    if (!page.messages.length) return;
+    chat.oldest = page.messages[0].id;
+    const frag = document.createDocumentFragment();
+    let day = null;
+    page.messages.forEach((m) => {
+      const at = new Date(m.at), key = at.toDateString();
+      if (key !== day) { frag.appendChild(dayNode(at)); day = key; }
+      frag.appendChild(msgNode(m.role, m.text, at, m.source));
+    });
+    // The page's last day may continue into what's already shown: drop the duplicate heading.
+    const firstShown = box.querySelector(".chat-day");
+    if (firstShown && chat.firstDay === day) firstShown.remove();
+    chat.firstDay = new Date(page.messages[0].at).toDateString();
+    if (!chat.lastDay) chat.lastDay = day;
+    const before = box.scrollHeight;
+    box.prepend(frag);
+    box.scrollTop += box.scrollHeight - before;  // keep the view where it was
+  } finally { chat.loading = false; }
 }
 async function loadChat() {
-  if ($("#messages").childElementCount) return;
-  const hist = await api("/api/history");
-  hist.forEach((m) => addMsg(m.role, m.text));
-  if (!hist.length) addMsg("assistant", "Good to see you. What can I do?");
+  const box = $("#messages");
+  box.innerHTML = ""; Object.assign(chat, { oldest: null, more: true, lastDay: null, firstDay: null });
+  await loadEarlier();
+  if (!box.childElementCount) addMsg("assistant", "Good to see you. What can I do?");
+  box.scrollTop = 1e9;
+  // Fill the screen if one page doesn't reach the top, so scrolling up has somewhere to go.
+  while (chat.more && box.scrollHeight <= box.clientHeight) await loadEarlier();
 }
+$("#messages").addEventListener("scroll", () => { if ($("#messages").scrollTop < 80) loadEarlier(); });
 $("#chat-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const text = $("#chat-input").value.trim(); if (!text) return;
@@ -572,7 +633,7 @@ const handsFree = {
 };
 async function showLive(role, text) {
   if (!$("#messages").childElementCount) await loadChat().catch(() => {});
-  addMsg(role, text);
+  addMsg(role, text, "", new Date(), "Spoken");
   if (role === "assistant" && current !== "chat") toast(text.length > 90 ? text.slice(0, 90) + "…" : text);
 }
 $("#handsfree").addEventListener("click", () => (handsFree.on ? handsFree.stop() : handsFree.start()));

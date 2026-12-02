@@ -272,6 +272,16 @@ class Memory:
         )
         return list(reversed(rows))
 
+    def history_page(self, before_id: int | None, limit: int, skip_sessions=("selftest", "bench")) -> list[sqlite3.Row]:
+        """User and assistant messages from every conversation, newest first, older than before_id."""
+        marks = ",".join("?" * len(skip_sessions))
+        return self._query(
+            f"""SELECT id, session, role, content, created FROM messages
+                WHERE role IN ('user','assistant') AND id < ? AND session NOT IN ({marks})
+                ORDER BY id DESC LIMIT ?""",
+            (before_id or 2**62, *skip_sessions, limit),
+        )
+
     # --- approvals -------------------------------------------------------
     def create_approval(self, tool: str, args: dict) -> int:
         return self._exec(

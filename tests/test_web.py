@@ -206,7 +206,7 @@ def test_approvals_and_chat(tmp_path):
     c.post(f"/api/approvals/{a['id']}/approve")
     assert c.get("/api/approvals").json() == [] and j.memory.get_note(1) is None
     assert c.post("/api/chat", json={"text": "hello"}).json() == {"reply": "Righto, sir."}
-    assert [m["text"] for m in c.get("/api/history").json()] == ["hello", "Righto, sir."]
+    assert [m["text"] for m in c.get("/api/history").json()["messages"]] == ["hello", "Righto, sir."]
 
 
 def test_wav_bytes_is_a_wav():
@@ -249,3 +249,28 @@ def test_list_items_are_in_the_context_so_no_tool_call_is_needed(tmp_path):
     run(j.brain.respond("can you tell me my shopping list?"))
     sent = client.requests[0]["messages"][-1]["content"]
     assert "- Shopping: milk, eggs, chicken" in sent and "- Hardware: empty" in sent
+
+
+def test_history_covers_every_device_with_times_and_pages_back(tmp_path):
+    from test_core import make
+    j, _ = make(tmp_path, [])
+    j.settings.web_password = "pw"
+    m = j.memory
+    for i in range(60):
+        m.log("phone", "user", f"typed {i}")
+    m.log("room:web", "user", "spoken hello")
+    m.log("room:web", "assistant", "Hello, sir.")
+    m.log("room:web", "user", "[Morning briefing, not said by the user] Give the user their briefing")
+    m.log("selftest", "user", "How are you today?")
+    m.log("phone", "tool", "get_time() -> 3 PM")
+    c = Client(create_web_app(j))
+    c.post("/api/login", json={"password": "pw"})
+    page = c.get("/api/history").json()
+    msgs = page["messages"]
+    assert page["more"] and len(msgs) == 50
+    assert msgs[-1] == {**msgs[-1], "role": "auto", "text": "Morning briefing", "source": "Spoken"}
+    assert (msgs[-2]["text"], msgs[-2]["source"]) == ("Hello, sir.", "Spoken")
+    assert msgs[0]["source"] == "Typed" and msgs[0]["at"]
+    assert not any("How are you" in x["text"] or "get_time" in x["text"] for x in msgs)
+    older = c.get(f"/api/history?before={msgs[0]['id']}").json()
+    assert not older["more"] and older["messages"][0]["text"] == "typed 0"

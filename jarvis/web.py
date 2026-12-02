@@ -32,6 +32,18 @@ STATIC = Path(__file__).parent / "static"
 SESSION_DAYS = 90
 COOKIE = "jarvis_session"
 PHONE_SESSION = "phone"
+
+
+def _source(session: str) -> str:
+    """Where a conversation happened, in words."""
+    if session == PHONE_SESSION:
+        return "Typed"
+    if session.startswith("room:"):
+        name = session.split(":", 1)[1]
+        return "Spoken" if name in ("web", "") else f"Spoken · {name}"
+    if session.startswith("discord"):
+        return "Discord"
+    return session.capitalize()
 UTC = timezone.utc
 
 
@@ -495,9 +507,19 @@ class WebService:
         need((text or "").strip(), "Type a message.")
         return await self.j.brain.respond(text, session=PHONE_SESSION, channel="phone")
 
-    def history(self, limit: int = 30) -> list[dict]:
-        rows = self.m.recent_messages(PHONE_SESSION, limit)
-        return [{"role": r["role"], "text": r["content"], "at": r["created"]} for r in rows]
+    def history(self, before: int | None = None, limit: int = 50) -> dict:
+        """A page of the conversation log across every device, oldest first, with where each came from."""
+        rows = self.m.history_page(before, max(1, min(limit, 200)))
+        out = []
+        for r in reversed(rows):
+            text, role = r["content"], r["role"]
+            auto = role == "user" and text.startswith("[")  # the scheduler's prompts, not the user's words
+            if auto:
+                text = text[1:text.find("]")] if "]" in text else text
+                text = text.split(",")[0]
+            out.append({"id": r["id"], "role": "auto" if auto else role, "text": text, "at": r["created"],
+                        "source": _source(r["session"])})
+        return {"messages": out, "more": len(rows) == max(1, min(limit, 200))}
 
     def engines(self):
         if self.stt is None or self.tts is None:
@@ -715,7 +737,8 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         return {"result": svc.deny(p["id"])}
 
     async def history(req, p):
-        return svc.history()
+        before = req.query_params.get("before")
+        return svc.history(int(before) if before and before.isdigit() else None)
 
     async def chat(req, p):
         return {"reply": await svc.chat((await body(req)).get("text", ""))}
