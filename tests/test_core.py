@@ -356,3 +356,21 @@ def test_backup_and_restore_roundtrip(tmp_path, monkeypatch):
     cli._restore(argparse.Namespace(file=str(zip_path)))
     assert [f["text"] for f in Memory(dst_dir / "jarvis.db").list_facts()] == ["The user's wife is Julie."]
     assert (dst_dir / "pronunciations.json").exists() and (dst_dir / "jarvis.db.before-restore").exists()
+
+
+def test_after_midnight_today_is_spelled_out(tmp_path, monkeypatch):
+    import jarvis.brain as brain_mod
+    from datetime import datetime as real
+    from zoneinfo import ZoneInfo
+
+    class Fixed(real):
+        @classmethod
+        def now(cls, tz=None):
+            t = real(2026, 12, 2, 1, 56, tzinfo=ZoneInfo("America/Chicago"))
+            return t.astimezone(tz) if tz else t.replace(tzinfo=None)
+
+    j, client = make(tmp_path, ["Today, Wednesday, you have nothing scheduled, sir."])
+    monkeypatch.setattr(brain_mod, "datetime", Fixed)
+    run(j.brain.respond("what does my schedule look like?"))
+    sent = client.requests[0]["messages"][-1]["content"]
+    assert "It's after midnight: today is Wednesday 2 December, and 'tomorrow' means Thursday 3 December" in sent

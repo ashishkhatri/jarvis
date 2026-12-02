@@ -152,7 +152,14 @@ class Brain:
     def build_context(self, text: str, related: str | None = None) -> str:
         """The parts that change every turn, sent with the user's message."""
         tz = ZoneInfo(self.settings.timezone)
-        now = datetime.now(tz).strftime("%A %d %B %Y, %I:%M %p %Z").replace(" 0", " ")
+        local = datetime.now(tz)
+        now = local.strftime("%A %d %B %Y, %I:%M %p %Z").replace(" 0", " ")
+        if local.hour < 5:
+            # Around midnight people (and models) slip into calling the coming day "tomorrow".
+            tomorrow = local + timedelta(days=1)
+            now += (f"\nIt's after midnight: today is {local.strftime('%A')} {local.day} {local.strftime('%B')}, "
+                    f"and 'tomorrow' means {tomorrow.strftime('%A')} {tomorrow.day} {tomorrow.strftime('%B')}. "
+                    f"A question about the schedule with no day named is about today.")
         out = (
             f"# Right now\n{now}\n\n"
             f"# Agenda (complete and already worked out; type \"event\" = calendar appointments, "
