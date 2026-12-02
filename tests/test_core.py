@@ -384,3 +384,35 @@ def test_home_location_is_in_the_context(tmp_path):
     j.memory.put("home_location", json.dumps({"label": "Pearland, Texas, United States", "lat": 29.5, "lon": -95.3}))
     run(j.brain.respond("where is the weather for?"))
     assert "Home: Pearland, Texas, United States" in client.requests[1]["messages"][-1]["content"]
+
+
+def test_earlier_lookups_stay_in_view_for_follow_up_questions(tmp_path):
+    j, client = make(tmp_path, [[("remember", {"text": "The spare key is in the blue tin", "always": False})],
+                                "Noted, sir.", "In the blue tin, sir."])
+    run(j.brain.respond("the spare key is in the blue tin"))
+    run(j.brain.respond("what did you just save?"))
+    sent = client.requests[-1]["messages"][-1]["content"]
+    assert "# What you looked up or did in this conversation" in sent
+    assert 'remember({"text": "The spare key is in the blue tin"' in sent and "-> " in sent
+
+
+def test_setup_is_in_the_system_prompt(tmp_path):
+    j, client = make(tmp_path, ["Ten PM to seven, sir."])
+    run(j.brain.respond("when are your quiet hours?"))
+    system = client.requests[0]["messages"][0]["content"]
+    assert "Quiet hours 10 PM to 7 AM" in system and "heads-up 10 minutes" in system
+    assert "Phone push notifications aren't set up" in system and "You are Jarvis version" in system
+
+
+def test_saying_something_isnt_saved_without_checking_gets_a_second_look(tmp_path):
+    j, client = make(tmp_path, ["I don't have your home location saved, sir.",
+                                [("recall", {"query": "home location"})], "You live in Pearland, sir."])
+    reply = run(j.brain.respond("where do I live?"))
+    assert reply == "You live in Pearland, sir."
+    assert any("says something isn't saved" in (m.get("content") or "") for m in client.requests[-1]["messages"])
+
+
+def test_a_checked_not_found_is_allowed(tmp_path):
+    j, client = make(tmp_path, [[("recall", {"query": "passport"})], "I don't have anything saved about the passport, sir."])
+    assert run(j.brain.respond("where's my passport?")).startswith("I don't have anything saved")
+    assert len(client.requests) == 2

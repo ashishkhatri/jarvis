@@ -45,11 +45,34 @@ PROMISE_NUDGE = (
     "Write the reply the user will hear from scratch: no apology, and don't mention this check."
 )
 
+# Replies saying something isn't saved or known. Without a check this turn, that's a guess.
+_DENIAL = re.compile(
+    r"\b(?:don't|do not|didn't|did not|can't|cannot)\s+(?:have|find|see)\b[^.?!]{0,60}"
+    r"\b(?:saved|stored|on record|on file|recorded|logged|set up|in my memory|in memory)\b"
+    r"|\b(?:isn't|is not|wasn't|was not|aren't|are not|not)\s+(?:saved|stored|on record|on file|recorded|logged)\b"
+    r"|\bno record of\b|\bnothing (?:saved|on record|on file|logged)\b",
+    re.IGNORECASE,
+)
+DENIAL_NUDGE = (
+    "[Internal draft check. The user has NOT seen your draft above.] It says something isn't saved or "
+    "known, but you haven't checked this turn. Look again at the <context> block and at what you looked "
+    "up earlier in this conversation. If it isn't there, call the tool that would find it (recall, "
+    "get_agenda, find_events, show_lists, tracker_status, list_reminders, list_routines). Say something "
+    "isn't saved only if a check came back empty; otherwise say you're not sure. Never invent an "
+    "explanation. Write the reply from scratch: no apology, and don't mention this check."
+)
+
 _YES = re.compile(r"^(yes|yeah|yep|yup|ya|sure|ok|okay|confirm(ed)?|approved?|do it|go ahead|go for it|"
                   r"please do|absolutely|affirmative|correct|definitely|that's right|right)\b", re.I)
 _NO = re.compile(r"^(no|nope|nah|don't|do not|cancel( that| it)?|never ?mind|stop|leave it|deny|denied|"
                  r"negative|not now|wait)\b", re.I)
 APPROVAL_WINDOW = 180  # seconds a spoken/typed yes or no counts as the answer to an approval
+
+
+def _clock(hhmm: str) -> str:
+    """'22:00' -> '10 PM', '07:30' -> '7:30 AM'."""
+    h, m = (int(x) for x in hhmm.split(":"))
+    return f"{h % 12 or 12}{f':{m:02d}' if m else ''} {'AM' if h < 12 else 'PM'}"
 
 
 def yes_or_no(text: str) -> str | None:
@@ -143,6 +166,7 @@ class Brain:
             f"{self._persona().strip()}\n\n"
             f"# Key facts about the user (from your permanent memory; these are true even if "
             f"earlier replies in the chat said otherwise)\n{facts_block}\n\n"
+            f"# Your setup (true and current; answer questions about yourself from this)\n{self._setup_block()}\n\n"
             f"# This conversation\n{CHANNEL_NOTES.get(channel, CHANNEL_NOTES['text'])}\n\n"
             f"# Live context\nThe user's latest message begins with a <context> block written by the app, "
             f"not by the user: the current time, the agenda and what's scheduled, always up to date. "
@@ -241,8 +265,60 @@ class Brain:
         for row in self.memory.recent_messages(session, self.settings.history_messages, since):
             messages.append({"role": row["role"], "content": row["content"]})
         context = self.build_context(text, related)
+        done = self._recent_actions(session, since)
+        if done:
+            context += ("\n\n# What you looked up or did in this conversation (results included; "
+                        "this is what your earlier replies were based on)\n" + done)
         messages.append({"role": "user", "content": f"<context>\n{context}\n</context>\n\n{text}"})
         return messages
+
+    def _recent_actions(self, session: str, since: str, limit: int = 12) -> str:
+        """The tool calls and results behind recent replies, which the chat history leaves out."""
+        rows = self.memory._query(
+            "SELECT content, created FROM messages WHERE session=? AND role='tool' AND created >= ? "
+            "AND content NOT LIKE '[promise check]%' AND content NOT LIKE 'quick_command()%' "
+            "ORDER BY id DESC LIMIT ?", (session, since, limit))
+        tz = ZoneInfo(self.settings.timezone)
+        out = []
+        for r in reversed(rows):
+            at = datetime.fromisoformat(r["created"]).astimezone(tz).strftime("%I:%M %p").lstrip("0")
+            line = " ".join(r["content"].split())
+            out.append(f"- {at}: {line[:400] + '…' if len(line) > 400 else line}")
+        return "\n".join(out)
+
+    def _setup_block(self) -> str:
+        """How Jarvis is set up, so questions about his own settings get real answers."""
+        s = self.settings
+        lines = [
+            f"- Quiet hours {_clock(s.quiet_start)} to {_clock(s.quiet_end)}: your own check-ins, follow-ups "
+            f"and promise questions wait until they end; reminders the user set still go off.",
+            (f"- A spoken heads-up {s.event_alert_minutes} minutes before each timed calendar event."
+             if s.event_alert_minutes else "- No heads-up before calendar events (turned off)."),
+            f"- After you answer by voice, you keep listening {int(s.followup_seconds)} seconds for a follow-up "
+            f"without the wake word.",
+            ("- Reminders and announcements are also pushed to the user's phone"
+             + (", with your voice attached." if s.ntfy_voice else ".")) if s.ntfy_url else
+            "- Phone push notifications aren't set up.",
+            ("- Notes are searched by meaning and by keyword." if s.embed_model else
+             "- Notes are searched by keyword only (no embedding model set)."),
+            f"- The language model is {s.llm_model}.",
+        ]
+        try:
+            from .voice.engines import Pronunciations
+
+            said = Pronunciations(s.data_dir / "pronunciations.json").load()
+            if said:
+                lines.append("- Pronunciations the user taught you: " + "; ".join(
+                    f"{w} is said '{p}'" for w, p in list(said.items())[:20]))
+        except Exception:
+            pass
+        try:
+            from .web import app_version
+
+            lines.append(f"- You are Jarvis version {app_version()}.")
+        except Exception:
+            pass
+        return "\n".join(lines)
 
     _STOP = set("a an the is are was were be to of and or in on at for with my me i you your it its this "
                 "that what when where who why how do does did can could would will shall should her his "
@@ -402,6 +478,7 @@ class Brain:
         tools_used = 1 if note else 0  # an approved action already ran this turn
         nudged = False
         voiced = False
+        checked = False
         for _round in range(self.settings.max_tool_rounds + 1):
             started = time.monotonic()
             resp = await self.client.chat.completions.create(
@@ -439,6 +516,14 @@ class Brain:
                     voiced = True
                     messages.append({"role": "assistant", "content": reply})
                     messages.append({"role": "user", "content": VOICE_NUDGE})
+                    continue
+                if reply and not tools_used and not checked and _DENIAL.search(reply) \
+                        and _round < self.settings.max_tool_rounds:
+                    log.info("Reply said something isn't saved without checking; asking the model to check")
+                    checked = True
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user", "content": DENIAL_NUDGE})
+                    self.memory.log(session, "tool", f"[promise check] {reply}")
                     continue
                 if reply and not tools_used and not nudged and _PROMISE.search(reply) \
                         and _round < self.settings.max_tool_rounds:
