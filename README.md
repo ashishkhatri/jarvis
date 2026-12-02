@@ -1,25 +1,158 @@
 # Jarvis
 
-A local, Jarvis-first personal assistant. You talk to him, he remembers, keeps your calendar,
-reminds you, tracks the things that have a rhythm (medication, chores), briefs you in the
-morning, and asks before doing anything risky. Home control is just one of his tools.
+A private, local personal assistant for your home. You talk to him by voice or text; he
+remembers what you tell him, keeps your calendar, reminds you, keeps track of things that
+happen on a rhythm (a pet's medication, the AC filter), keeps you to what you said you'd do,
+and briefs you each morning. Anything risky waits for your OK.
 
-Everything runs at home: the language model on your own GPU (any OpenAI-compatible server,
-e.g. LM Studio or Ollama), speech recognition (faster-whisper), his voice (Kokoro, "George"),
-and his memory (one SQLite file).
+Everything runs on your own hardware: Jarvis lives in a Proxmox container, the language
+model runs on your own GPU (any OpenAI-compatible server, such as LM Studio), and speech
+recognition, his voice and his memory all stay at home. Nothing is sent to a cloud service.
 
-## What he does
+---
 
-- **Conversation** by voice (wake word "Hey Jarvis", interruptible) or text
-- **Memory**: key facts always in mind, searchable notes, names spelled the way you taught him
-- **Calendar of record**: events, repeats, skips; import from Google (.ics/.zip)
-- **Reminders and routines**, including a morning briefing with weather; holidays and
-  include/exclude dates
-- **Trackers**: "log it when it happens, tell me when it's due" (medication with a never-early
-  rule and daily caps, filters every 90 days, plants every 3 days)
-- **Approvals**: risky actions wait for your yes, by voice or from the app
-- **Web app** for phone and any computer: chat, hold-to-talk, today, trackers, approvals
-- **Push notifications** through your own ntfy server
+## What you can use Jarvis for
+
+Talk to him the way you'd talk to a person. The examples below are things you can actually
+say; he understands other ways of putting them too.
+
+### Your day at a glance
+
+- *"What's on today?"* · *"What does tomorrow look like?"* · *"Anything on Friday?"*
+- *"Give me my briefing"* · *"Brief me"* · *"Catch me up on my day"*
+
+Every weekday morning he gives a short **briefing**: a greeting, the weather, today's
+appointments and reminders, anything that came up overnight, and any promises still open.
+Change it by asking: *"Move my briefing to 8"*, *"Do the briefing on weekends too"*, or turn it
+off and on from the More page.
+
+Before each timed appointment he gives you a **heads-up** (10 minutes by default), and after
+something like a vet visit or an interview he may check in later: *"How did the vet go?"*
+
+### Calendar
+
+He keeps your calendar himself: events, repeats, exceptions.
+
+- *"Put the dentist on Tuesday at 2"*
+- *"I have a standup every weekday at 9:30 on Zoom"*
+- *"Book Mom's birthday dinner on the 14th, 7 PM at Olive Garden"*
+- *"Trash goes out every other Thursday"*
+- *"Skip standup on Christmas Eve"* · *"Move the dentist to 3"* · *"Cancel the 1:1 this week"*
+- *"When's my next appointment?"* · *"What time is the dentist?"*
+
+Cancelling a whole repeating series asks for your OK first. To bring over a Google calendar,
+see [Importing a calendar](#importing-a-google-calendar).
+
+### Reminders
+
+- *"Remind me at 6 to take the chicken out"*
+- *"In 20 minutes, remind me to check the laundry"*
+- *"Remind me every weekday at 8 to take my vitamins"*
+- *"Remind me every Sunday evening to put the bins out, except holidays"*
+- *"What reminders do I have?"* · *"Cancel the laundry reminder"*
+
+Reminders are spoken in the room and pushed to your phone, so you get them even when you're
+out. If you missed one, he'll tell you: *"what did you say earlier?"* works too.
+
+### Trackers: things that happen on a rhythm
+
+Trackers are for anything you do repeatedly where *when you last did it* matters:
+medication (for people or pets), chores and upkeep.
+
+- Set one up: *"Track the dog's medicine: every 6 hours, never early, no more than 4 a day"*,
+  *"Remind me to change the AC filter every 90 days"*, *"Water the plants every 3 days"*
+- Log it: *"I gave the dog her medicine"* · *"Changed the AC filter"* · *"Watered the plants"*
+- Fix a slip: *"I actually gave it at 3:15"* · *"Undo the last one"*
+- Ask: *"When did the dog last get her medicine?"* · *"When's the next dose?"* ·
+  *"How long since I changed the filter?"*
+
+When something is due, he reminds you. For medication marked *never early*, he warns you if
+you log a dose before it's allowed. Everything is visible and editable on the Trackers page.
+
+### Lists
+
+- *"Add milk and eggs to the shopping list"* · *"Add bread"* (no list named means your
+  shopping list)
+- *"Start a packing list with sunscreen and chargers"*
+- *"What's on the shopping list?"* · *"What lists do I have?"*
+- *"Check off milk"* · *"Take eggs off the shopping list"*
+
+Lists sync with the Lists page, so the person at the store sees what you added at home.
+
+### Memory: things you tell him in passing
+
+You don't need to ask him to remember. After each exchange, he quietly saves what's worth
+keeping and updates what's changed.
+
+- *"The furnace filter is 16 by 25 by 1"* → later: *"What size air filter do we need?"*
+- *"The spare key is in the blue tin in the garage"* → *"Where's the spare key?"*
+- *"The vet said to watch her left ear"* → *"What did the vet say last time?"*
+- *"I moved the passport to the safe"* (the old note about the drawer is updated, not duplicated)
+- *"My sister's name is spelled Aanya, with two A's"* (he spells names the way you teach him)
+
+He finds notes by meaning, not just matching words, so *"travel documents"* finds the note
+about the passport. **Key facts** (your household, pets, where you live) are things he always
+has in mind. View, edit or delete anything on the More page, or tell him *"forget what I said
+about the passport"* (deleting asks for your OK).
+
+### Promises: what you said you'd do
+
+When you say you'll do something, he keeps track and checks in.
+
+- *"I need to email Julie the quote tomorrow"*
+- *"I'll call the plumber back"*
+- *"I owe Dave $20"*
+- *"I have to renew the car registration by Friday at 5"*
+
+If you named a time, he asks once at that time: *"You said you'd pay the plumber. Done, or
+still on your list?"* A day without a time comes up in that day's morning briefing, and no
+day at all comes up in the next one. Saying *"I sent Julie the quote"* closes it; *"ask me
+tomorrow"* moves it; *"drop it"* removes it. Ask *"What do I still need to do?"* any time.
+They're on the Today page too.
+
+### Weather
+
+- *"What's the weather?"* · *"Do I need a jacket?"* · *"Is it going to rain tomorrow?"*
+
+Tell him once where you live (*"I live in Pearland, Texas"*) and he remembers.
+
+### Everyday questions
+
+- *"What time is it?"* · *"What's the date?"* (answered instantly)
+- General questions, explanations, help thinking something through or drafting a message.
+
+### Safety: approvals
+
+Anything hard to undo, such as deleting a list, forgetting notes or cancelling a whole
+repeating series, waits for your OK. He asks out loud (*"yes"* or *"no"*), and the request also
+shows on the More page and as a phone notification. Nothing destructive happens on a guess.
+
+---
+
+## Ways to talk to him
+
+- **Hands-free in a room:** open the web app on any phone, tablet or computer, tap
+  **Hands-free**, and say *"Hey Jarvis"*. You can interrupt him mid-sentence, and for 20
+  seconds after he answers you can follow up without the wake word.
+- **The web app** (phone and computer, installable on Android): Today (calendar,
+  promises), Chat, Lists, Trackers and More (reminders, notes, key facts, approvals).
+  Everything Jarvis manages can also be added, edited or deleted by hand.
+- **Typed chat or hold-to-talk** in the app, from anywhere.
+- **Push notifications** to your phone through your own ntfy server, optionally with his
+  voice as an audio clip.
+
+### The conversation log
+
+The **Chat** page is a complete record of everything you've said to Jarvis and everything he
+said back, from every device, typed or spoken, with the time of each message.
+
+- **Search** every conversation: *"plumber"*, *"filter"*, a name.
+- **Jump to a date** with the calendar button, and filter to **Typed** or **Spoken**.
+- **See what he did:** under each reply, tags show the actions behind it (*Logged the dog's
+  medicine*, *Added to shopping list*, *Saved a note*). Tap a tag for the exact details.
+  This is the place to check whenever you wonder "why does he think that?"
+
+---
 
 ## Install on Proxmox
 
@@ -30,42 +163,75 @@ bash -c "$(curl -fsSL https://raw.githubusercontent.com/ashishkhatri/jarvis/main
 ```
 
 It works like the community helper scripts: default or advanced settings, then a Debian 12
-LXC (4 cores, 6 GB RAM, 16 GB disk by default) with Jarvis installed as a service, and the web
+LXC (4 cores, 6 GB RAM, 16 GB disk by default) with Jarvis running as a service, and the web
 app's address at the end. It's for fresh installs only; if anything fails, the unfinished
-container is removed so you can just run it again.
+container is removed so you can simply run it again.
 
-To update to the latest version (settings and memory are kept), from the Proxmox host:
+You'll also need:
+- **A language model server** on a machine with a GPU, such as LM Studio with its server
+  enabled, reachable from the container. Set its address and model in `.env`.
+- **An embedding model** loaded alongside it (optional, for finding notes by meaning). LM
+  Studio includes `text-embedding-nomic-embed-text-v1.5`; set `EMBED_MODEL` to it.
+- For the phone, see [PHONE-SETUP.md](PHONE-SETUP.md): publishing the web app through a
+  reverse proxy, installing it on Android, and ntfy push.
+
+Settings live in `/opt/jarvis/.env` inside the container. After changing them, run
+`systemctl restart jarvis`.
+
+### Updating
+
+From the Proxmox host:
 
 ```bash
 pct exec <CTID> -- /usr/local/bin/jarvis-update
 ```
 
-Inside the container: settings in `/opt/jarvis/.env` (then `systemctl restart jarvis`), logs
-with `journalctl -u jarvis -f`, and the CLI as `jarvis ...` (e.g. `jarvis facts`).
+It shows the version you're moving to and a list of what's new, or "Already up to date".
+Settings and memory are kept. Open copies of the web app reload themselves, and the
+version is shown at the bottom of the More page.
 
-### Moving from a PC install
-
-On the PC, run `windows\backup.bat` (makes `jarvis-backup.zip`, safe while running). Copy it
-to the Proxmox host, then:
+### Backups
 
 ```bash
-pct push <CTID> jarvis-backup.zip /root/jarvis-backup.zip
-pct exec <CTID> -- /usr/local/bin/jarvis-restore /root/jarvis-backup.zip
+pct exec <CTID> -- /usr/local/bin/jarvis backup          # saves a zip of his memory (safe while running)
+pct exec <CTID> -- /usr/local/bin/jarvis-restore <file>  # restores one
 ```
 
-Stop the PC's Jarvis afterwards so reminders aren't announced twice.
+### Importing a Google calendar
 
-## Run on a Windows PC
+Export from Google Calendar (Settings → Import & export → Export), copy the zip to the
+Proxmox host, then:
 
-See [PC-SETUP.md](PC-SETUP.md). The `windows/` folder has double-click launchers
-(`setup`, `talk`, `check`, `backup`, `import-calendar`, `discord-check`).
-PC-only extras: joining Zoom meetings, going quiet while another app uses the mic, and the
-Discord mute check.
+```bash
+pct push <CTID> calendar.zip /root/calendar.zip
+pct exec <CTID> -- /usr/local/bin/jarvis import-calendar /root/calendar.zip
+```
 
-## Phone
+---
 
-See [PHONE-SETUP.md](PHONE-SETUP.md): publishing the web app through a reverse proxy,
-Cloudflare Access, installing on Android, and ntfy push.
+## Troubleshooting
+
+Everything is checked from the Proxmox host. Replace `<CTID>` with the container's ID.
+
+| To see... | Run |
+|---|---|
+| What he heard, said and did, live | `pct exec <CTID> -- journalctl -u jarvis -f` |
+| Just the conversation | `pct exec <CTID> -- journalctl -u jarvis -n 200 --no-pager \| grep -E "heard:\|reply in\|Memory\|Answered without"` |
+| Whether the model link, thinking switch, tools and embeddings work | `pct exec <CTID> -- /usr/local/bin/jarvis check` |
+| Where the time goes on a request | `pct exec <CTID> -- /usr/local/bin/jarvis bench --voice` |
+| Anything waiting for approval | `pct exec <CTID> -- /usr/local/bin/jarvis approvals` |
+
+Each request logs its timing: speech-to-text, every model call (prompt size, thinking on or
+off), every tool, and how long until his voice started. Common causes of slowness:
+- **The model server is struggling**, for example a game using the GPU or the model not fully
+  on the GPU. `jarvis bench` shows the model writing well under 40 tokens a second.
+- **Another app keeps unloading the model** in LM Studio. Turn off "Only Keep Last JIT Loaded
+  Model", or load the model yourself.
+
+If he says something that seems wrong, open the **Chat** page, find the conversation, and
+tap the tags under his reply to see exactly what he did.
+
+---
 
 ## Development
 
@@ -73,10 +239,11 @@ Cloudflare Access, installing on Android, and ntfy push.
 uv sync --extra dev --extra voice
 uv run pytest
 uv run jarvis chat        # text chat in the terminal
-uv run jarvis voice       # PC microphone and speakers
 uv run jarvis serve       # web app, reminders and push (what the server runs)
 ```
 
-Layout: `jarvis/brain.py` (model loop, guards), `memory.py`, `events.py` (calendar),
-`routines.py`, `trackers.py`, `scheduler.py`, `web.py` + `static/` (app), `voice/`
-(wake word, speech, rooms), `ct/` and `install/` (Proxmox installer).
+Layout: `jarvis/brain.py` (model loop, context, guards), `intents.py` (exact commands
+answered without the model), `notebook.py` (notes saved after each exchange, search by
+meaning), `promises.py`, `memory.py`, `events.py` (calendar), `routines.py`, `trackers.py`,
+`lists.py`, `scheduler.py`, `web.py` + `static/` (the app), `voice/` (wake word, speech,
+rooms), `ct/` and `install/` (Proxmox installer and updater).
