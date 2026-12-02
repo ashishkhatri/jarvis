@@ -200,8 +200,14 @@ class Brain:
 
             lists = all_lists(self.memory)
             if lists:
-                lines.append("Lists (show_lists for the items): " + ", ".join(
-                    f"{l['name']} ({sum(not i['done'] for i in l['items'])} open)" for l in lists))
+                # The items themselves, so "what's on my shopping list?" needs no tool call.
+                out = ["Lists (complete; ticked-off items left out):"]
+                for l in lists:
+                    open_items = [i["text"] for i in l["items"] if not i["done"]]
+                    shown = ", ".join(open_items[:25]) + (f", and {len(open_items) - 25} more (show_lists)"
+                                                         if len(open_items) > 25 else "")
+                    out.append(f"- {l['name']}: {shown or 'empty'}")
+                lines.append("\n".join(out))
         except Exception:
             pass
         try:
