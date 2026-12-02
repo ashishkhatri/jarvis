@@ -284,5 +284,8 @@ def test_pages_know_their_version_so_they_reload_after_an_update(tmp_path):
     c = Client(create_web_app(j))
     v = app_version()
     assert v.count(".") == 2
-    assert f'<meta name="jarvis-version" content="{v}">' in c.get("/").text
+    page = c.get("/").text
+    assert f'<meta name="jarvis-version" content="{v}">' in page
+    assert f'src="/app.js?v={v}"' in page and f'href="/style.css?v={v}"' in page
+    assert "checkVersion" in c.get(f"/app.js?v={v}").text
     assert c.post("/api/login", json={"password": "pw"}).headers["x-jarvis-version"] == v

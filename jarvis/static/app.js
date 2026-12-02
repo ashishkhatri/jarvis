@@ -568,7 +568,7 @@ const handsFree = {
       sessionStorage.setItem("jarvis-room", this.rid);
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
       this.ctx = new AudioContext();
-      await this.ctx.audioWorklet.addModule("/room-worklet.js");
+      await this.ctx.audioWorklet.addModule(`/room-worklet.js?v=${loadedVersion}`);
       this.source = this.ctx.createMediaStreamSource(this.stream);
       this.node = new AudioWorkletNode(this.ctx, "jarvis-mic");
       this.node.port.onmessage = (e) => this.queueAudio(e.data);

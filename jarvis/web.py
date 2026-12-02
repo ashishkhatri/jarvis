@@ -804,8 +804,12 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
 
     async def index_page(request):
         # The page carries the version it was built from, so it can tell when the server moves on.
+        # Each version gets its own file addresses (app.js?v=0.8.2), so no cache along the way
+        # (the browser, Cloudflare, the proxy) can hand out an old copy after an update.
         html = (STATIC / "index.html").read_text().replace(
             "</head>", f'  <meta name="jarvis-version" content="{version}">\n</head>', 1)
+        for name in ("/app.js", "/style.css", "/manifest.webmanifest"):
+            html = html.replace(f'"{name}"', f'"{name}?v={version}"')
         return Response(html, media_type="text/html", headers={"Cache-Control": "no-cache"})
 
     E = endpoint
