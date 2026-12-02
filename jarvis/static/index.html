@@ -37,7 +37,16 @@
       <section id="page-today" class="page"></section>
 
       <section id="page-chat" class="page hidden">
+        <div id="chat-tools">
+          <input id="chat-search" type="search" placeholder="Search conversations" autocomplete="off">
+          <select id="chat-source" aria-label="Show">
+            <option value="">All</option><option value="typed">Typed</option><option value="spoken">Spoken</option>
+          </select>
+          <label class="chat-date" title="Jump to a date">&#x1F4C5;<input id="chat-day" type="date"></label>
+        </div>
+        <div id="chat-results" class="hidden"></div>
         <div id="messages"></div>
+        <button id="chat-latest" class="hidden" type="button">Latest &#x2193;</button>
         <form id="chat-form">
           <input id="chat-input" placeholder="Message Jarvis" autocomplete="off">
           <button type="button" id="talk" class="talk" aria-label="Hold to talk">&#x1F399;</button>

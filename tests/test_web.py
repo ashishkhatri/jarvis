@@ -267,13 +267,13 @@ def test_history_covers_every_device_with_times_and_pages_back(tmp_path):
     c.post("/api/login", json={"password": "pw"})
     page = c.get("/api/history").json()
     msgs = page["messages"]
-    assert page["more"] and len(msgs) == 50
+    assert page["older"] and not page["newer"] and len(msgs) == 50
     assert msgs[-1] == {**msgs[-1], "role": "auto", "text": "Morning briefing", "source": "Spoken"}
     assert (msgs[-2]["text"], msgs[-2]["source"]) == ("Hello, sir.", "Spoken")
     assert msgs[0]["source"] == "Typed" and msgs[0]["at"]
     assert not any("How are you" in x["text"] or "get_time" in x["text"] for x in msgs)
     older = c.get(f"/api/history?before={msgs[0]['id']}").json()
-    assert not older["more"] and older["messages"][0]["text"] == "typed 0"
+    assert not older["older"] and older["newer"] and older["messages"][0]["text"] == "typed 0"
 
 
 def test_pages_know_their_version_so_they_reload_after_an_update(tmp_path):
@@ -289,3 +289,38 @@ def test_pages_know_their_version_so_they_reload_after_an_update(tmp_path):
     assert f'src="/app.js?v={v}"' in page and f'href="/style.css?v={v}"' in page
     assert "checkVersion" in c.get(f"/app.js?v={v}").text
     assert c.post("/api/login", json={"password": "pw"}).headers["x-jarvis-version"] == v
+
+
+def test_history_search_jump_filter_and_actions(tmp_path):
+    from test_core import make
+    j, _ = make(tmp_path, [])
+    j.settings.web_password = "pw"
+    m = j.memory
+    m.log("phone", "user", "I gave Cimi her medicine")
+    m.log("phone", "tool", 'log_event({"name": "Cimi\'s medicine"}) -> Logged. Next due 4 PM')
+    m.log("phone", "assistant", "Logged, sir.")
+    m.log("phone", "tool", "[memory] added note #3: The plumber is coming Friday.")
+    for i in range(40):
+        m.log("room:web", "user", f"spoken {i}")
+    m.log("phone", "user", "add milk")
+    m.log("phone", "tool", "quick_command() -> Added milk to your shopping list, sir.")
+    m.log("phone", "assistant", "Added milk to your shopping list, sir.")
+    c = Client(create_web_app(j))
+    c.post("/api/login", json={"password": "pw"})
+
+    hits = c.get("/api/history?q=cimi").json()["results"]
+    assert [h["text"] for h in hits] == ["I gave Cimi her medicine"]
+    page = c.get(f"/api/history?around={hits[0]['id']}").json()
+    assert page["target"] == hits[0]["id"] and page["newer"] and not page["older"]
+    reply = next(x for x in page["messages"] if x["text"] == "Logged, sir.")
+    assert [a["label"] for a in reply["actions"]] == ["Logged Cimi's medicine", "Saved a note"]
+    assert reply["actions"][1]["detail"] == "The plumber is coming Friday."
+
+    typed = c.get("/api/history?source=typed").json()["messages"]
+    assert all(x["source"] == "Typed" for x in typed) and len(typed) == 4
+    assert typed[-1]["actions"][0]["label"] == "Done without the model"
+    assert all(x["source"].startswith("Spoken") for x in c.get("/api/history?source=spoken").json()["messages"])
+
+    today = c.get("/api/history?day=2000-01-01").json()
+    assert today["target"] == hits[0]["id"]          # first message on or after that day
+    assert c.get("/api/history?q=x").status_code == 400

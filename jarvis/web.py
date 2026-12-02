@@ -45,6 +45,60 @@ COOKIE = "jarvis_session"
 PHONE_SESSION = "phone"
 
 
+_ACTION_LABELS = {
+    "log_event": "Logged", "undo_last_event": "Undid the last log", "setup_tracker": "Set up a tracker",
+    "delete_tracker": "Deleted a tracker", "tracker_status": "Checked a tracker",
+    "add_to_list": "Added to a list", "check_off": "Ticked off", "remove_from_list": "Removed from a list",
+    "show_lists": "Checked lists", "delete_list": "Deleted a list",
+    "set_reminder": "Set a reminder", "cancel_reminder": "Cancelled a reminder", "change_reminder": "Changed a reminder",
+    "schedule_followup": "Scheduled a follow-up", "add_routine": "Set a repeating reminder",
+    "add_event": "Added to the calendar", "change_event": "Changed an event", "cancel_event": "Cancelled an event",
+    "find_events": "Checked the calendar", "get_event": "Checked an event", "get_agenda": "Checked the agenda",
+    "remember": "Saved a note", "recall": "Searched notes", "forget": "Deleted notes",
+    "get_weather": "Checked the weather", "get_time": "Checked the time", "think_deeply": "Thought it over",
+    "add_promise": "Tracked a promise", "update_promise": "Updated a promise",
+}
+
+
+def _action(line: str) -> dict | None:
+    """A tool line from the log as a short label plus the full detail."""
+    if line.startswith("[memory] "):
+        body = line[9:]
+        if body.startswith("added note"):
+            label = "Saved a note"
+        elif body.startswith("updated note"):
+            label = "Updated a note"
+        elif body.startswith("deleted note"):
+            label = "Deleted a note"
+        elif body.startswith("updated key fact"):
+            label = "Updated a key fact"
+        elif body.startswith("promise") and body.endswith(("done", "dropped")):
+            label = "Closed a promise"
+        elif body.startswith("promise"):
+            label = "Noted a promise"
+        else:
+            label = "Memory"
+        return {"label": label, "detail": body.split(": ", 1)[-1]}
+    if line.startswith("[approval"):
+        return {"label": "Approved" if "approved" in line[:40] else "Denied", "detail": line}
+    if line.startswith("[promise check]"):
+        return None
+    if line.startswith("quick_command() -> "):
+        return {"label": "Done without the model", "detail": line[19:]}
+    name, _, rest = line.partition("(")
+    args, _, result = rest.partition(") -> ")
+    label = _ACTION_LABELS.get(name, name.replace("_", " ").capitalize())
+    try:
+        parsed = json.loads(args or "{}")
+    except ValueError:
+        parsed = {}
+    if name == "log_event" and parsed.get("name"):
+        label = f"Logged {parsed['name']}"
+    elif name in ("add_to_list", "check_off", "remove_from_list") and parsed.get("list"):
+        label = f"{label.removesuffix(' a list')} {parsed['list']} list".replace("Ticked off ", "Ticked off on ")
+    return {"label": label, "detail": f"{name}({args})\n→ {result}"}
+
+
 def _source(session: str) -> str:
     """Where a conversation happened, in words."""
     if session == PHONE_SESSION:
@@ -518,19 +572,91 @@ class WebService:
         need((text or "").strip(), "Type a message.")
         return await self.j.brain.respond(text, session=PHONE_SESSION, channel="phone")
 
-    def history(self, before: int | None = None, limit: int = 50) -> dict:
-        """A page of the conversation log across every device, oldest first, with where each came from."""
-        rows = self.m.history_page(before, max(1, min(limit, 200)))
-        out = []
-        for r in reversed(rows):
-            text, role = r["content"], r["role"]
-            auto = role == "user" and text.startswith("[")  # the scheduler's prompts, not the user's words
-            if auto:
-                text = text[1:text.find("]")] if "]" in text else text
-                text = text.split(",")[0]
-            out.append({"id": r["id"], "role": "auto" if auto else role, "text": text, "at": r["created"],
-                        "source": _source(r["session"])})
-        return {"messages": out, "more": len(rows) == max(1, min(limit, 200))}
+    # --- the conversation log ---------------------------------------------------------
+    _SKIP = ("selftest", "bench")
+
+    def _source_sql(self, source: str | None) -> tuple[str, list]:
+        marks = ",".join("?" * len(self._SKIP))
+        sql, params = f"session NOT IN ({marks})", list(self._SKIP)
+        if source == "typed":
+            sql += " AND session=?"
+            params.append(PHONE_SESSION)
+        elif source == "spoken":
+            sql += " AND session LIKE 'room:%'"
+        return sql, params
+
+    def _rows(self, where: str, params: list, order: str, limit: int, source: str | None) -> list:
+        src, sp = self._source_sql(source)
+        return self.m._query(
+            f"SELECT id, session, role, content, created FROM messages WHERE role IN ('user','assistant') "
+            f"AND {src} AND {where} ORDER BY id {order} LIMIT ?", (*sp, *params, limit))
+
+    def _item(self, r) -> dict:
+        text, role = r["content"], r["role"]
+        auto = role == "user" and text.startswith("[")  # the scheduler's prompts, not the user's words
+        if auto:
+            text = text[1:text.find("]")] if "]" in text else text
+            text = text.split(",")[0]
+        item = {"id": r["id"], "role": "auto" if auto else role, "text": text, "at": r["created"],
+                "source": _source(r["session"])}
+        if role == "assistant":
+            item["actions"] = self._actions(r)
+        return item
+
+    def _actions(self, r) -> list[dict]:
+        """What Jarvis did for this reply: the tools it used, quick commands, and notes or promises saved."""
+        sid, rid = r["session"], r["id"]
+        prev = self.m._query("SELECT MAX(id) AS m FROM messages WHERE session=? AND role IN ('user','assistant') "
+                             "AND id < ?", (sid, rid))[0]["m"] or 0
+        nxt = self.m._query("SELECT MIN(id) AS m FROM messages WHERE session=? AND role IN ('user','assistant') "
+                            "AND id > ?", (sid, rid))[0]["m"] or 2**62
+        rows = self.m._query("SELECT content FROM messages WHERE session=? AND role='tool' AND "
+                             "((id > ? AND id < ? AND content NOT LIKE '[memory]%') OR "
+                             "(id > ? AND id < ? AND content LIKE '[memory]%')) ORDER BY id",
+                             (sid, prev, rid, rid, nxt))
+        return [a for a in (_action(x["content"]) for x in rows) if a]
+
+    def history(self, before: int | None = None, after: int | None = None, around: int | None = None,
+                day: str | None = None, source: str | None = None, limit: int = 50) -> dict:
+        """A stretch of the conversation log across every device, oldest first.
+
+        Default: the latest messages. before/after page backwards and forwards; around or day
+        jump to a message or a date and return messages on both sides of it.
+        """
+        limit = max(1, min(limit, 200))
+        target = None
+        if day:
+            start = datetime.combine(date.fromisoformat(day), datetime.min.time(), self.tz).astimezone(timezone.utc)
+            first = self._rows("created >= ?", [start.isoformat(timespec="seconds")], "ASC", 1, source)
+            if not first:
+                return {"messages": [], "older": self._has("id > 0", [], source), "newer": False, "target": None}
+            around = target = first[0]["id"]
+        if around:
+            target = target or around
+            older = self._rows("id < ?", [around], "DESC", limit // 2, source)
+            newer = self._rows("id >= ?", [around], "ASC", limit // 2, source)
+            rows = list(reversed(older)) + list(newer)
+        elif after:
+            rows = self._rows("id > ?", [after], "ASC", limit, source)
+        else:
+            rows = list(reversed(self._rows("id < ?", [before or 2**62], "DESC", limit, source)))
+        if not rows:
+            return {"messages": [], "older": False, "newer": False, "target": target}
+        return {
+            "messages": [self._item(r) for r in rows],
+            "older": self._has("id < ?", [rows[0]["id"]], source),
+            "newer": self._has("id > ?", [rows[-1]["id"]], source),
+            "target": target,
+        }
+
+    def _has(self, where: str, params: list, source: str | None) -> bool:
+        return bool(self._rows(where, params, "ASC", 1, source))
+
+    def search_history(self, q: str, source: str | None = None, limit: int = 60) -> dict:
+        q = q.strip()
+        need(len(q) >= 2, "Type at least two letters to search.")
+        rows = self._rows("instr(lower(content), lower(?)) > 0", [q], "DESC", limit, source)
+        return {"results": [self._item(r) for r in rows]}
 
     def engines(self):
         if self.stt is None or self.tts is None:
@@ -753,8 +879,16 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         return {"result": svc.deny(p["id"])}
 
     async def history(req, p):
-        before = req.query_params.get("before")
-        return svc.history(int(before) if before and before.isdigit() else None)
+        q = req.query_params
+
+        def num(k):
+            v = q.get(k)
+            return int(v) if v and v.isdigit() else None
+
+        if q.get("q"):
+            return svc.search_history(q["q"], q.get("source"))
+        return svc.history(before=num("before"), after=num("after"), around=num("around"),
+                           day=q.get("day") or None, source=q.get("source") or None)
 
     async def chat(req, p):
         return {"reply": await svc.chat((await body(req)).get("text", ""))}

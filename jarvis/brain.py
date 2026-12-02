@@ -329,7 +329,7 @@ class Brain:
         try:
             reply = await self._respond(text, session, channel, notify)
             if self.notebook and self._turn["model"]:  # skip fast-path and yes/no answers
-                self.notebook.after_turn(text, reply)
+                self.notebook.after_turn(text, reply, session)
             return reply
         finally:
             t = self._turn
@@ -363,6 +363,7 @@ class Brain:
             quick = fast_reply(text, self.settings, self.memory)
             if quick:  # exact commands (the time, list adds, tracker logs) are answered directly
                 log.info("Answered without the model: %r", quick)
+                self.memory.log(session, "tool", f"quick_command() -> {quick}")
                 self.memory.log(session, "assistant", quick)
                 return quick
             if wants_briefing(text):  # "give me my briefing": the same one the morning gets

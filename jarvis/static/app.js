@@ -269,8 +269,9 @@ function eventSheet(ev, day) {
 }
 
 // --- chat ----------------------------------------------------------------------------------
-// The whole conversation log, from every device, with a time on each message and a heading per day.
-const chat = { oldest: null, more: true, loading: false, lastDay: null, firstDay: null };
+// The whole conversation log, from every device: a time on each message, a heading per day,
+// the actions Jarvis took under each reply, search, filters and jumping to a date.
+const chat = { oldest: null, newest: null, older: true, newer: false, loading: false, source: "" };
 const dayLabel = (d) => {
   const today = new Date(); today.setHours(0, 0, 0, 0);
   const day = new Date(d); day.setHours(0, 0, 0, 0);
@@ -282,68 +283,149 @@ const dayLabel = (d) => {
 };
 const timeLabel = (d) => d.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 
-function msgNode(role, text, at, source, extra = "") {
+function msgNode(m, extra = "") {
+  const at = m.at instanceof Date ? m.at : new Date(m.at);
   const wrap = document.createElement("div");
-  wrap.className = `msg-row ${role}`;
+  wrap.className = `msg-row ${m.role}`; wrap.dataset.day = at.toDateString();
+  if (m.id) wrap.dataset.id = m.id;
   const div = document.createElement("div");
-  div.className = `msg ${role} ${extra}`; div.textContent = text;
-  const meta = document.createElement("div");
-  meta.className = "msg-meta";
-  meta.textContent = [timeLabel(at), source && source !== "Typed" ? source : ""].filter(Boolean).join(" · ");
-  wrap.append(div, meta);
+  div.className = `msg ${m.role} ${extra}`; div.textContent = m.text;
+  wrap.appendChild(div);
+  if (m.actions?.length) {
+    const acts = document.createElement("div"); acts.className = "msg-actions";
+    m.actions.forEach((a) => {
+      const chip = document.createElement("button"); chip.type = "button"; chip.className = "act"; chip.textContent = a.label;
+      chip.onclick = () => {
+        const open = chip.nextElementSibling?.classList.contains("act-detail");
+        acts.querySelectorAll(".act-detail").forEach((x) => x.remove());
+        if (!open) { const d = document.createElement("div"); d.className = "act-detail"; d.textContent = a.detail; chip.after(d); }
+      };
+      acts.appendChild(chip);
+    });
+    wrap.appendChild(acts);
+  }
+  const meta = document.createElement("div"); meta.className = "msg-meta";
+  meta.textContent = [timeLabel(at), m.source && m.source !== "Typed" ? m.source : ""].filter(Boolean).join(" · ");
+  meta.title = at.toLocaleString();
+  wrap.appendChild(meta);
   return wrap;
 }
-function dayNode(d) {
-  const h = document.createElement("div");
-  h.className = "chat-day"; h.textContent = dayLabel(d);
-  return h;
+function dayNode(key) {
+  const h = document.createElement("div"); h.className = "chat-day"; h.dataset.day = key;
+  h.textContent = dayLabel(new Date(key)); return h;
+}
+// Day headings go wherever the day changes; recomputed after every insert, so pages joined
+// from either end never repeat or miss a heading.
+function relabelDays() {
+  const box = $("#messages");
+  box.querySelectorAll(".chat-day").forEach((h) => h.remove());
+  let last = null;
+  box.querySelectorAll(".msg-row").forEach((row) => {
+    if (row.dataset.day !== last) { row.before(dayNode(row.dataset.day)); last = row.dataset.day; }
+  });
 }
 function addMsg(role, text, extra = "", at = new Date(), source = "") {
   const box = $("#messages");
-  const key = at.toDateString();
-  if (chat.lastDay !== key) { box.appendChild(dayNode(at)); chat.lastDay = key; if (!chat.firstDay) chat.firstDay = key; }
-  const row = msgNode(role, text, at, source, extra);
-  box.appendChild(row); box.scrollTop = 1e9;
+  const row = msgNode({ role, text, at, source }, extra);
+  box.appendChild(row); relabelDays(); box.scrollTop = 1e9;
   return row.querySelector(".msg");
 }
-async function loadEarlier() {
-  if (chat.loading || !chat.more) return;
-  chat.loading = true;
+async function fetchPage(params) {
+  const q = new URLSearchParams(params);
+  if (chat.source) q.set("source", chat.source);
+  return api(`/api/history?${q}`);
+}
+function insertPage(page, where) {
   const box = $("#messages");
-  try {
-    const page = await api(`/api/history${chat.oldest ? `?before=${chat.oldest}` : ""}`);
-    chat.more = page.more;
-    if (!page.messages.length) return;
-    chat.oldest = page.messages[0].id;
-    const frag = document.createDocumentFragment();
-    let day = null;
-    page.messages.forEach((m) => {
-      const at = new Date(m.at), key = at.toDateString();
-      if (key !== day) { frag.appendChild(dayNode(at)); day = key; }
-      frag.appendChild(msgNode(m.role, m.text, at, m.source));
-    });
-    // The page's last day may continue into what's already shown: drop the duplicate heading.
-    const firstShown = box.querySelector(".chat-day");
-    if (firstShown && chat.firstDay === day) firstShown.remove();
-    chat.firstDay = new Date(page.messages[0].at).toDateString();
-    if (!chat.lastDay) chat.lastDay = day;
+  const frag = document.createDocumentFragment();
+  page.messages.forEach((m) => frag.appendChild(msgNode(m)));
+  if (where === "top") {
     const before = box.scrollHeight;
-    box.prepend(frag);
+    box.prepend(frag); relabelDays();
     box.scrollTop += box.scrollHeight - before;  // keep the view where it was
+  } else { box.appendChild(frag); relabelDays(); }
+  if (page.messages.length) {
+    if (where !== "bottom" || chat.oldest === null) chat.oldest = Math.min(chat.oldest ?? Infinity, page.messages[0].id);
+    chat.newest = Math.max(chat.newest ?? 0, page.messages[page.messages.length - 1].id);
+  }
+}
+async function loadEarlier() {
+  if (chat.loading || !chat.older || chat.oldest === null) return;
+  chat.loading = true;
+  try { const page = await fetchPage({ before: chat.oldest }); chat.older = page.older; insertPage(page, "top"); }
+  finally { chat.loading = false; }
+}
+async function loadLater() {
+  if (chat.loading || !chat.newer || chat.newest === null) return;
+  chat.loading = true;
+  try {
+    const page = await fetchPage({ after: chat.newest }); chat.newer = page.newer; insertPage(page, "bottom");
+    $("#chat-latest").classList.toggle("hidden", !chat.newer);
   } finally { chat.loading = false; }
 }
-async function loadChat() {
-  const box = $("#messages");
-  box.innerHTML = ""; Object.assign(chat, { oldest: null, more: true, lastDay: null, firstDay: null });
-  await loadEarlier();
-  if (!box.childElementCount) addMsg("assistant", "Good to see you. What can I do?");
-  box.scrollTop = 1e9;
-  // Fill the screen if one page doesn't reach the top, so scrolling up has somewhere to go.
-  while (chat.more && box.scrollHeight <= box.clientHeight) await loadEarlier();
+function resetChat() {
+  $("#messages").innerHTML = "";
+  Object.assign(chat, { oldest: null, newest: null, older: false, newer: false });
 }
-$("#messages").addEventListener("scroll", () => { if ($("#messages").scrollTop < 80) loadEarlier(); });
+async function fillScreen() {
+  const box = $("#messages");
+  while (chat.older && box.scrollHeight <= box.clientHeight) { const n = chat.oldest; await loadEarlier(); if (chat.oldest === n) break; }
+}
+async function loadChat() {
+  resetChat(); $("#chat-latest").classList.add("hidden");
+  const page = await fetchPage({});
+  chat.older = page.older; insertPage(page, "bottom");
+  chat.oldest = page.messages[0]?.id ?? null;
+  if (!page.messages.length) addMsg("assistant", chat.source ? "Nothing here yet." : "Good to see you. What can I do?");
+  $("#messages").scrollTop = 1e9;
+  await fillScreen();
+}
+const jumpToLatest = () => loadChat();
+async function jumpTo(params) {
+  resetChat();
+  const page = await fetchPage(params);
+  Object.assign(chat, { older: page.older, newer: page.newer });
+  if (!page.messages.length) { toast("Nothing from that day on"); return loadChat(); }
+  insertPage(page, "bottom"); chat.oldest = page.messages[0].id;
+  $("#chat-latest").classList.toggle("hidden", !chat.newer);
+  const row = page.target && $(`#messages [data-id="${page.target}"]`);
+  if (row) { row.scrollIntoView({ block: "center" }); row.classList.add("flash"); setTimeout(() => row.classList.remove("flash"), 2000); }
+  await fillScreen();
+}
+$("#messages").addEventListener("scroll", () => {
+  const box = $("#messages");
+  if (box.scrollTop < 80) loadEarlier();
+  if (box.scrollHeight - box.scrollTop - box.clientHeight < 80) loadLater();
+});
+$("#chat-latest").onclick = jumpToLatest;
+$("#chat-source").onchange = () => { chat.source = $("#chat-source").value; $("#chat-search").value ? runSearch() : loadChat(); };
+$("#chat-day").onchange = () => { const d = $("#chat-day").value; if (d) { closeSearch(); jumpTo({ day: d }); } };
+
+// search: matching messages, newest first; tap one to see it in the conversation
+let searchTimer = null;
+function closeSearch() { $("#chat-results").classList.add("hidden"); $("#messages").classList.remove("hidden"); }
+async function runSearch() {
+  const q = $("#chat-search").value.trim();
+  if (q.length < 2) return closeSearch();
+  const { results } = await api(`/api/history?q=${encodeURIComponent(q)}${chat.source ? `&source=${chat.source}` : ""}`);
+  const box = $("#chat-results");
+  box.innerHTML = results.length ? results.map((r) => {
+    const at = new Date(r.at);
+    return `<button class="result" data-id="${r.id}"><div class="result-when">${esc(dayLabel(at))} · ${esc(timeLabel(at))}
+      · ${esc(r.role === "user" ? "You" : r.role === "auto" ? "Automatic" : "Jarvis")}${r.source !== "Typed" ? ` · ${esc(r.source)}` : ""}</div>
+      <div class="result-text">${esc(r.text)}</div></button>`;
+  }).join("") : `<div class="empty">No messages match “${esc(q)}”.</div>`;
+  box.classList.remove("hidden"); $("#messages").classList.add("hidden");
+  box.querySelectorAll(".result").forEach((b) => (b.onclick = () => {
+    closeSearch(); jumpTo({ around: b.dataset.id });
+  }));
+}
+$("#chat-search").addEventListener("input", () => { clearTimeout(searchTimer); searchTimer = setTimeout(runSearch, 250); });
+$("#chat-search").addEventListener("search", () => { if (!$("#chat-search").value) closeSearch(); });
 $("#chat-form").addEventListener("submit", async (e) => {
   e.preventDefault();
+  closeSearch(); $("#chat-search").value = "";
+  if (chat.newer) await loadChat();  // looking at the past: go back to the live end first
   const text = $("#chat-input").value.trim(); if (!text) return;
   $("#chat-input").value = "";
   addMsg("user", text);

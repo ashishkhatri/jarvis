@@ -193,11 +193,11 @@ class Notebook:
         return out
 
     # --- capture ---------------------------------------------------------------
-    def after_turn(self, user_text: str, reply: str) -> None:
+    def after_turn(self, user_text: str, reply: str, session: str | None = None) -> None:
         """Start the capture pass in the background; the caller doesn't wait for it."""
         if not self.settings.auto_memory or len(user_text.split()) < 3 or user_text.startswith("["):
             return
-        task = asyncio.create_task(self._capture(user_text, reply))
+        task = asyncio.create_task(self._capture(user_text, reply, session))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
@@ -206,7 +206,7 @@ class Notebook:
         if self._tasks:
             await asyncio.gather(*list(self._tasks), return_exceptions=True)
 
-    async def _capture(self, user_text: str, reply: str) -> list[str]:
+    async def _capture(self, user_text: str, reply: str, session: str | None = None) -> list[str]:
         started = time.monotonic()
         try:
             related = await self.search(user_text, limit=6)
@@ -229,6 +229,9 @@ class Notebook:
             actions = parse_actions(resp.choices[0].message.content or "")
             done = self.apply(actions, related)
             log.info("Memory (%.1f s): %s", time.monotonic() - started, "; ".join(done) or "nothing to save")
+            if session:  # shown under the reply in the Chat tab
+                for line in done:
+                    self.memory.log(session, "tool", f"[memory] {line}")
             return done
         except Exception:
             log.exception("Saving notes after the turn failed")
