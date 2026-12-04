@@ -213,3 +213,17 @@ def test_device_names_in_the_app(tmp_path, ha):
     assert c.put("/api/device-names", json={"name": "X", "entity": "light.nope"}).status_code == 400
     assert c.delete("/api/device-names/binary_sensor.back_door_sensor_intrusion").status_code == 200
     assert c.get("/api/device-names").json()["names"] == []
+
+
+def test_near_miss_entity_ids_are_corrected_or_offered(tmp_path, ha):
+    ha.states.append({"entity_id": "binary_sensor.ring_door_sensor_gen_2_intrusion_2", "state": "off",
+                      "attributes": {"friendly_name": "Ring Door Sensor Gen 2 Intrusion 2"}})
+    ha.states.append({"entity_id": "binary_sensor.ring_door_sensor_gen_2_intrusion", "state": "off",
+                      "attributes": {"friendly_name": "Ring Door Sensor Gen 2 Intrusion"}})
+    j, _ = setup_home(tmp_path)
+    name = j.registry.get("name_device")
+    out = run(name.run(j.context(), {"entity_id": "binary_sensor.ring_door_sensor_gen2_intrusion_2", "name": "Front door"}))
+    assert "Home Assistant spells it binary_sensor.ring_door_sensor_gen_2_intrusion_2" in out
+    assert j.brain.home.names()["binary_sensor.ring_door_sensor_gen_2_intrusion_2"] == "Front door"
+    out = run(name.run(j.context(), {"entity_id": "binary_sensor.ring_door_sensor", "name": "Somewhere"}))
+    assert out.startswith("There's no entity") and "The closest are:" in out and "Ask the user which" in out

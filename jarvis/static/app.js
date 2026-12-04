@@ -381,6 +381,16 @@ async function loadChat() {
   await fillScreen();
 }
 const jumpToLatest = () => loadChat();
+// A reply drawn live has no action tags yet (and the memory pass adds its own a moment later),
+// so shortly after each reply, quietly redraw the latest messages from the log.
+let tagTimer = null;
+function refreshTagsSoon() {
+  clearTimeout(tagTimer);
+  tagTimer = setTimeout(() => {
+    const searching = !$("#chat-results").classList.contains("hidden");
+    if (!chat.newer && !searching && !$("#page-chat").classList.contains("hidden")) loadChat();
+  }, 2500);
+}
 async function jumpTo(params) {
   resetChat();
   const page = await fetchPage(params);
@@ -430,7 +440,7 @@ $("#chat-form").addEventListener("submit", async (e) => {
   $("#chat-input").value = "";
   addMsg("user", text);
   const wait = addMsg("assistant", "…", "pending");
-  try { const { reply } = await post("/api/chat", { text }); wait.textContent = reply || "(no reply)"; wait.classList.remove("pending"); }
+  try { const { reply } = await post("/api/chat", { text }); wait.textContent = reply || "(no reply)"; wait.classList.remove("pending"); refreshTagsSoon(); }
   catch (err) { wait.textContent = err.message; }
 });
 
@@ -457,7 +467,7 @@ async function sendTalk() {
     const r = await api("/api/voice", { method: "POST", body: form });
     if (!r.heard) { wait.remove(); return toast("I didn't catch that"); }
     wait.textContent = r.heard; wait.classList.remove("pending");
-    addMsg("assistant", r.reply);
+    addMsg("assistant", r.reply); refreshTagsSoon();
     if (r.audio) new Audio("data:audio/wav;base64," + r.audio).play().catch(() => {});
   } catch (err) { wait.textContent = err.message; }
 }
@@ -719,7 +729,7 @@ const handsFree = {
     else if (ev.type === "audio") { this.queue.push(ev); if (!this.playing) this.playNext(); }
     else if (ev.type === "stop") { this.queue = []; try { this.playing?.stop(); } catch { /* done */ } }
     else if (ev.type === "heard") showLive("user", ev.text);
-    else if (ev.type === "reply") showLive("assistant", ev.text);
+    else if (ev.type === "reply") { showLive("assistant", ev.text); refreshTagsSoon(); }
     else if (ev.type === "announce") showLive("assistant", "🔔 " + ev.text);
     else if (ev.type === "error") toast(ev.text);
   },

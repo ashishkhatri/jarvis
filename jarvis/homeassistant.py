@@ -224,6 +224,18 @@ class HomeAssistant:
         return loose, "loose"
 
 
+def closest_entities(eid: str, known) -> list[tuple[str, float]]:
+    """Real entity ids that look like the one given, best first, with how alike they are (0-1)."""
+    import difflib
+
+    domain = eid.split(".")[0]
+    pool = [e for e in known if e.startswith(domain + ".")] or list(known)
+    squash = lambda x: x.replace("_", "").replace(".", "")
+    scored = [(e, max(difflib.SequenceMatcher(None, eid, e).ratio(),
+                      difflib.SequenceMatcher(None, squash(eid), squash(e)).ratio())) for e in pool]
+    return sorted([x for x in scored if x[1] >= 0.75], key=lambda x: -x[1])[:5]
+
+
 ACTIONS = ["on", "off", "toggle", "brightness", "temperature", "mode", "open", "close", "stop", "lock", "unlock",
            "activate", "volume", "play", "pause", "next"]
 
@@ -354,13 +366,25 @@ def register_home_tools(registry, ha: HomeAssistant) -> None:
             known = {s["entity_id"] for s in await ha.states(fresh=True)}
         except HttpError as exc:
             return f"Couldn't reach Home Assistant to check that id: {exc}"
+        fixed = ""
         if eid not in known:
-            close = [e for e in known if eid.split(".")[-1] in e or e.split(".")[-1] in eid][:5]
-            return f"There's no entity '{eid}' in Home Assistant." + (f" Did they mean: {', '.join(close)}?" if close else "")
+            close = closest_entities(eid, known)
+            squash = lambda x: x.replace("_", "").replace(" ", "")
+            same = [e for e, _ in close if squash(e) == squash(eid)]
+            if len(same) == 1:  # only underscores differ (gen2 vs gen_2): it's that one
+                close = [(same[0], 1.0)]
+            # one clear winner: use it and say so
+            if close and close[0][1] >= 0.9 and (len(close) == 1 or close[0][1] - close[1][1] >= 0.05):
+                fixed = f" (Home Assistant spells it {close[0][0]}, not {eid})"
+                eid = close[0][0]
+            else:
+                hint = ", ".join(e for e, _ in close[:5])
+                return (f"There's no entity '{eid}' in Home Assistant." +
+                        (f" The closest are: {hint}. Ask the user which." if hint else ""))
         ha.set_name(eid, name or None)
         if not name:
             return f"Removed your name for {eid}."
-        return f"Saved: '{name}' is {eid}. It's in your context from now on, with its live state."
+        return f"Saved: '{name}' is {eid}{fixed}. It's in your context from now on, with its live state."
 
     @registry.register(
         "home_status",

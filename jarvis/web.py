@@ -323,7 +323,12 @@ class WebService:
         name = (data.get("name") or "").strip()
         need(eid and name, "Give both the name and the entity id.")
         known = {s["entity_id"] for s in await home.states(fresh=True)}
-        need(eid in known, f"There's no {eid} in Home Assistant.")
+        if eid not in known:
+            from .homeassistant import closest_entities
+
+            close = closest_entities(eid, known)
+            need(False, f"There's no {eid} in Home Assistant." +
+                 (f" Closest: {', '.join(e for e, _ in close[:3])}" if close else ""))
         if data.get("old") and data["old"] != eid:
             home.set_name(data["old"], None)
         home.set_name(eid, name)
