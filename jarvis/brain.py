@@ -144,6 +144,8 @@ class Brain:
         self.awaiting: dict[str, tuple[int, datetime]] = {}  # session -> (approval id, when asked)
         self._turn: dict = {"model": [], "tools": []}       # timings for the current request
         self.notebook = None                                 # long-term notes (set up in app.build)
+        self.monitor = None                                  # server monitoring (set up in app.build)
+        self.home = None                                     # Home Assistant (set up in app.build)
 
     # --- prompt ------------------------------------------------------------
     def _persona(self) -> str:
@@ -254,11 +256,15 @@ class Brain:
             lines.append("Open promises (things the user said they'd do; update_promise when they finish "
                          "or drop one):\n" + "\n".join(f"- {x}" for x in owed) if owed else
                          "Open promises: none.")
+            servers = self.monitor.context_line(tz) if self.monitor else None
+            if servers:
+                lines.append(servers)
         except Exception:
             pass
         return "\n".join(lines) or "- (nothing scheduled)"
 
-    def build_messages(self, text: str, session: str, channel: str, related: str | None = None) -> list[dict]:
+    def build_messages(self, text: str, session: str, channel: str, related: str | None = None,
+                       home: str | None = None) -> list[dict]:
         messages = [{"role": "system", "content": self.build_system_prompt(channel)}]
         cutoff = max(self.started, datetime.now(timezone.utc) - timedelta(minutes=30))
         since = cutoff.isoformat(timespec="seconds")
@@ -270,6 +276,8 @@ class Brain:
         for row in rows:
             messages.append({"role": row["role"], "content": row["content"]})
         context = self.build_context(text, related)
+        if home:
+            context += "\n\n# " + home
         done = self._recent_actions(session, since)
         if done:
             context += ("\n\n# What you looked up or did in this conversation (results included; "
@@ -455,7 +463,13 @@ class Brain:
             if talks:
                 related += ("\n" if related else "") + "Earlier conversations:\n" + "\n".join(
                     f"- {self.notebook.describe(x)}" for x in talks)
-        messages = self.build_messages(text, session, channel, related)
+        home = None
+        if self.home and self.home.enabled:
+            try:
+                home = await self.home.context_block()
+            except Exception:
+                log.exception("Reading Home Assistant failed")
+        messages = self.build_messages(text, session, channel, related, home)
         self.memory.log(session, "user", text)
         note = await self._answer_approval(text, session, ctx)
         if note:

@@ -60,6 +60,7 @@ _ACTION_LABELS = {
     "remember": "Saved a note", "recall": "Searched notes", "forget": "Deleted notes",
     "get_weather": "Checked the weather", "get_time": "Checked the time", "think_deeply": "Thought it over",
     "add_promise": "Tracked a promise", "update_promise": "Updated a promise",
+    "control_home": "Controlled the house", "home_status": "Checked the house", "server_status": "Checked the servers",
 }
 
 

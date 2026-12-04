@@ -110,6 +110,36 @@ day at all comes up in the next one. Saying *"I sent Julie the quote"* closes it
 tomorrow"* moves it; *"drop it"* removes it. Ask *"What do I still need to do?"* any time.
 They're on the Today page too.
 
+### Your home (Home Assistant)
+
+With Home Assistant connected, he sees every room, device and sensor, live.
+
+- *"Turn off the living room lights"* (a whole room) · *"Turn on the hall lamp"* (one device)
+- *"Dim the bedroom to 30%"* · *"Set the thermostat to 72"* · *"Put the heat on"*
+- *"Close the blinds"* · *"Lock the front door"* · *"Movie night"* (scenes and scripts)
+- *"Is the garage door open?"* · *"What's the temperature in the office?"* ·
+  *"Did I leave any lights on?"* · *"Is the back door locked?"*
+
+**Unlocking a door, or opening a garage door or gate, waits for your OK.** If he isn't sure
+which device you mean, he asks rather than guessing. He never switches on the whole house
+because he didn't recognise a room.
+
+### Your servers
+
+He keeps an eye on the Proxmox server every few minutes:
+- **ZFS pool health** and **disk health checks**
+- **Storage** getting full
+- **Containers or VMs** that stop
+- **Backups** that fail
+- **Web services** you list (Immich, Vaultwarden...) that stop answering
+
+He speaks up when something goes wrong, and again when it's fixed: *"A problem with the
+servers: the tankz ZFS pool is DEGRADED."* Critical problems are announced straight away,
+even at night; lesser ones wait for the morning briefing during quiet hours.
+
+- *"How's the server?"* · *"Did last night's backup work?"* · *"Is Immich up?"* ·
+  *"How much space is left on tankz?"* · *"What's running?"*
+
 ### Weather
 
 - *"What's the weather?"* · *"Do I need a jacket?"* · *"Is it going to rain tomorrow?"*
@@ -197,6 +227,39 @@ pct exec <CTID> -- /usr/local/bin/jarvis backup          # saves a zip of his me
 pct exec <CTID> -- /usr/local/bin/jarvis-restore <file>  # restores one
 ```
 
+### Home Assistant
+
+In Home Assistant: your profile → **Security** → **Long-lived access tokens** → **Create
+token**. Then in `.env`:
+
+```
+HA_URL=http://<home-assistant-ip>:8123
+HA_TOKEN=<the token>
+```
+
+Rooms come from Home Assistant's areas, so assign devices to areas there; names come from
+each device's friendly name.
+
+### Server monitoring
+
+Create a **read-only** Proxmox API token, on the Proxmox host:
+
+```bash
+pveum user add jarvis@pve --comment "Jarvis monitoring"
+pveum aclmod / -user jarvis@pve -role PVEAuditor
+pveum user token add jarvis@pve monitor --privsep 0
+```
+
+The last command prints the secret once. Then in `.env`:
+
+```
+PVE_URL=https://<proxmox-ip>:8006
+PVE_TOKEN=jarvis@pve!monitor=<the secret>
+WATCH_URLS=Immich=http://<ip>:2283, Vaultwarden=https://<ip>
+```
+
+PVEAuditor can only read: Jarvis can see the server's health but can't change anything.
+
 ### Importing a Google calendar
 
 Export from Google Calendar (Settings → Import & export → Export), copy the zip to the
@@ -220,6 +283,7 @@ Everything is checked from the Proxmox host. Replace `<CTID>` with the container
 | Whether the model link, thinking switch, tools and embeddings work | `pct exec <CTID> -- /usr/local/bin/jarvis check` |
 | Where the time goes on a request | `pct exec <CTID> -- /usr/local/bin/jarvis bench --voice` |
 | Anything waiting for approval | `pct exec <CTID> -- /usr/local/bin/jarvis approvals` |
+| Server checks and Home Assistant calls | `pct exec <CTID> -- journalctl -u jarvis -n 200 --no-pager \| grep -iE "monitor\|home assistant"` |
 
 Each request logs its timing: speech-to-text, every model call (prompt size, thinking on or
 off), every tool, and how long until his voice started. Common causes of slowness:
@@ -245,5 +309,5 @@ uv run jarvis serve       # web app, reminders and push (what the server runs)
 Layout: `jarvis/brain.py` (model loop, context, guards), `intents.py` (exact commands
 answered without the model), `notebook.py` (notes saved after each exchange, search by
 meaning), `promises.py`, `memory.py`, `events.py` (calendar), `routines.py`, `trackers.py`,
-`lists.py`, `scheduler.py`, `web.py` + `static/` (the app), `voice/` (wake word, speech,
+`lists.py`, `monitor.py` (server checks), `homeassistant.py`, `scheduler.py`, `web.py` + `static/` (the app), `voice/` (wake word, speech,
 rooms), `ct/` and `install/` (Proxmox installer and updater).

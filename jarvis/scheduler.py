@@ -70,6 +70,7 @@ class Scheduler:
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.tz = ZoneInfo(jarvis.settings.timezone)
         self._last_alert_check: datetime | None = None
+        self._last_monitor: datetime | None = None
 
     # --- helpers -------------------------------------------------------------
     def now_local(self) -> datetime:
@@ -115,9 +116,36 @@ class Scheduler:
                 await self._say(f"Pardon the interruption, {name}. A reminder: {r['text']}.")
         await self._promise_checkins(now)
         await self._run_routines()
+        monitor = getattr(self.j.brain, "monitor", None)
+        if monitor and monitor.enabled and (self._last_monitor is None or
+                                            now - self._last_monitor >= timedelta(minutes=self.j.settings.monitor_minutes)):
+            self._last_monitor = now
+            await self._check_servers(monitor)
         if self._last_alert_check is None or now - self._last_alert_check >= timedelta(seconds=55):
             self._last_alert_check = now
             await self._event_alerts()
+
+    async def _check_servers(self, monitor) -> None:
+        """Speak up when a server problem starts or ends. Critical ones can't wait for morning."""
+        try:
+            new, fixed = await monitor.check()
+        except Exception:
+            log.exception("Server check failed")
+            return
+        name = self.j.settings.user_name
+        for p in new:
+            if p["severity"] == "critical" or not self.quiet():
+                await self._say(f"Pardon me, {name}. A problem with the servers: {p['text']}")
+            else:
+                self.j.memory.hold(f"Server problem overnight: {p['text']}")
+        for p in fixed:
+            text = p.get("fixed")
+            if not text:  # e.g. a failed backup aging out isn't news
+                continue
+            if self.quiet():
+                self.j.memory.hold(text)
+            else:
+                await self._say(f"Good news, {name}. {text}")
 
     async def _promise_checkins(self, now: datetime) -> None:
         """Ask about a promise when the time the user gave comes round (not in quiet hours)."""

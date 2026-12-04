@@ -66,6 +66,13 @@ class Settings:
     auto_memory: bool = False          # save notes after each exchange (on by default via .env loading)
     embed_model: str = ""              # LM Studio embedding model id; empty = keyword search only
     embed_min_similarity: float = 0.55
+    pve_url: str = ""                  # Proxmox API, e.g. https://192.168.1.10:8006
+    pve_token: str = ""                # read-only API token: user@realm!tokenid=secret
+    pve_verify_tls: bool = False       # Proxmox uses a self-signed certificate by default
+    watch_urls: str = ""               # web services to check: "Immich=http://..., Vaultwarden=https://..."
+    monitor_minutes: int = 5
+    ha_url: str = ""                   # Home Assistant, e.g. http://192.168.1.30:8123
+    ha_token: str = ""                 # a long-lived access token from your HA profile
     # Safety stop for tool-calling loops.
     max_tool_rounds: int = 5
 
@@ -98,6 +105,13 @@ def load_settings(env_file: str | None = None) -> Settings:
         llm_model=env.get("LLM_MODEL", Settings.llm_model),
         llm_temperature=float(env.get("LLM_TEMPERATURE", Settings.llm_temperature)),
         auto_memory=env.get("AUTO_MEMORY", "1").lower() not in ("0", "false", "no", "off"),
+        pve_url=env.get("PVE_URL", ""),
+        pve_token=env.get("PVE_TOKEN", ""),
+        pve_verify_tls=env.get("PVE_VERIFY_TLS", "0").lower() in ("1", "true", "yes", "on"),
+        watch_urls=env.get("WATCH_URLS", ""),
+        monitor_minutes=int(env.get("MONITOR_MINUTES", "5")),
+        ha_url=env.get("HA_URL", ""),
+        ha_token=env.get("HA_TOKEN", ""),
         embed_model=env.get("EMBED_MODEL", ""),
         embed_min_similarity=float(env.get("EMBED_MIN_SIMILARITY", "0.55")),
         llm_extra_body=extra,

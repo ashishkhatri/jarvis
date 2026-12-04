@@ -160,6 +160,34 @@ def _check(args) -> None:
                 print(f"   OK: {len(vec[0])}-number vectors in {time.monotonic() - start:.1f} s.")
             else:
                 print(f"   FAILED: is {model!r} loaded in LM Studio, with that exact id?")
+
+        home = j.brain.home
+        print("6. Home Assistant ...")
+        if not home.enabled:
+            print("   Not set up (HA_URL and HA_TOKEN in .env).")
+        else:
+            try:
+                devices = await home.devices()
+                rooms = {d["area"] for d in devices if d["area"]}
+                print(f"   OK: {len(devices)} devices in {len(rooms)} rooms" +
+                      ("" if rooms else " (assign devices to areas in Home Assistant so rooms work)"))
+            except Exception as exc:
+                print(f"   FAILED: {exc}")
+
+        mon = j.brain.monitor
+        print("7. Server monitoring ...")
+        if not mon.enabled:
+            print("   Not set up (PVE_URL and PVE_TOKEN in .env).")
+        else:
+            snap = await mon.snapshot()
+            if snap.get("error"):
+                print(f"   FAILED: {snap['error']}")
+            else:
+                n = snap["nodes"]
+                print(f"   OK: {len(n)} node(s), {sum(len(x['guests']) for x in n)} containers/VMs, "
+                      f"{sum(len(x['pools']) for x in n)} ZFS pool(s)")
+            for svc in snap["services"]:
+                print(f"   {svc['name']}: {'up' if svc['up'] else 'DOWN'} ({svc['detail']})")
         return 0
 
     sys.exit(asyncio.run(run()))
