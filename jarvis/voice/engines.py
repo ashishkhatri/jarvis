@@ -35,7 +35,8 @@ class WakeWordDetector:
 
     def process(self, frame: np.ndarray) -> bool:
         scores = self.model.predict(frame)
-        return max(scores.values(), default=0.0) >= self.threshold
+        self.last_score = max(scores.values(), default=0.0)
+        return self.last_score >= self.threshold
 
     def reset(self) -> None:
         self.model.reset()

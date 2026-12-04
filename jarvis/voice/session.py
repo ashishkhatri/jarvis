@@ -107,13 +107,18 @@ class RoomSession:
     async def _watch_for_wake(self) -> None:
         """While Jarvis thinks or speaks, keep listening for the wake word to interrupt him."""
         self.wake.reset()
+        self._barge_peak = (0.0, -120.0)  # (best wake-word score, loudest mic level) while he talked
         while True:
             frame = await self.endpoint.next_frame()
             if self._barged:
                 self._barge_buffer.append(frame)  # what you say after "Hey Jarvis"
                 continue
             self.preroll.append(frame)
-            if self.wake.process(frame):
+            hit = self.wake.process(frame)
+            level = 20 * np.log10(max(float(np.sqrt(np.mean(frame.astype(np.float32) ** 2))), 1.0) / 32768)
+            score = float(getattr(self.wake, "last_score", 0.0))
+            self._barge_peak = (max(self._barge_peak[0], score), max(self._barge_peak[1], level))
+            if hit:
                 log.info("[%s] interrupted by the wake word", self.endpoint.name)
                 self._barged = True
                 self.interruptions += 1
@@ -136,6 +141,10 @@ class RoomSession:
                 await watcher
             except asyncio.CancelledError:
                 pass
+            score, level = getattr(self, "_barge_peak", (0.0, -120.0))
+            if not self._barged:  # to diagnose interrupting: how close did "Hey Jarvis" get?
+                log.info("[%s] while busy: best wake-word score %.2f (needs %.2f), loudest mic %.0f dBFS",
+                         self.endpoint.name, score, getattr(self.wake, "threshold", 0.5), level)
         return self._barged
 
     async def _listen_after_interrupt(self) -> None:
