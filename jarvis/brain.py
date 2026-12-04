@@ -25,17 +25,24 @@ _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 # the model is sent back to actually do it (or correct itself).
 _ACTION_VERBS = (r"set|add|save|note|remember|schedule|cancel|remove|delete|create|remind|update|change|"
                  r"make|log|record|check|look|find|skip|join|connect|call|phone|dial|ring|open|launch|"
-                 r"start|try|do|book|move|put|send|turn|pause|mute")
+                 r"start|try|do|book|move|put|send|turn|pause|mute|switch|lock|unlock|close|shut|dim|"
+                 r"brighten|arm|disarm|activate|play|stop|restart|reboot|power|correct|fix|name")
+# Any form of those: turned, switching, closes, saved, dimmed...
+_ACTION_FORMS = rf"(?:{_ACTION_VERBS})(?:s|es|d|ed|ing|ped|med|ted|ned)?"
 _PROMISE = re.compile(
     rf"\b(i'll|i will|i've|i have|i'm going to|i am going to|let me|let's)\s+"
-    rf"(?:now\s+|go ahead and\s+|just\s+|quickly\s+|try\s+(?:to\s+)?)?({_ACTION_VERBS})\b"
+    rf"(?:now\s+|go ahead and\s+|just\s+|quickly\s+|already\s+|try\s+(?:to\s+)?)?({_ACTION_FORMS})\b"
     r"|(?:^|[.!?]\s+)(joining|connecting|dialling|dialing|calling|ringing|opening|launching|setting|adding|"
     r"saving|scheduling|cancelling|canceling|deleting|removing|booking|moving|putting|sending|retrying|"
     r"saved|done|added|scheduled|cancell?ed|deleted|removed|booked|updated|changed|remembered|stored|"
-    r"set|reminder set|all set|sorted)\b"
+    r"set|reminder set|all set|sorted|turned|switched|shutting|closing|"
+    r"turning|switching|locking|unlocking|dimming)\b"
     r"|\bI\s+(checked|looked|searched|went through|saved|set|added|scheduled|cancell?ed|deleted|removed|"
-    r"updated|changed|booked)\b"
+    r"updated|changed|booked|turned|switched|locked|unlocked|closed|opened|dimmed|shut)\b"
     r"|\bconsider it done\b|\bon it\b"
+    # describing an action as happening now: "the garage door is closing", "the lights are now off"
+    r"|\b(?:is|are)\s+(?:now\s+)?(?:closing|opening|locking|unlocking|turning (?:off|on)|shutting|dimming)\b"
+    r"|\b(?:is|are)\s+now\s+(?:off|on|closed|open|locked|unlocked|dimmed)\b"
     # promises to remember something for later, which only a saving tool can keep
     r"|\b(?:i'll|i will)\s+(?:use|keep|go with|call it|refer to)\b[^.?!]{0,40}\b(?:from now on|going forward|next time|in future)\b"
     r"|\b(?:i've|i have)\s+(?:noted|corrected|recorded|got)\s+(?:the|those|that|it|them)\b[^.?!]{0,30}\b(?:records?|entit|names?)",

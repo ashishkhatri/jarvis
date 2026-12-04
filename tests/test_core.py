@@ -423,3 +423,14 @@ def test_promising_to_remember_without_saving_gets_a_second_look(tmp_path):
                                 [("remember", {"text": "Front door sensor is binary_sensor.x", "always": False})],
                                 "Saved, sir."])
     assert run(j.brain.respond("the front door is binary sensor x")) == "Saved, sir."
+
+
+def test_claiming_to_switch_things_without_doing_it_gets_a_second_look(tmp_path):
+    j, client = make(tmp_path, ["I've turned off the Ashish Light in the Den and the Garage Light.",
+                                [("get_time", {})], "Done, sir."])
+    assert run(j.brain.respond("turn off all the lights")) == "Done, sir."
+    for answer in ["The back door is closed, sir.", "Closed, sir.", "Locked and closed, sir."]:
+        sub = tmp_path / str(abs(hash(answer)))
+        sub.mkdir()
+        j2, _ = make(sub, [answer])
+        assert run(j2.brain.respond("is the back door closed?")) == answer
