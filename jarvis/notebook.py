@@ -21,7 +21,7 @@ import math
 import re
 import struct
 import time
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from . import promises
@@ -29,6 +29,11 @@ from . import promises
 log = logging.getLogger(__name__)
 
 SCHEMA = """
+CREATE TABLE IF NOT EXISTS exchange_vectors (
+    message_id INTEGER PRIMARY KEY,         -- the user's message that starts the exchange
+    model      TEXT NOT NULL,
+    vec        BLOB NOT NULL
+);
 CREATE TABLE IF NOT EXISTS note_vectors (
     note_id INTEGER PRIMARY KEY,
     model   TEXT NOT NULL,
@@ -113,6 +118,21 @@ def _dot(a: list[float], b: list[float]) -> float:
     return sum(x * y for x, y in zip(a, b))
 
 
+def _ranked(qvec: list[float], vectors: dict[int, list[float]], top: int = 10) -> list[tuple[float, int]]:
+    """(similarity, id) for the closest vectors, best first. Uses numpy when it's installed."""
+    if not vectors:
+        return []
+    try:
+        import numpy as np
+
+        ids = list(vectors)
+        sims = np.asarray([vectors[i] for i in ids], dtype=np.float32) @ np.asarray(qvec, dtype=np.float32)
+        best = np.argsort(-sims)[:top]
+        return [(float(sims[k]), ids[k]) for k in best]
+    except ImportError:
+        return sorted(((_dot(qvec, v), i) for i, v in vectors.items()), reverse=True)[:top]
+
+
 class Notebook:
     def __init__(self, settings, memory, client):
         self.settings = settings
@@ -180,8 +200,7 @@ class Notebook:
         if qvec:
             vectors = await self._vectors()
             floor = self.settings.embed_min_similarity + (0.05 if strict else 0)
-            ranked = sorted(((_dot(qvec[0], v), i) for i, v in vectors.items()), reverse=True)[:10]
-            for rank, (sim, i) in enumerate(ranked):
+            for rank, (sim, i) in enumerate(_ranked(qvec[0], vectors)):
                 if sim >= floor:
                     scores[i] = scores.get(i, 0) + 1 / (60 + rank) + sim / 100
         best = sorted(scores, key=scores.get, reverse=True)[:limit]
@@ -191,6 +210,84 @@ class Notebook:
             if row:
                 out.append({"id": row["id"], "text": row["text"], "created": row["created"]})
         return out
+
+    # --- past conversations ------------------------------------------------------
+    def exchanges(self, where: str = "", params: tuple = (), limit: int = 50, order: str = "DESC") -> list[dict]:
+        """What the user said and what Jarvis answered, as pairs, from every device."""
+        marks = ",".join("?" * len(SKIP_SESSIONS))
+        rows = self.memory._query(
+            f"""SELECT u.id, u.session, u.content AS said, u.created,
+                   (SELECT a.content FROM messages a WHERE a.session = u.session AND a.role = 'assistant'
+                    AND a.id > u.id ORDER BY a.id LIMIT 1) AS reply
+                FROM messages u
+                WHERE u.role = 'user' AND u.content NOT LIKE '[%' AND u.session NOT IN ({marks}) {where}
+                ORDER BY u.id {order} LIMIT ?""",
+            (*SKIP_SESSIONS, *params, limit))
+        return [dict(r) for r in rows]
+
+    async def _exchange_vectors(self, backfill: int = 128) -> dict[int, list[float]]:
+        """Vectors for past exchanges, embedding up to `backfill` new ones (newest first) per call."""
+        have = {r["message_id"] for r in self.memory._query(
+            "SELECT message_id FROM exchange_vectors WHERE model=?", (self.model,))}
+        missing = [x for x in self.exchanges(limit=5000) if x["id"] not in have and x["reply"]][:backfill]
+        for start in range(0, len(missing), 64):
+            batch = missing[start:start + 64]
+            vecs = await self._embed([_exchange_text(x) for x in batch], "document")
+            if vecs is None:
+                break
+            for x, v in zip(batch, vecs):
+                self.memory._exec("INSERT OR REPLACE INTO exchange_vectors(message_id, model, vec) VALUES (?, ?, ?)",
+                                  (x["id"], self.model, _pack(v)))
+        rows = self.memory._query("SELECT message_id, vec FROM exchange_vectors WHERE model=?", (self.model,))
+        return {r["message_id"]: _unpack(r["vec"]) for r in rows}
+
+    async def search_conversations(self, query: str, limit: int = 5, before: str | None = None,
+                                   strict: bool = False) -> list[dict]:
+        """Past exchanges about something, by keywords and by meaning, best first.
+
+        before (an ISO time) leaves out the conversation still in view; strict is for searches
+        nobody asked for, so only clear matches come back.
+        """
+        cutoff = ("AND u.created < ?", (before,)) if before else ("", ())
+        scores: dict[int, float] = {}
+        words = keywords(query)
+        if words and not strict:
+            like = " OR ".join("instr(lower(u.content), ?) > 0" for _ in words)
+            cands = self.exchanges(f"AND ({like}) {cutoff[0]}", (*words, *cutoff[1]), limit=300)
+            ranked = sorted(cands, key=lambda x: -sum(w in f"{x['said']} {x['reply'] or ''}".lower() for w in words))
+            for rank, x in enumerate(ranked[:10]):
+                scores[x["id"]] = 1 / (60 + rank)
+        qvec = await self._embed([query], "query")
+        if qvec:
+            vectors = await self._exchange_vectors()
+            floor = self.settings.embed_min_similarity + (0.1 if strict else 0)
+            for rank, (sim, i) in enumerate(_ranked(qvec[0], vectors)):
+                if sim >= floor:
+                    scores[i] = scores.get(i, 0) + 1 / (60 + rank) + sim / 100
+        if not scores:
+            return []
+        ids = sorted(scores, key=scores.get, reverse=True)
+        marks = ",".join("?" * len(ids))
+        found = {x["id"]: x for x in self.exchanges(f"AND u.id IN ({marks}) {cutoff[0]}", (*ids, *cutoff[1]),
+                                                   limit=len(ids))}
+        return [found[i] for i in ids if i in found][:limit]
+
+    def on_day(self, day: str, limit: int = 40) -> list[dict]:
+        """Everything said on a local day, in order."""
+        tz = ZoneInfo(self.settings.timezone)
+        start = datetime.combine(datetime.fromisoformat(day).date(), datetime.min.time(), tz)
+        lo = start.astimezone(ZoneInfo("UTC")).isoformat(timespec="seconds")
+        hi = (start + timedelta(days=1)).astimezone(ZoneInfo("UTC")).isoformat(timespec="seconds")
+        return self.exchanges("AND u.created >= ? AND u.created < ?", (lo, hi), limit=limit, order="ASC")
+
+    def describe(self, x: dict, with_day: bool = True) -> str:
+        """One exchange as a line for the model: when, where, what was said."""
+        tz = ZoneInfo(self.settings.timezone)
+        at = datetime.fromisoformat(x["created"]).astimezone(tz)
+        when = at.strftime("%a %d %b %I:%M %p" if with_day else "%I:%M %p").replace(" 0", " ")
+        where = "spoken" if x["session"].startswith("room:") else "typed"
+        reply = " ".join((x["reply"] or "(no reply)").split())
+        return f"[{when}, {where}] User: {x['said'][:300]} | Jarvis: {reply[:300]}"
 
     # --- capture ---------------------------------------------------------------
     def after_turn(self, user_text: str, reply: str, session: str | None = None) -> None:
@@ -232,6 +329,8 @@ class Notebook:
             if session:  # shown under the reply in the Chat tab
                 for line in done:
                     self.memory.log(session, "tool", f"[memory] {line}")
+            if self.model:  # index this exchange (and a few older ones) for searching later
+                await self._exchange_vectors(backfill=16)
             return done
         except Exception:
             log.exception("Saving notes after the turn failed")
@@ -278,6 +377,13 @@ class Notebook:
                 promises.close(self.memory, nid, status)
                 done.append(f"promise #{nid} {status}")
         return done
+
+
+SKIP_SESSIONS = ("selftest", "bench")
+
+
+def _exchange_text(x: dict) -> str:
+    return f"User: {x['said']}\nJarvis: {x['reply'] or ''}"[:1200]
 
 
 def parse_actions(raw: str) -> list[dict]:

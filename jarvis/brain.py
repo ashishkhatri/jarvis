@@ -262,7 +262,12 @@ class Brain:
         messages = [{"role": "system", "content": self.build_system_prompt(channel)}]
         cutoff = max(self.started, datetime.now(timezone.utc) - timedelta(minutes=30))
         since = cutoff.isoformat(timespec="seconds")
-        for row in self.memory.recent_messages(session, self.settings.history_messages, since):
+        # One conversation, whichever device it happens on: what was just said on the phone
+        # is still in view when the user carries on in a room.
+        rows = (self.memory.recent_messages(session, self.settings.history_messages, since)
+                if session in ("selftest", "bench") else
+                self.memory.recent_conversation(self.settings.history_messages, since))
+        for row in rows:
             messages.append({"role": row["role"], "content": row["content"]})
         context = self.build_context(text, related)
         done = self._recent_actions(session, since)
@@ -274,10 +279,12 @@ class Brain:
 
     def _recent_actions(self, session: str, since: str, limit: int = 12) -> str:
         """The tool calls and results behind recent replies, which the chat history leaves out."""
+        own = session in ("selftest", "bench")
         rows = self.memory._query(
-            "SELECT content, created FROM messages WHERE session=? AND role='tool' AND created >= ? "
+            "SELECT content, created FROM messages WHERE role='tool' AND created >= ? "
             "AND content NOT LIKE '[promise check]%' AND content NOT LIKE 'quick_command()%' "
-            "ORDER BY id DESC LIMIT ?", (session, since, limit))
+            + ("AND session=? " if own else "AND session NOT IN ('selftest','bench') ")
+            + "ORDER BY id DESC LIMIT ?", (since, session, limit) if own else (since, limit))
         tz = ZoneInfo(self.settings.timezone)
         out = []
         for r in reversed(rows):
@@ -441,6 +448,13 @@ class Brain:
         if self.notebook:
             found = await self.notebook.search(text, limit=3, strict=True)
             related = "\n".join(f"- #{n['id']}: {n['text']}" for n in found)
+            # Earlier conversations about the same thing, from before what's already in view.
+            window = max(self.started, datetime.now(timezone.utc) - timedelta(minutes=30))
+            talks = await self.notebook.search_conversations(
+                text, limit=2, before=window.isoformat(timespec="seconds"), strict=True)
+            if talks:
+                related += ("\n" if related else "") + "Earlier conversations:\n" + "\n".join(
+                    f"- {self.notebook.describe(x)}" for x in talks)
         messages = self.build_messages(text, session, channel, related)
         self.memory.log(session, "user", text)
         note = await self._answer_approval(text, session, ctx)

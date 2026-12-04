@@ -44,23 +44,45 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
 
     @registry.register(
         "recall",
-        "Search everything saved about the user (key facts and notes). Use before saying you don't "
-        "know something.",
+        "Search everything you know about the user: key facts, notes, and past conversations from every "
+        "device. Give 'query' for a topic ('the plumber', 'what the vet said'), 'day' (local YYYY-MM-DD) "
+        "for what was talked about on a day ('yesterday'), or both. Use before saying you don't know.",
         {
             "type": "object",
-            "properties": {"query": {"type": "string", "description": "What to look for."}},
-            "required": ["query"],
+            "properties": {
+                "query": {"type": "string", "description": "What to look for."},
+                "day": {"type": "string", "description": "A local date, YYYY-MM-DD, to see that day's conversations."},
+            },
         },
     )
-    async def recall(ctx: ToolContext, query: str) -> str:
-        facts = ctx.memory.search_facts(query)
+    async def recall(ctx: ToolContext, query: str = "", day: str = "") -> str:
         notebook = ctx.extras.get("notebook")
+        out = []
+        if day and notebook:
+            try:
+                talks = notebook.on_day(day)
+            except ValueError:
+                return "Give the day as YYYY-MM-DD."
+            if query:
+                words = [w.lower() for w in query.split()]
+                talks = [x for x in talks if any(w in f"{x['said']} {x['reply']}".lower() for w in words)] or talks
+            out.append(f"Conversations on {day}:" if talks else f"No conversations on {day}.")
+            out += [notebook.describe(x, with_day=False) for x in talks]
+            return "\n".join(out)
+        if not query:
+            return "Give a query, a day, or both."
+        facts = ctx.memory.search_facts(query)
         rows = await notebook.search(query, limit=6) if notebook else ctx.memory.search_notes(query, limit=5)
-        out = [f"Key fact: {f['text']}" for f in facts]
+        out += [f"Key fact: {f['text']}" for f in facts]
         out += [f"Note #{r['id']} ({r['created'][:10]}): {r['text']}" for r in rows]
+        if notebook:
+            talks = await notebook.search_conversations(query, limit=5)
+            if talks:
+                out.append("From past conversations:")
+                out += [notebook.describe(x) for x in talks]
         if not out:
-            return ("Nothing matching that in notes. Your key facts (in your instructions) still stand; "
-                    "check them before saying you don't know.")
+            return ("Nothing matching that in notes or past conversations. Your key facts (in your "
+                    "instructions) still stand; check them before saying you don't know.")
         return "\n".join(out)
 
     @registry.register(

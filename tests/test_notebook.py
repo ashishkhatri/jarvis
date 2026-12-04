@@ -180,3 +180,72 @@ def test_parse_actions_tolerates_fences_and_junk():
     assert parse_actions('```json\n{"actions": [{"op": "add", "text": "x"}]}\n```') == [{"op": "add", "text": "x"}]
     assert parse_actions("Nothing to save.") == []
     assert parse_actions('{"actions": "nope"}') == []
+
+
+# --- past conversations ---------------------------------------------------------
+def say(j, session, user, reply, when):
+    for role, text in (("user", user), ("assistant", reply)):
+        j.memory._exec("INSERT INTO messages(session, role, content, created) VALUES (?, ?, ?, ?)",
+                       (session, role, text, when))
+
+
+def test_recall_finds_past_conversations_by_meaning_and_by_day(tmp_path):
+    j, _ = make(tmp_path, [])
+    say(j, "phone", "the furnace guy says the air filter is clogged", "I'll keep that in mind, sir.",
+        "2026-11-20T16:00:00+00:00")
+    say(j, "room:web", "the vet said to watch her ear", "Noted, sir.", "2026-11-25T18:30:00+00:00")
+    say(j, "room:web", "what's the weather", "Sunny, sir.", "2026-11-25T19:00:00+00:00")
+    recall = j.registry.get("recall")
+    out = run(recall.run(j.context(), {"query": "what did the HVAC person say"}))
+    assert "From past conversations:" in out and "air filter is clogged" in out and "typed" in out
+    day = run(recall.run(j.context(), {"day": "2026-11-25"}))
+    assert day.startswith("Conversations on 2026-11-25:") and "vet said" in day and "weather" in day
+    assert "spoken" in day and "12:30 PM" in day                       # local times
+    assert "No conversations" in run(recall.run(j.context(), {"day": "2026-11-01"}))
+    both = run(recall.run(j.context(), {"day": "2026-11-25", "query": "vet"}))
+    assert "vet said" in both and "weather" not in both
+
+
+def test_keyword_search_works_without_an_embedding_model(tmp_path):
+    j, _ = make(tmp_path, [], embed_model="")
+    say(j, "phone", "the plumber is coming friday at 10", "Very good, sir.", "2026-11-20T16:00:00+00:00")
+    found = run(j.brain.notebook.search_conversations("when is the plumber coming"))
+    assert found and found[0]["said"].startswith("the plumber")
+
+
+def test_one_conversation_across_devices(tmp_path):
+    j, client = make(tmp_path, ["Pasta it is, sir.", actions(), "The pasta, sir.", actions()])
+
+    async def go():
+        await j.brain.respond("let's make pasta tonight", session="phone")
+        await j.brain.notebook.wait()
+        await j.brain.respond("what did I say we're making?", session="room:web")
+        await j.brain.notebook.wait()
+
+    run(go())
+    room = client.requests[2]["messages"]
+    assert any(m["content"] == "let's make pasta tonight" for m in room)
+
+
+def test_relevant_old_conversations_show_up_by_themselves(tmp_path):
+    j, client = make(tmp_path, ["The ear, sir.", actions()])
+    say(j, "room:web", "the vet said to watch her ear", "Noted, sir.", "2026-11-25T18:30:00+00:00")
+
+    async def go():
+        await j.brain.respond("what did the vet tell me about the dog?")
+        await j.brain.notebook.wait()
+
+    run(go())
+    sent = client.requests[0]["messages"][-1]["content"]
+    assert "Earlier conversations:" in sent and "the vet said to watch her ear" in sent
+
+
+def test_new_exchanges_get_indexed(tmp_path):
+    j, client = make(tmp_path, ["Noted, sir.", actions()])
+
+    async def go():
+        await j.brain.respond("the spare key is in the blue tin")
+        await j.brain.notebook.wait()
+
+    run(go())
+    assert j.memory._query("SELECT COUNT(*) AS n FROM exchange_vectors")[0]["n"] == 1

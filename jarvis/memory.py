@@ -272,6 +272,17 @@ class Memory:
         )
         return list(reversed(rows))
 
+    def recent_conversation(self, limit: int, since: str, skip_sessions=("selftest", "bench")) -> list[sqlite3.Row]:
+        """The latest user/assistant turns from every device, oldest first: one conversation with the user."""
+        marks = ",".join("?" * len(skip_sessions))
+        rows = self._query(
+            f"""SELECT role, content, created FROM messages
+               WHERE role IN ('user','assistant') AND created >= ? AND session NOT IN ({marks})
+               ORDER BY id DESC LIMIT ?""",
+            (since, *skip_sessions, limit),
+        )
+        return list(reversed(rows))
+
     def history_page(self, before_id: int | None, limit: int, skip_sessions=("selftest", "bench")) -> list[sqlite3.Row]:
         """User and assistant messages from every conversation, newest first, older than before_id."""
         marks = ",".join("?" * len(skip_sessions))
