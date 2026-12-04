@@ -416,3 +416,10 @@ def test_a_checked_not_found_is_allowed(tmp_path):
     j, client = make(tmp_path, [[("recall", {"query": "passport"})], "I don't have anything saved about the passport, sir."])
     assert run(j.brain.respond("where's my passport?")).startswith("I don't have anything saved")
     assert len(client.requests) == 2
+
+
+def test_promising_to_remember_without_saving_gets_a_second_look(tmp_path):
+    j, client = make(tmp_path, ["Got it, sir. I'll use that for the front door from now on.",
+                                [("remember", {"text": "Front door sensor is binary_sensor.x", "always": False})],
+                                "Saved, sir."])
+    assert run(j.brain.respond("the front door is binary sensor x")) == "Saved, sir."

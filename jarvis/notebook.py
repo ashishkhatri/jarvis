@@ -68,6 +68,10 @@ event for, and not vague wishes ("I should get in shape someday").
 If the user says they've done one of the open promises, mark it done; if they say they no longer
 need to, drop it.
 
+If the user says which smart-home device or entity something is ("the back door is binary sensor
+dot back door sensor intrusion"), record it as device_name, with the entity id written properly
+(binary_sensor.back_door_sensor_intrusion), not as a note.
+
 Write each note as one standalone sentence that makes sense months later on its own:
 use names instead of "he", "she" or "it", and include the details that matter.
 If an existing note covers the same thing and is now out of date or incomplete, update it
@@ -92,7 +96,8 @@ Reply with JSON only, no other text:
   {{"op": "update_fact", "id": 3, "text": "..."}},
   {{"op": "promise", "text": "...", "when": ""}},
   {{"op": "promise_done", "id": 4}},
-  {{"op": "promise_drop", "id": 4}}
+  {{"op": "promise_drop", "id": 4}},
+  {{"op": "device_name", "name": "Back door", "entity": "binary_sensor.back_door_sensor_intrusion"}}
 ]}}
 Use {{"actions": []}} when there is nothing to save, which is most of the time."""
 
@@ -142,6 +147,7 @@ class Notebook:
         self._embed_off_until = 0.0
         self._tasks: set[asyncio.Task] = set()
         self.think_off: dict = {}  # the request fields that switch thinking off for this model
+        self.home = None           # Home Assistant, to save device names the user mentions
         memory._db.executescript(SCHEMA)
         promises.ensure_schema(memory)
 
@@ -372,6 +378,11 @@ class Notebook:
                 owed[pid] = promises.get(self.memory, pid)
                 when = promises.when_text(owed[pid], tz)
                 done.append(f"promise #{pid}: {text}" + (f" ({when})" if when else " (next briefing)"))
+            elif op == "device_name" and self.home and self.home.enabled and a.get("entity") and a.get("name"):
+                eid = str(a["entity"]).strip().lower().replace(" ", "_")
+                if re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", eid) and self.home.names().get(eid) != a["name"]:
+                    self.home.set_name(eid, str(a["name"]))
+                    done.append(f"named device {eid}: {a['name']}")
             elif op in ("promise_done", "promise_drop") and nid in owed:
                 status = "done" if op == "promise_done" else "dropped"
                 promises.close(self.memory, nid, status)

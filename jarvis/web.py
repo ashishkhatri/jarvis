@@ -60,7 +60,7 @@ _ACTION_LABELS = {
     "remember": "Saved a note", "recall": "Searched notes", "forget": "Deleted notes",
     "get_weather": "Checked the weather", "get_time": "Checked the time", "think_deeply": "Thought it over",
     "add_promise": "Tracked a promise", "update_promise": "Updated a promise",
-    "control_home": "Controlled the house", "home_status": "Checked the house", "server_status": "Checked the servers",
+    "control_home": "Controlled the house", "name_device": "Named a device", "home_status": "Checked the house", "server_status": "Checked the servers",
 }
 
 
@@ -76,6 +76,8 @@ def _action(line: str) -> dict | None:
             label = "Deleted a note"
         elif body.startswith("updated key fact"):
             label = "Updated a key fact"
+        elif body.startswith("named device"):
+            label = "Named a device"
         elif body.startswith("promise") and body.endswith(("done", "dropped")):
             label = "Closed a promise"
         elif body.startswith("promise"):
@@ -295,6 +297,39 @@ class WebService:
         need(occ, "It doesn't happen that day.")
         local = occ[0].start.astimezone(ZoneInfo(row["tz"])).replace(tzinfo=None)
         skip_occurrence(self.m, row, _fmt_local(local, bool(row["all_day"])))
+
+    # device names -------------------------------------------------------------------
+    def _home(self):
+        home = getattr(self.j.brain, "home", None)
+        need(home is not None and home.enabled, "Home Assistant isn't set up (HA_URL and HA_TOKEN in .env).")
+        return home
+
+    async def device_names(self) -> dict:
+        home = getattr(self.j.brain, "home", None)
+        if home is None or not home.enabled:
+            return {"enabled": False, "names": []}
+        names = home.names()
+        states = {}
+        try:
+            states = {s["entity_id"]: s.get("state") for s in await home.states()}
+        except Exception:
+            pass
+        return {"enabled": True, "names": [{"entity": e, "name": n, "state": states.get(e, "not found")}
+                                           for e, n in sorted(names.items(), key=lambda x: x[1].lower())]}
+
+    async def set_device_name(self, data: dict) -> None:
+        home = self._home()
+        eid = (data.get("entity") or "").strip().lower().replace(" ", "_")
+        name = (data.get("name") or "").strip()
+        need(eid and name, "Give both the name and the entity id.")
+        known = {s["entity_id"] for s in await home.states(fresh=True)}
+        need(eid in known, f"There's no {eid} in Home Assistant.")
+        if data.get("old") and data["old"] != eid:
+            home.set_name(data["old"], None)
+        home.set_name(eid, name)
+
+    def delete_device_name(self, entity: str) -> None:
+        self._home().set_name(entity, None)
 
     # promises ---------------------------------------------------------------------
     def promises(self) -> dict:
@@ -772,6 +807,15 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
     async def reminders(req, p):
         return svc.reminders()
 
+    async def device_names(req, p):
+        return await svc.device_names()
+
+    async def device_name_set(req, p):
+        await svc.set_device_name(await body(req))
+
+    async def device_name_delete(req, p):
+        svc.delete_device_name(p["entity"])
+
     async def promises_list(req, p):
         return svc.promises()
 
@@ -961,6 +1005,9 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/events/{id:int}", E(event_update), methods=["PUT"]),
         Route("/api/events/{id:int}", E(event_delete), methods=["DELETE"]),
         Route("/api/events/{id:int}/skip", E(event_skip), methods=["POST"]),
+        Route("/api/device-names", E(device_names), methods=["GET"]),
+        Route("/api/device-names", E(device_name_set), methods=["PUT"]),
+        Route("/api/device-names/{entity}", E(device_name_delete), methods=["DELETE"]),
         Route("/api/promises", E(promises_list), methods=["GET"]),
         Route("/api/promises", E(promise_create), methods=["POST"]),
         Route("/api/promises/{id:int}", E(promise_update), methods=["PUT"]),

@@ -35,7 +35,10 @@ _PROMISE = re.compile(
     r"set|reminder set|all set|sorted)\b"
     r"|\bI\s+(checked|looked|searched|went through|saved|set|added|scheduled|cancell?ed|deleted|removed|"
     r"updated|changed|booked)\b"
-    r"|\bconsider it done\b|\bon it\b",
+    r"|\bconsider it done\b|\bon it\b"
+    # promises to remember something for later, which only a saving tool can keep
+    r"|\b(?:i'll|i will)\s+(?:use|keep|go with|call it|refer to)\b[^.?!]{0,40}\b(?:from now on|going forward|next time|in future)\b"
+    r"|\b(?:i've|i have)\s+(?:noted|corrected|recorded|got)\s+(?:the|those|that|it|them)\b[^.?!]{0,30}\b(?:records?|entit|names?)",
     re.IGNORECASE,
 )
 PROMISE_NUDGE = (

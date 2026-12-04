@@ -190,7 +190,7 @@ class Scheduler:
         from .meetings import event_call_link
 
         row = get_event(self.j.memory, o.event_id)
-        offer = " Shall I connect you?" if row and event_call_link(row["location"], row["notes"]) else ""
+        offer = ""  # joining calls was PC-only; don't offer what can't be done here
         return f"Pardon me, {name}. {o.title}{short_location(o.location)} {when}.{offer}"
 
     async def _followup(self, about: str) -> None:

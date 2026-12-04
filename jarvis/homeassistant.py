@@ -29,7 +29,10 @@ CONTROLLABLE = {"light", "switch", "fan", "cover", "climate", "lock", "media_pla
                 "input_boolean", "vacuum", "humidifier", "water_heater"}
 SENSOR_CLASSES = {"temperature", "humidity"}
 BINARY_CLASSES = {"door", "garage_door", "window", "opening", "lock", "moisture", "smoke", "gas", "carbon_monoxide",
-                  "motion", "occupancy", "presence"}
+                  "motion", "occupancy", "presence", "safety", "tamper", "vibration"}
+# Contact sensors often come without a door/window class (Ring and Z-Wave "intrusion" sensors).
+_OPENING_WORDS = re.compile(r"door|window|gate|garage|intrusion|contact|entry", re.I)
+NAMES_KEY = "ha_device_names"
 RISKY_COVERS = {"garage", "gate", "door"}
 
 # How people refer to device types.
@@ -54,8 +57,9 @@ def _words(text: str) -> set[str]:
 
 
 class HomeAssistant:
-    def __init__(self, settings):
+    def __init__(self, settings, memory=None):
         self.settings = settings
+        self.memory = memory
         self._states: tuple[float, list] = (0.0, [])
         self._areas: tuple[float, dict[str, str]] = (0.0, {})
         self.error: str | None = None
@@ -97,21 +101,41 @@ class HomeAssistant:
         self._areas = (time.monotonic(), mapping)
         return mapping
 
+    # --- names the user gave devices ----------------------------------------------------
+    def names(self) -> dict[str, str]:
+        """entity_id -> the user's name for it ("Back door")."""
+        try:
+            return json.loads(self.memory.get(NAMES_KEY) or "{}") if self.memory else {}
+        except ValueError:
+            return {}
+
+    def set_name(self, entity_id: str, name: str | None) -> None:
+        names = self.names()
+        # one name per device, and a name belongs to one device
+        names = {e: n for e, n in names.items() if e != entity_id and (not name or n.lower() != name.lower())}
+        if name:
+            names[entity_id] = name.strip()
+        self.memory.put(NAMES_KEY, json.dumps(names))
+
     async def devices(self) -> list[dict]:
         """The entities worth showing, with friendly names, rooms and states."""
         areas = await self.areas()
+        named = self.names()
         out = []
         for s in await self.states():
             eid = s["entity_id"]
             domain = eid.split(".", 1)[0]
             attrs = s.get("attributes", {})
             cls = attrs.get("device_class")
-            if domain in CONTROLLABLE or (domain == "sensor" and cls in SENSOR_CLASSES) or \
-                    (domain == "binary_sensor" and cls in BINARY_CLASSES):
+            opening = domain == "binary_sensor" and bool(_OPENING_WORDS.search(f"{eid} {attrs.get('friendly_name', '')}"))
+            if eid in named or domain in CONTROLLABLE or (domain == "sensor" and cls in SENSOR_CLASSES) or \
+                    (domain == "binary_sensor" and (cls in BINARY_CLASSES or opening)):
                 if s.get("state") in ("unavailable", "unknown") and domain not in CONTROLLABLE:
                     continue
-                out.append({"id": eid, "domain": domain, "name": attrs.get("friendly_name") or eid,
-                            "area": areas.get(eid, ""), "state": s.get("state"), "class": cls, "attrs": attrs})
+                out.append({"id": eid, "domain": domain, "name": named.get(eid) or attrs.get("friendly_name") or eid,
+                            "ha_name": attrs.get("friendly_name") or eid, "area": areas.get(eid, ""),
+                            "state": s.get("state"), "class": cls, "attrs": attrs, "opening": opening,
+                            "yours": eid in named})
         return out
 
     # --- words for the model ---------------------------------------------------------
@@ -126,6 +150,8 @@ class HomeAssistant:
         if dom == "sensor":
             return f"{st}{a.get('unit_of_measurement', '')}"
         if dom == "binary_sensor":
+            if d.get("opening") and d["class"] not in ("lock", "motion", "occupancy", "presence"):
+                return "open" if st == "on" else "closed"
             on, off = {"door": ("open", "closed"), "garage_door": ("open", "closed"), "window": ("open", "closed"),
                        "opening": ("open", "closed"), "lock": ("unlocked", "locked"), "motion": ("motion", "clear"),
                        "occupancy": ("occupied", "clear"), "presence": ("home", "away"),
@@ -146,6 +172,11 @@ class HomeAssistant:
             devices = await self.devices()
         except HttpError as exc:
             return f"Home Assistant: can't reach it right now ({exc})."
+        yours = [d for d in devices if d["yours"]]
+        head = ""
+        if yours:
+            head = "Your names for devices (use these when the user says them):\n" + "\n".join(
+                f"- {d['name']} = {d['id']}: {self.state_text(d) or d['state']}" for d in yours) + "\n"
         rooms: dict[str, list[str]] = {}
         for d in devices:
             st = self.state_text(d)
@@ -154,7 +185,7 @@ class HomeAssistant:
         text = "\n".join(lines)
         if len(text) > limit_chars:
             text = text[:limit_chars].rsplit("\n", 1)[0] + "\n- (more devices: use home_status to look them up)"
-        return "Home (Home Assistant; live states, control_home to change them):\n" + text
+        return "Home (Home Assistant; live states, control_home to change them):\n" + head + text
 
     # --- finding what the user means ---------------------------------------------------
     async def resolve(self, target: str, domain_hint: str | None = None) -> tuple[list[dict], str]:
@@ -162,6 +193,10 @@ class HomeAssistant:
         devices = await self.devices()
         if any(d["id"] == target for d in devices):
             return [d for d in devices if d["id"] == target], "exact"
+        said = " ".join(sorted(_words(target) - _FILLER))
+        mine = [d for d in devices if d["yours"] and " ".join(sorted(_words(d["name"]) - _FILLER)) == said]
+        if mine:
+            return mine, "exact"
         words = _words(target) - _FILLER
         domains = {dom for dom, ws in DOMAIN_WORDS.items() if words & {w.rstrip("s") if len(w) > 3 else w for w in ws}}
         if domain_hint:
@@ -295,6 +330,37 @@ def register_home_tools(registry, ha: HomeAssistant) -> None:
         if problems:
             out += " Couldn't: " + " ".join(problems)
         return out
+
+    @registry.register(
+        "name_device",
+        "Save what the user calls a Home Assistant device, so it's never forgotten: 'the back door is "
+        "binary_sensor.back_door_sensor_intrusion'. Spoken entity ids come out as words ('binary sensor dot "
+        "back door sensor intrusion'): turn them into the real id, and check it against home_status if unsure. "
+        "Leave 'name' empty to remove a saved name.",
+        {
+            "type": "object",
+            "properties": {
+                "entity_id": {"type": "string", "description": "e.g. binary_sensor.back_door_sensor_intrusion"},
+                "name": {"type": "string", "description": "What the user calls it, e.g. 'Back door'"},
+            },
+            "required": ["entity_id"],
+        },
+    )
+    async def name_device(ctx: ToolContext, entity_id: str, name: str = "") -> str:
+        if not ha.enabled:
+            return "Home Assistant isn't set up yet."
+        eid = entity_id.strip().lower().replace(" ", "_")
+        try:
+            known = {s["entity_id"] for s in await ha.states(fresh=True)}
+        except HttpError as exc:
+            return f"Couldn't reach Home Assistant to check that id: {exc}"
+        if eid not in known:
+            close = [e for e in known if eid.split(".")[-1] in e or e.split(".")[-1] in eid][:5]
+            return f"There's no entity '{eid}' in Home Assistant." + (f" Did they mean: {', '.join(close)}?" if close else "")
+        ha.set_name(eid, name or None)
+        if not name:
+            return f"Removed your name for {eid}."
+        return f"Saved: '{name}' is {eid}. It's in your context from now on, with its live state."
 
     @registry.register(
         "home_status",

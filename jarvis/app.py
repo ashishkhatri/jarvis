@@ -65,7 +65,7 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     register_promise_tools(registry, memory)
     monitor = Monitor(settings, memory)
     register_monitor_tools(registry, monitor)
-    home = HomeAssistant(settings)
+    home = HomeAssistant(settings, memory)
     register_home_tools(registry, home)
     gate = ApprovalGate(memory, registry)
     client = client or make_llm_client(settings)
@@ -74,6 +74,7 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     brain.home = home
     brain.profile = load_profile(settings)
     brain.notebook = Notebook(settings, memory, client)
+    brain.notebook.home = home
     brain.notebook.think_off = brain.profile.get("think_off", {})
     register_deep_tools(registry, brain)
     return Jarvis(settings, memory, registry, gate, brain, pause)

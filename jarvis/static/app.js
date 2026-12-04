@@ -596,7 +596,7 @@ function memorySheet(kind, item, refresh) {
 
 let memoryQuery = "";
 async function loadMore() {
-  const [rem, mem, approvals] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals")]);
+  const [rem, mem, approvals, dev] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals"), api("/api/device-names")]);
   setBadge(approvals.length);
   const page = $("#page-more");
   page.innerHTML = `
@@ -614,6 +614,8 @@ async function loadMore() {
     <h2 class="section">Notes <button class="btn small" id="add-note">＋ Add</button></h2>
     <form id="note-search"><input placeholder="Search notes" value="${esc(memoryQuery)}"></form>
     ${mem.notes.map((n) => `<button class="item mem" data-note="${n.id}"><div class="what">${esc(n.text)}<div class="sub">${esc(n.created)}</div></div></button>`).join("") || `<div class="empty">No notes${memoryQuery ? " match" : ""}.</div>`}
+    ${dev.enabled ? `<h2 class="section">Device names <button class="btn small" id="add-devname">＋ Add</button></h2>
+    ${dev.names.map((d) => `<button class="item mem" data-dev="${esc(d.entity)}"><div class="what">${esc(d.name)}<div class="sub">${esc(d.entity)} · ${esc(d.state)}</div></div></button>`).join("") || `<div class="empty">No names yet. Tell Jarvis "the back door is binary_sensor.…", or add one here.</div>`}` : ""}
     <h2 class="section">Settings</h2>
     <div class="card"><p>Hands-free mode keeps this tab listening for “Hey Jarvis” and speaks reminders aloud. Turn it on with the button at the top.</p>
       <div class="row"><button class="btn" id="sign-out">Sign out</button></div></div>
@@ -634,6 +636,24 @@ async function loadMore() {
   $$("[data-note]", page).forEach((b) => (b.onclick = () => memorySheet("notes", mem.notes.find((n) => n.id === Number(b.dataset.note)), refresh)));
   $("#note-search").onsubmit = (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); };
   $("#sign-out").onclick = async () => { await post("/api/logout"); handsFree.stop(); showLogin(); };
+  if (dev.enabled) {
+    $("#add-devname").onclick = () => deviceNameSheet(null, refresh);
+    $$("[data-dev]", page).forEach((b) => (b.onclick = () => deviceNameSheet(dev.names.find((d) => d.entity === b.dataset.dev), refresh)));
+  }
+}
+
+function deviceNameSheet(d, refresh) {
+  const isNew = !d;
+  const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
+    await put("/api/device-names", { ...v, old: d?.entity }); toast("Saved"); refresh();
+  } }];
+  if (!isNew) actions.push({ label: "Remove", danger: true, run: async () => {
+    await del(`/api/device-names/${encodeURIComponent(d.entity)}`); toast("Removed"); refresh();
+  } });
+  openSheet({ title: isNew ? "Name a device" : "Device name", note: "What you call it, and its Home Assistant entity id. Jarvis always knows these, with their live state.",
+    fields: [{ name: "name", label: "Name", value: d?.name || "", placeholder: "Back door" },
+             { name: "entity", label: "Entity id", value: d?.entity || "", placeholder: "binary_sensor.back_door_sensor_intrusion" }],
+    actions });
 }
 
 // --- hands-free mode ----------------------------------------------------------------------------

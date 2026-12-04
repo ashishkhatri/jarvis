@@ -27,6 +27,12 @@ STATES = [
     {"entity_id": "sensor.office_temperature", "state": "71.2",
      "attributes": {"friendly_name": "Office temperature", "device_class": "temperature", "unit_of_measurement": "°F"}},
     {"entity_id": "sensor.office_power", "state": "120", "attributes": {"friendly_name": "Office power"}},
+    {"entity_id": "binary_sensor.back_door_sensor_intrusion", "state": "off",
+     "attributes": {"friendly_name": "Back door sensor Intrusion", "device_class": "safety"}},
+    {"entity_id": "binary_sensor.porch_door_sensor_intrusion", "state": "on",
+     "attributes": {"friendly_name": "Porch door sensor Intrusion"}},
+    {"entity_id": "binary_sensor.hallway_connectivity", "state": "on",
+     "attributes": {"friendly_name": "Hub connectivity", "device_class": "connectivity"}},
     {"entity_id": "scene.movie_night", "state": "2026-12-01", "attributes": {"friendly_name": "Movie night"}},
 ]
 AREAS = {"light.living_room_lamp": "Living Room", "fan.living_room_fan": "Living Room",
@@ -150,3 +156,60 @@ def test_unreachable_and_not_set_up(tmp_path, ha):
     (tmp_path / "b").mkdir()
     j2, _ = make(tmp_path / "b", [])
     assert "isn't set up yet" in run(j2.registry.get("control_home").run(j2.context(), {"target": "x", "action": "on"}))
+
+
+def test_contact_sensors_without_a_door_class_are_shown_as_open_or_closed(tmp_path, ha):
+    j, client = setup_home(tmp_path, ["Closed, sir."])
+    run(j.brain.respond("is the back door closed?"))
+    sent = client.requests[0]["messages"][-1]["content"]
+    assert "Back door sensor Intrusion (binary_sensor, closed)" in sent
+    assert "Porch door sensor Intrusion (binary_sensor, open)" in sent
+    assert "Hub connectivity" not in sent
+
+
+def test_names_the_user_gives_are_kept_and_always_shown(tmp_path, ha):
+    j, client = setup_home(tmp_path, ["Back door's closed, front window's open, sir."])
+    name = j.registry.get("name_device")
+    out = run(name.run(j.context(), {"entity_id": "binary_sensor.back_door_sensor_intrusion", "name": "Back door"}))
+    assert out.startswith("Saved: 'Back door'")
+    run(name.run(j.context(), {"entity_id": "Binary_sensor.porch_door_sensor_intrusion", "name": "Front window"}))
+    assert "There's no entity" in run(name.run(j.context(), {"entity_id": "binary_sensor.front_gate", "name": "x"}))
+    run(j.brain.respond("security check"))
+    sent = client.requests[0]["messages"][-1]["content"]
+    assert "Your names for devices" in sent
+    assert "- Back door = binary_sensor.back_door_sensor_intrusion: closed" in sent
+    assert "- Front window = binary_sensor.porch_door_sensor_intrusion: open" in sent
+    found, how = run(j.brain.home.resolve("the back door"))
+    assert how == "exact" and found[0]["id"] == "binary_sensor.back_door_sensor_intrusion"
+    run(name.run(j.context(), {"entity_id": "binary_sensor.back_door_sensor_intrusion", "name": ""}))
+    assert "binary_sensor.back_door_sensor_intrusion" not in j.brain.home.names()
+
+
+def test_the_memory_pass_saves_device_names_he_forgot_to(tmp_path, ha):
+    from test_notebook import actions
+    j, _ = setup_home(tmp_path, ["Got it, sir.", actions(
+        {"op": "device_name", "name": "Back door", "entity": "binary_sensor.back_door_sensor_intrusion"})])
+    j.settings.auto_memory = True
+
+    async def go():
+        await j.brain.respond("the back door is binary sensor dot back door sensor intrusion")
+        await j.brain.notebook.wait()
+
+    run(go())
+    assert j.brain.home.names() == {"binary_sensor.back_door_sensor_intrusion": "Back door"}
+
+
+def test_device_names_in_the_app(tmp_path, ha):
+    from asgi_client import Client
+    from jarvis.web import create_web_app
+    j, _ = setup_home(tmp_path)
+    j.settings.web_password = "pw"
+    c = Client(create_web_app(j))
+    c.post("/api/login", json={"password": "pw"})
+    assert c.put("/api/device-names", json={"name": "Garage interior door",
+                                             "entity": "binary_sensor.back_door_sensor_intrusion"}).status_code == 200
+    assert c.get("/api/device-names").json()["names"] == [
+        {"entity": "binary_sensor.back_door_sensor_intrusion", "name": "Garage interior door", "state": "off"}]
+    assert c.put("/api/device-names", json={"name": "X", "entity": "light.nope"}).status_code == 400
+    assert c.delete("/api/device-names/binary_sensor.back_door_sensor_intrusion").status_code == 200
+    assert c.get("/api/device-names").json()["names"] == []
