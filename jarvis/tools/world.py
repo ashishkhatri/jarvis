@@ -69,18 +69,10 @@ def register_world_tools(registry: ToolRegistry) -> None:
         "Current weather and today's and tomorrow's forecast at the user's home.",
     )
     async def get_weather(ctx: ToolContext) -> str:
-        raw = ctx.memory.get("home_location")
-        if not raw:
+        got = await forecast(ctx.memory, ctx.settings.timezone)
+        if got is None:
             return "No home location saved yet. Ask the user which city they live in, then use set_home_location."
-        home = json.loads(raw)
-        query = urllib.parse.urlencode({
-            "latitude": home["lat"], "longitude": home["lon"],
-            "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
-            "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-            "temperature_unit": "fahrenheit", "wind_speed_unit": "mph",
-            "timezone": ctx.settings.timezone, "forecast_days": 2,
-        })
-        data = await fetch(f"{FORECAST_URL}?{query}")
+        home, data = got
         cur, day = data["current"], data["daily"]
         lines = [
             f"{home['label']} now: {round(cur['temperature_2m'])}°F (feels {round(cur['apparent_temperature'])}°F), "
@@ -93,3 +85,19 @@ def register_world_tools(registry: ToolRegistry) -> None:
                 f"{day['precipitation_probability_max'][i]}% chance of rain."
             )
         return "\n".join(lines)
+
+
+async def forecast(memory, timezone: str):
+    """(home, Open-Meteo data for today and tomorrow), or None if no home location is saved."""
+    raw = memory.get("home_location")
+    if not raw:
+        return None
+    home = json.loads(raw)
+    query = urllib.parse.urlencode({
+        "latitude": home["lat"], "longitude": home["lon"],
+        "current": "temperature_2m,apparent_temperature,weather_code,wind_speed_10m",
+        "daily": "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+        "temperature_unit": "fahrenheit", "wind_speed_unit": "mph",
+        "timezone": timezone, "forecast_days": 2,
+    })
+    return home, await fetch(f"{FORECAST_URL}?{query}")

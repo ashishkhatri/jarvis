@@ -41,6 +41,26 @@ async def request_json(method: str, url: str, headers: dict | None = None, body=
     return await asyncio.to_thread(_request, method, url, headers or {}, body, verify, timeout)
 
 
+def _get_text(url: str, timeout: float, limit: int) -> tuple[str, str]:
+    req = urllib.request.Request(url, headers={
+        "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) jarvis-assistant/1.0 (home briefing)",
+        "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, text/html, */*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(limit)
+            charset = resp.headers.get_content_charset() or "utf-8"
+            return resp.geturl(), raw.decode(charset, "replace")
+    except urllib.error.HTTPError as exc:
+        raise HttpError(f"{exc.code} {exc.reason}") from exc
+    except (urllib.error.URLError, TimeoutError, OSError) as exc:
+        raise HttpError(f"couldn't reach {url.split('/')[2]}: {getattr(exc, 'reason', exc)}") from exc
+
+
+async def get_text(url: str, timeout: float = 12, limit: int = 3_000_000) -> tuple[str, str]:
+    """(final URL after redirects, body text) for a web page or feed."""
+    return await asyncio.to_thread(_get_text, url, timeout, limit)
+
+
 async def get_json(url: str, headers: dict | None = None, verify: bool = True, timeout: float = 10):
     return (await request_json("GET", url, headers, None, verify, timeout))[1]
 

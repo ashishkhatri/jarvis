@@ -105,7 +105,7 @@ def test_asking_for_the_briefing_gives_the_briefing(tmp_path):
     pr.add(j.memory, "call the vet back", "", ZoneInfo("America/Chicago"))
     assert run(j.brain.respond("give me my briefing")).startswith("Good afternoon")
     sent = client.requests[0]["messages"][-1]["content"]
-    assert sent.split("</context>")[1].strip().startswith("Give the user their morning briefing")
+    assert sent.split("</context>")[1].strip().startswith("Give the user their full morning briefing")
     assert "#1 call the vet back" in sent.split("</context>")[1]
     assert j.memory.recent_messages("default", 5)[0]["content"] == "give me my briefing"  # history keeps your words
 

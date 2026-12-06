@@ -60,7 +60,9 @@ _ACTION_LABELS = {
     "remember": "Saved a note", "recall": "Searched notes", "forget": "Deleted notes",
     "get_weather": "Checked the weather", "get_time": "Checked the time", "think_deeply": "Thought it over",
     "add_promise": "Tracked a promise", "update_promise": "Updated a promise",
-    "control_home": "Controlled the house", "name_device": "Named a device", "home_status": "Checked the house", "server_status": "Checked the servers",
+    "control_home": "Controlled the house", "name_device": "Named a device",
+    "read_headlines": "Read the news", "read_article": "Read an article", "set_interest": "Updated your interests",
+    "morning_briefing": "Gathered the briefing", "home_status": "Checked the house", "server_status": "Checked the servers",
 }
 
 
@@ -78,6 +80,10 @@ def _action(line: str) -> dict | None:
             label = "Updated a key fact"
         elif body.startswith("named device"):
             label = "Named a device"
+        elif body.startswith("interest"):
+            label = "Learned an interest"
+        elif body.startswith("dropped interest"):
+            label = "Dropped an interest"
         elif body.startswith("promise") and body.endswith(("done", "dropped")):
             label = "Closed a promise"
         elif body.startswith("promise"):
@@ -297,6 +303,61 @@ class WebService:
         need(occ, "It doesn't happen that day.")
         local = occ[0].start.astimezone(ZoneInfo(row["tz"])).replace(tzinfo=None)
         skip_occurrence(self.m, row, _fmt_local(local, bool(row["all_day"])))
+
+    # briefing sources and interests ------------------------------------------------------
+    def sources(self) -> dict:
+        from .sources import SECTIONS, all_sources
+
+        return {"sections": SECTIONS, "sources": all_sources(self.m)}
+
+    def save_source(self, sid: int | None, data: dict) -> dict:
+        from .sources import SECTIONS
+
+        name, url = (data.get("name") or "").strip(), (data.get("url") or "").strip()
+        section = data.get("section") or "other"
+        need(name and url.startswith(("http://", "https://")), "Give it a name and a web address starting with http.")
+        need(section in SECTIONS, "Pick a section.")
+        keep = (data.get("keep") or "").strip()
+        enabled = 0 if data.get("enabled") in (False, 0, "0", "false") else 1
+        if sid:
+            need(self.m._exec("UPDATE sources SET section=?, name=?, url=?, keep=?, enabled=? WHERE id=?",
+                              (section, name, url, keep, enabled, sid)).rowcount, "That source no longer exists.", 404)
+            return {"id": sid}
+        from datetime import datetime as _dt, timezone as _tz
+
+        return {"id": self.m._exec("INSERT INTO sources(section, name, url, keep, enabled, added) VALUES (?, ?, ?, ?, ?, ?)",
+                                   (section, name, url, keep, enabled,
+                                    _dt.now(_tz.utc).isoformat(timespec="seconds"))).lastrowid}
+
+    def delete_source(self, sid: int) -> None:
+        need(self.m._exec("DELETE FROM sources WHERE id=?", (sid,)).rowcount, "That source no longer exists.", 404)
+
+    async def preview_source(self, sid: int) -> dict:
+        rows = self.m._query("SELECT * FROM sources WHERE id=?", (sid,))
+        need(rows, "That source no longer exists.", 404)
+        try:
+            items = await self.j.brain.briefing.reader.headlines(rows[0]["url"], rows[0]["keep"], limit=6)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc), "headlines": []}
+        return {"ok": bool(items), "error": "" if items else "No headlines found on that page.",
+                "headlines": [i["title"] for i in items]}
+
+    def interests(self) -> dict:
+        from .interests import KINDS, all_interests
+
+        return {"kinds": KINDS, "interests": all_interests(self.m)}
+
+    def add_interest(self, data: dict) -> dict:
+        from .interests import add_interest
+
+        topic = (data.get("topic") or "").strip()
+        need(topic, "What's the interest?")
+        new = add_interest(self.m, topic, data.get("kind") or "topic", data.get("symbol") or "", origin="you")
+        need(new, "That's already one of your interests.")
+        return {"id": new}
+
+    def delete_interest(self, iid: int) -> None:
+        need(self.m._exec("DELETE FROM interests WHERE id=?", (iid,)).rowcount, "That interest no longer exists.", 404)
 
     # device names -------------------------------------------------------------------
     def _home(self):
@@ -812,6 +873,30 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
     async def reminders(req, p):
         return svc.reminders()
 
+    async def sources_list(req, p):
+        return svc.sources()
+
+    async def source_create(req, p):
+        return svc.save_source(None, await body(req))
+
+    async def source_update(req, p):
+        return svc.save_source(p["id"], await body(req))
+
+    async def source_delete(req, p):
+        svc.delete_source(p["id"])
+
+    async def source_preview(req, p):
+        return await svc.preview_source(p["id"])
+
+    async def interests_list(req, p):
+        return svc.interests()
+
+    async def interest_create(req, p):
+        return svc.add_interest(await body(req))
+
+    async def interest_delete(req, p):
+        svc.delete_interest(p["id"])
+
     async def device_names(req, p):
         return await svc.device_names()
 
@@ -1010,6 +1095,14 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/events/{id:int}", E(event_update), methods=["PUT"]),
         Route("/api/events/{id:int}", E(event_delete), methods=["DELETE"]),
         Route("/api/events/{id:int}/skip", E(event_skip), methods=["POST"]),
+        Route("/api/sources", E(sources_list), methods=["GET"]),
+        Route("/api/sources", E(source_create), methods=["POST"]),
+        Route("/api/sources/{id:int}", E(source_update), methods=["PUT"]),
+        Route("/api/sources/{id:int}", E(source_delete), methods=["DELETE"]),
+        Route("/api/sources/{id:int}/preview", E(source_preview), methods=["GET"]),
+        Route("/api/interests", E(interests_list), methods=["GET"]),
+        Route("/api/interests", E(interest_create), methods=["POST"]),
+        Route("/api/interests/{id:int}", E(interest_delete), methods=["DELETE"]),
         Route("/api/device-names", E(device_names), methods=["GET"]),
         Route("/api/device-names", E(device_name_set), methods=["PUT"]),
         Route("/api/device-names/{entity}", E(device_name_delete), methods=["DELETE"]),

@@ -396,6 +396,10 @@ class Memory:
         held.append(text)
         self.put("held", json.dumps(held))
 
+    def peek_held(self) -> list[str]:
+        """What's being held, without clearing it."""
+        return json.loads(self.get("held", "[]"))
+
     def take_held(self) -> list[str]:
         held = json.loads(self.get("held", "[]"))
         self.put("held", "[]")

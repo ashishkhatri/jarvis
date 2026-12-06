@@ -67,8 +67,16 @@ BRIEFING = _c(r"(?:give me |read me |tell me |let's (?:have|hear) |what's |what 
               r"(?:brief me|catch me up)(?: on (?:today|my day|the day))?")
 
 
+GOOD_MORNING = _c(r"(?:good )?morning(?: to you| sunshine| everyone| all)?|top of the morning|"
+                  r"(?:rise and shine|wake up)(?: jarvis)?")
+
+
 def wants_briefing(text: str) -> bool:
     return bool(BRIEFING.match(_core(text)))
+
+
+def is_good_morning(text: str) -> bool:
+    return bool(GOOD_MORNING.match(_core(text)))
 
 
 # --- lists ----------------------------------------------------------------------

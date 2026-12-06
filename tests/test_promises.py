@@ -101,15 +101,15 @@ def test_briefing_asks_about_undated_and_due_promises_only(tmp_path):
     run(sch.briefing())
     prompt = client.requests[0]["messages"][-1]["content"].split("</context>")[1]
     assert "#1 call the vet back" in prompt and "#2 email Julie the quote" in prompt
-    assert "registration" not in prompt and "plumber" not in prompt
-    assert "under 90 words" in prompt
+    promised = prompt.split("Promises to ask about", 1)[1]
+    assert "registration" not in promised and "plumber" not in promised
 
 
 def test_briefing_without_promises_is_unchanged(tmp_path):
     j, client, sch, said, clock = setup(tmp_path, ["Good morning, sir."], at(2026, 12, 1, 7, 0))
     run(sch.briefing())
     prompt = client.requests[0]["messages"][-1]["content"]
-    assert "said they'd do" not in prompt and "under 70 words" in prompt
+    assert "Promises to ask about" not in prompt
 
 
 def test_tools_close_and_move(tmp_path):

@@ -13,7 +13,11 @@ from .notebook import Notebook
 from .tools import ToolContext, ToolRegistry
 from .events import register_calendar_tools
 from .lists import register_list_tools
+from .briefing import Briefing, register_briefing_tools
+from .feeds import Sports
 from .homeassistant import HomeAssistant, register_home_tools
+from .interests import register_interest_tools
+from .sources import Reader, register_source_tools
 from .monitor import Monitor, register_monitor_tools
 from .promises import register_promise_tools
 from .trackers import register_tracker_tools
@@ -67,11 +71,18 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     register_monitor_tools(registry, monitor)
     home = HomeAssistant(settings, memory)
     register_home_tools(registry, home)
+    reader = Reader()
+    register_source_tools(registry, memory, reader)
+    register_interest_tools(registry, memory)
+    briefing = Briefing(settings, memory, reader, Sports())
+    register_briefing_tools(registry, briefing)
     gate = ApprovalGate(memory, registry)
     client = client or make_llm_client(settings)
     brain = Brain(settings, memory, registry, gate, client)
     brain.monitor = monitor
     brain.home = home
+    brain.briefing = briefing
+    briefing.brain = brain
     brain.profile = load_profile(settings)
     brain.notebook = Notebook(settings, memory, client)
     brain.notebook.home = home

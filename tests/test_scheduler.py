@@ -104,7 +104,8 @@ def test_morning_briefing_once_per_day(tmp_path, monkeypatch):
     run(sch.tick())
     assert said == ["Good morning, sir. Sunny and 60."]
     prompt = client.requests[0]["messages"][-1]["content"]
-    assert "plumber" in prompt and "get_weather" in prompt
+    assert "plumber" in prompt and "full morning briefing" in prompt
+    assert j.memory.peek_held() == []                                  # delivered, so cleared
 
 
 def test_no_briefing_on_weekend_or_if_too_late(tmp_path):

@@ -18,6 +18,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime
 
 from .http import HttpError, request_json
 from .tools import ToolContext
@@ -136,6 +137,42 @@ class HomeAssistant:
                             "ha_name": attrs.get("friendly_name") or eid, "area": areas.get(eid, ""),
                             "state": s.get("state"), "class": cls, "attrs": attrs, "opening": opening,
                             "yours": eid in named})
+        return out
+
+    async def overnight_events(self, start, end) -> list[str]:
+        """Doors, windows, locks and garage doors that opened between start and end, in words."""
+        devices = [d for d in await self.devices()
+                   if d["yours"] or d.get("opening") or d["domain"] in ("lock", "cover")
+                   or (d["domain"] == "binary_sensor" and d["class"] in ("door", "garage_door", "window", "opening"))]
+        if not devices:
+            return []
+        names = {d["id"]: d for d in devices}
+        path = (f"/api/history/period/{start.isoformat()}?end_time={end.isoformat()}"
+                f"&filter_entity_id={','.join(names)}&minimal_response&no_attributes")
+        path = path.replace("+", "%2B")
+        history = await self._call("GET", path) or []
+        opened = {"binary_sensor": "on", "cover": "open", "lock": "unlocked"}
+        out = []
+        for series in history:
+            if not series:
+                continue
+            eid = series[0].get("entity_id")
+            d = names.get(eid)
+            if not d:
+                continue
+            bad = opened.get(d["domain"])
+            times = []
+            for i, change in enumerate(series):
+                when = change.get("last_changed")
+                if i == 0 or not when:
+                    continue  # the first entry is the state at the start, not a change
+                if change.get("state") == bad:
+                    times.append(datetime.fromisoformat(when.replace("Z", "+00:00")).astimezone(start.tzinfo))
+            if times:
+                verb = {"lock": "was unlocked", "cover": "opened"}.get(d["domain"], "opened")
+                clock = lambda t: t.strftime("%I:%M %p").lstrip("0")
+                out.append(f"{d['name']} {verb} {len(times)} time{'s' if len(times) > 1 else ''} overnight"
+                           f" (first at {clock(times[0])})" if len(times) > 1 else f"{d['name']} {verb} at {clock(times[0])}")
         return out
 
     # --- words for the model ---------------------------------------------------------

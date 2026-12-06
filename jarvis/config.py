@@ -71,6 +71,8 @@ class Settings:
     pve_verify_tls: bool = False       # Proxmox uses a self-signed certificate by default
     watch_urls: str = ""               # web services to check: "Immich=http://..., Vaultwarden=https://..."
     monitor_minutes: int = 5
+    briefing_feeds: bool = False       # fetch news, weather, sports etc. for the briefing (on via .env loading)
+    briefing_max_tokens: int = 3000    # a full briefing is long
     ha_url: str = ""                   # Home Assistant, e.g. http://192.168.1.30:8123
     ha_token: str = ""                 # a long-lived access token from your HA profile
     # Safety stop for tool-calling loops.
@@ -105,6 +107,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         llm_model=env.get("LLM_MODEL", Settings.llm_model),
         llm_temperature=float(env.get("LLM_TEMPERATURE", Settings.llm_temperature)),
         auto_memory=env.get("AUTO_MEMORY", "1").lower() not in ("0", "false", "no", "off"),
+        briefing_feeds=env.get("BRIEFING_FEEDS", "1").lower() not in ("0", "false", "no", "off"),
         pve_url=env.get("PVE_URL", ""),
         pve_token=env.get("PVE_TOKEN", ""),
         pve_verify_tls=env.get("PVE_VERIFY_TLS", "0").lower() in ("1", "true", "yes", "on"),

@@ -29,6 +29,32 @@ off and on from the More page.
 Before each timed appointment he gives you a **heads-up** (10 minutes by default), and after
 something like a vet visit or an interview he may check in later: *"How did the vet go?"*
 
+### The morning briefing
+
+Say **"Good morning"** and Jarvis gives you the full rundown, as long as the day needs:
+
+1. **While you slept:** anything held overnight, doors that opened, server problems.
+2. **Local news** (Houston area), **national** and **international**, as straight headlines
+   from sources you choose.
+3. **Weather** for home, with any National Weather Service alerts (*"Freeze warning tonight"*).
+4. **Major world events:** big earthquakes, active hurricanes, global disaster alerts.
+5. **Sports:** last result and next game for the Texans, Astros, Rockets, Dynamo, Dash and
+   Longhorns (whoever's in season), then the day's big headlines.
+6. **Your interests:** prices for stocks and coins you follow, news for games and topics you
+   care about.
+7. **The house and servers** right now.
+8. **Your day:** calendar, reminders, medicines and trackers due, promises to check on.
+
+Afterwards: *"Tell me more about the Pearland council story"* · *"What else happened in
+Houston?"* · *"How did the Astros do?"*
+
+**Sources** are yours to curate on the More page: any news site, feed or podcast. Jarvis
+works out how to read it, and **Preview** shows what he finds. **Interests** are learned from
+what you talk about (*"I've been raiding in WoW all week"*, *"I bought some Nvidia"*) and
+listed there too; say *"stop telling me about crypto"* to drop one.
+
+Everything is gathered in parallel and prefetched early in the morning, so it starts quickly.
+
 ### Calendar
 
 He keeps your calendar himself: events, repeats, exceptions.

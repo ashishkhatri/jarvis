@@ -156,6 +156,8 @@ class Brain:
         self.notebook = None                                 # long-term notes (set up in app.build)
         self.monitor = None                                  # server monitoring (set up in app.build)
         self.home = None                                     # Home Assistant (set up in app.build)
+        self.briefing = None                                 # the morning briefing (set up in app.build)
+        self._max_tokens: int | None = None                  # a longer reply allowed this turn
 
     # --- prompt ------------------------------------------------------------
     def _persona(self) -> str:
@@ -455,6 +457,7 @@ class Brain:
                          ", ".join(f"{x:.1f} s" for x, _ in t["model"]), tools)
 
     async def _respond(self, text: str, session: str, channel: str, notify) -> str:
+        self._max_tokens = self.settings.briefing_max_tokens if text.startswith("[Morning briefing") else None
         text = text.strip()
         if not text:
             return ""
@@ -479,6 +482,9 @@ class Brain:
                 home = await self.home.context_block()
             except Exception:
                 log.exception("Reading Home Assistant failed")
+        recent = self.briefing.recent_for_context() if self.briefing else None
+        if recent:
+            home = (home + "\n\n# " if home else "") + recent
         messages = self.build_messages(text, session, channel, related, home)
         self.memory.log(session, "user", text)
         note = await self._answer_approval(text, session, ctx)
@@ -493,11 +499,19 @@ class Brain:
                 self.memory.log(session, "tool", f"quick_command() -> {quick}")
                 self.memory.log(session, "assistant", quick)
                 return quick
-            if wants_briefing(text):  # "give me my briefing": the same one the morning gets
-                from .scheduler import briefing_request
+            from .intents import is_good_morning
 
-                request = briefing_request(self.memory, datetime.now(timezone.utc), ZoneInfo(self.settings.timezone))
-                messages[-1]["content"] = messages[-1]["content"][: -len(text)] + request
+            # "Give me my briefing" any time; "good morning" once a morning.
+            if self.briefing and (wants_briefing(text) or
+                                  (is_good_morning(text) and not self.briefing.given_recently())):
+                fresh = self.briefing.cached()
+                if notify and (not fresh or datetime.now(timezone.utc) - datetime.fromisoformat(fresh["at"])
+                               > timedelta(minutes=30)):
+                    await notify(f"Good morning, {self.settings.user_name}. One moment while I gather everything.")
+                material = await self.briefing.material()
+                self.briefing.given()
+                messages[-1]["content"] = messages[-1]["content"][: -len(text)] + self.briefing.request(material)
+                self._max_tokens = self.settings.briefing_max_tokens
 
         kwargs = {}
         extra = {**self.settings.llm_extra_body, **self.profile.get("think_off", {})}
@@ -523,7 +537,7 @@ class Brain:
                 model=self.settings.llm_model,
                 messages=messages,
                 temperature=self.settings.llm_temperature,
-                max_tokens=self.settings.llm_max_tokens,
+                max_tokens=self._max_tokens or self.settings.llm_max_tokens,
                 **kwargs,
             )
             self._check_truncation(resp, messages, kwargs.get("tools"))

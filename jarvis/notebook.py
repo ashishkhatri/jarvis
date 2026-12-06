@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import promises
+from . import interests, promises
 
 log = logging.getLogger(__name__)
 
@@ -68,6 +68,12 @@ event for, and not vague wishes ("I should get in shape someday").
 If the user says they've done one of the open promises, mark it done; if they say they no longer
 need to, drop it.
 
+Interests shape the morning briefing. If the user shows an ongoing interest (a game they play,
+a stock or coin they own or follow, a hobby or topic they keep up with), record it as interest
+(kind game, stock with the ticker as symbol, crypto with the coin as symbol, or topic). Only
+lasting interests, not a one-off question. If they say they've stopped or want less of one,
+record interest_drop with its topic. Current interests: {interests}
+
 If the user says which smart-home device or entity something is ("the back door is binary sensor
 dot back door sensor intrusion"), record it as device_name, with the entity id written properly
 (binary_sensor.back_door_sensor_intrusion), not as a note.
@@ -97,7 +103,9 @@ Reply with JSON only, no other text:
   {{"op": "promise", "text": "...", "when": ""}},
   {{"op": "promise_done", "id": 4}},
   {{"op": "promise_drop", "id": 4}},
-  {{"op": "device_name", "name": "Back door", "entity": "binary_sensor.back_door_sensor_intrusion"}}
+  {{"op": "device_name", "name": "Back door", "entity": "binary_sensor.back_door_sensor_intrusion"}},
+  {{"op": "interest", "topic": "World of Warcraft", "kind": "game", "symbol": ""}},
+  {{"op": "interest_drop", "topic": "Bitcoin"}}
 ]}}
 Use {{"actions": []}} when there is nothing to save, which is most of the time."""
 
@@ -150,6 +158,7 @@ class Notebook:
         self.home = None           # Home Assistant, to save device names the user mentions
         memory._db.executescript(SCHEMA)
         promises.ensure_schema(memory)
+        interests.ensure_schema(memory)
 
     # --- embeddings ------------------------------------------------------------
     def _prefix(self, kind: str) -> str:
@@ -319,6 +328,8 @@ class Notebook:
                 user=self.settings.user_name,
                 now=datetime.now(tz).strftime("%A %Y-%m-%d %I:%M %p"),
                 promises="\n".join(promises.summary_lines(self.memory, tz)) or "(none)",
+                interests=", ".join(f"{i['topic']} ({i['kind']})" for i in interests.all_interests(self.memory))
+                or "(none yet)",
                 facts="\n".join(f"#{f['id']}: {f['text']}" for f in facts) or "(none)",
                 notes="\n".join(f"#{n['id']}: {n['text']}" for n in related) or "(none)",
             )
@@ -383,6 +394,15 @@ class Notebook:
                 if re.fullmatch(r"[a-z_]+\.[a-z0-9_]+", eid) and self.home.names().get(eid) != a["name"]:
                     self.home.set_name(eid, str(a["name"]))
                     done.append(f"named device {eid}: {a['name']}")
+            elif op == "interest" and a.get("topic"):
+                new = interests.add_interest(self.memory, str(a["topic"]), str(a.get("kind") or "topic"),
+                                             str(a.get("symbol") or ""))
+                if new:
+                    done.append(f"interest: {a['topic']} ({a.get('kind') or 'topic'})")
+            elif op == "interest_drop" and a.get("topic"):
+                gone = interests.remove_interest(self.memory, str(a["topic"]))
+                if gone:
+                    done.append(f"dropped interest: {', '.join(gone)}")
             elif op in ("promise_done", "promise_drop") and nid in owed:
                 status = "done" if op == "promise_done" else "dropped"
                 promises.close(self.memory, nid, status)

@@ -70,6 +70,8 @@ class Scheduler:
         self._now = now or (lambda: datetime.now(timezone.utc))
         self.tz = ZoneInfo(jarvis.settings.timezone)
         self._last_alert_check: datetime | None = None
+        if getattr(self.j.brain, "briefing", None):
+            self.j.brain.briefing.clock = self._now  # one clock for everything scheduled
         self._last_monitor: datetime | None = None
 
     # --- helpers -------------------------------------------------------------
@@ -115,6 +117,7 @@ class Scheduler:
             else:
                 await self._say(f"Pardon the interruption, {name}. A reminder: {r['text']}.")
         await self._promise_checkins(now)
+        self._prefetch_briefing()
         await self._run_routines()
         monitor = getattr(self.j.brain, "monitor", None)
         if monitor and monitor.enabled and (self._last_monitor is None or
@@ -146,6 +149,18 @@ class Scheduler:
                 self.j.memory.hold(text)
             else:
                 await self._say(f"Good news, {name}. {text}")
+
+    def _prefetch_briefing(self) -> None:
+        """Between 4 and 11 AM keep the briefing material fresh, so 'good morning' starts quickly."""
+        b = getattr(self.j.brain, "briefing", None)
+        if not b or not self.j.settings.briefing_feeds or not 4 <= self.now_local().hour < 11:
+            return
+        cached = b.cached()
+        if cached and self._now() - datetime.fromisoformat(cached["at"]) < timedelta(minutes=25):
+            return
+        if getattr(self, "_prefetching", None) and not self._prefetching.done():
+            return
+        self._prefetching = asyncio.ensure_future(b.material(max_age_minutes=25))
 
     async def _promise_checkins(self, now: datetime) -> None:
         """Ask about a promise when the time the user gave comes round (not in quiet hours)."""
@@ -220,8 +235,11 @@ class Scheduler:
                 await self._say(f"Pardon the interruption, {self.j.settings.user_name}. A reminder: {r['text']}.")
 
     async def briefing(self) -> None:
+        b = self.j.brain.briefing
+        material = await b.material()
+        b.given()
         reply = await self.j.brain.respond(
-            "[Morning briefing, not said by the user] " + briefing_request(self.j.memory, self._now(), self.tz),
+            "[Morning briefing, not said by the user] " + b.request(material),
             session=self.session, channel="voice",
         )
         if reply:

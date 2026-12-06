@@ -606,7 +606,7 @@ function memorySheet(kind, item, refresh) {
 
 let memoryQuery = "";
 async function loadMore() {
-  const [rem, mem, approvals, dev] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals"), api("/api/device-names")]);
+  const [rem, mem, approvals, dev, src, ints] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals"), api("/api/device-names"), api("/api/sources"), api("/api/interests")]);
   setBadge(approvals.length);
   const page = $("#page-more");
   page.innerHTML = `
@@ -624,6 +624,14 @@ async function loadMore() {
     <h2 class="section">Notes <button class="btn small" id="add-note">＋ Add</button></h2>
     <form id="note-search"><input placeholder="Search notes" value="${esc(memoryQuery)}"></form>
     ${mem.notes.map((n) => `<button class="item mem" data-note="${n.id}"><div class="what">${esc(n.text)}<div class="sub">${esc(n.created)}</div></div></button>`).join("") || `<div class="empty">No notes${memoryQuery ? " match" : ""}.</div>`}
+    <h2 class="section">Briefing sources <button class="btn small" id="add-source">＋ Add</button></h2>
+    ${Object.entries(src.sections).map(([key, label]) => {
+      const list = src.sources.filter((s) => s.section === key);
+      return list.length ? `<div class="sub-section">${esc(label)}</div>` + list.map((s) => `<button class="item mem ${s.enabled ? "" : "off"}" data-src="${s.id}"><div class="what">${esc(s.name)}<div class="sub">${esc(s.url.replace(/^https?:\/\//, "").slice(0, 60))}${s.enabled ? "" : " · off"}</div></div></button>`).join("") : "";
+    }).join("") || `<div class="empty">No sources yet.</div>`}
+    <h2 class="section">Interests <button class="btn small" id="add-interest">＋ Add</button></h2>
+    <p class="hint">Jarvis learns these from what you talk about; they shape the briefing.</p>
+    ${ints.interests.map((i) => `<button class="item mem" data-int="${i.id}"><div class="what">${esc(i.topic)}<div class="sub">${esc(i.kind)}${i.symbol ? " · " + esc(i.symbol) : ""} · ${i.origin === "you" ? "added by you" : "learned"}</div></div></button>`).join("") || `<div class="empty">None learned yet.</div>`}
     ${dev.enabled ? `<h2 class="section">Device names <button class="btn small" id="add-devname">＋ Add</button></h2>
     ${dev.names.map((d) => `<button class="item mem" data-dev="${esc(d.entity)}"><div class="what">${esc(d.name)}<div class="sub">${esc(d.entity)} · ${esc(d.state)}</div></div></button>`).join("") || `<div class="empty">No names yet. Tell Jarvis "the back door is binary_sensor.…", or add one here.</div>`}` : ""}
     <h2 class="section">Settings</h2>
@@ -646,10 +654,53 @@ async function loadMore() {
   $$("[data-note]", page).forEach((b) => (b.onclick = () => memorySheet("notes", mem.notes.find((n) => n.id === Number(b.dataset.note)), refresh)));
   $("#note-search").onsubmit = (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); };
   $("#sign-out").onclick = async () => { await post("/api/logout"); handsFree.stop(); showLogin(); };
+  $("#add-source").onclick = () => sourceSheet(null, src.sections, refresh);
+  $$("[data-src]", page).forEach((b) => (b.onclick = () => sourceSheet(src.sources.find((s) => s.id === Number(b.dataset.src)), src.sections, refresh)));
+  $("#add-interest").onclick = () => interestSheet(ints.kinds, refresh);
+  $$("[data-int]", page).forEach((b) => (b.onclick = () => {
+    const it = ints.interests.find((x) => x.id === Number(b.dataset.int));
+    openSheet({ title: it.topic, note: `${it.kind}${it.symbol ? " · " + it.symbol : ""}, ${it.origin === "you" ? "added by you" : "learned from conversation"}.`, fields: [],
+      actions: [{ label: "Remove", danger: true, run: async () => { await del(`/api/interests/${it.id}`); toast("Removed"); refresh(); } }] });
+  }));
   if (dev.enabled) {
     $("#add-devname").onclick = () => deviceNameSheet(null, refresh);
     $$("[data-dev]", page).forEach((b) => (b.onclick = () => deviceNameSheet(dev.names.find((d) => d.entity === b.dataset.dev), refresh)));
   }
+}
+
+function sourceSheet(s, sections, refresh) {
+  const isNew = !s;
+  const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
+    await (isNew ? post("/api/sources", v) : put(`/api/sources/${s.id}`, v));
+    toast(isNew ? "Added" : "Saved"); refresh();
+  } }];
+  if (!isNew) {
+    actions.push({ label: "Preview", run: async () => {
+      const r = await api(`/api/sources/${s.id}/preview`);
+      toast(r.ok ? r.headlines.slice(0, 3).join(" · ") : `Couldn't read it: ${r.error}`);
+      return true;  // keep the sheet open
+    } });
+    actions.push({ label: "Remove", danger: true, run: async () => { await del(`/api/sources/${s.id}`); toast("Removed"); refresh(); } });
+  }
+  openSheet({ title: isNew ? "New source" : "Source",
+    note: "A news site, a feed or a podcast. Jarvis finds the headlines himself; use Preview to check.",
+    fields: [
+      { name: "section", label: "Section", type: "select", value: s?.section || "local", options: Object.entries(sections) },
+      { name: "name", label: "Name", value: s?.name || "", placeholder: "Houston Chronicle" },
+      { name: "url", label: "Web address", value: s?.url || "", placeholder: "https://…" },
+      { name: "keep", label: "Only links containing (optional)", value: s?.keep || "", placeholder: "e.g. /houston/" },
+      { name: "enabled", label: "Include in the briefing", type: "select", value: s ? String(s.enabled) : "1", options: [["1", "Yes"], ["0", "No"]] },
+    ], actions });
+}
+
+function interestSheet(kinds, refresh) {
+  openSheet({ title: "New interest", note: "Jarvis usually learns these himself. Stocks need a ticker, coins a name like bitcoin.",
+    fields: [
+      { name: "topic", label: "Interest", value: "", placeholder: "World of Warcraft, Nvidia, Bitcoin…" },
+      { name: "kind", label: "Kind", type: "select", value: "topic", options: kinds.map((k) => [k, k]) },
+      { name: "symbol", label: "Ticker or coin (stocks and crypto)", value: "", placeholder: "NVDA", show: (v) => ["stock", "crypto"].includes(v.kind) },
+    ],
+    actions: [{ label: "Add", primary: true, run: async (v) => { await post("/api/interests", v); toast("Added"); refresh(); } }] });
 }
 
 function deviceNameSheet(d, refresh) {
