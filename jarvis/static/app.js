@@ -739,7 +739,7 @@ const handsFree = {
       this.events = new EventSource(`/api/room/${this.rid}/events`);
       this.events.onmessage = (e) => this.onEvent(JSON.parse(e.data));
       this.events.onerror = () => this.setState(this.on ? "reconnecting" : "off");
-      this.on = true; localStorage.setItem("jarvis-handsfree", "1");
+      this.on = true;
       try { this.wakeLock = await navigator.wakeLock?.request("screen"); } catch { /* optional */ }
       this.setState("loading");
       if (this.ctx.state === "suspended") { // browsers need a tap before audio can start
@@ -749,7 +749,7 @@ const handsFree = {
     } catch (err) { toast("Hands-free unavailable: " + err.message); this.stop(); }
   },
   stop() {
-    this.on = false; localStorage.removeItem("jarvis-handsfree");
+    this.on = false; localStorage.removeItem("jarvis-handsfree");  // (older versions auto-started from this)
     this.events?.close(); this.events = null;
     this.stream?.getTracks().forEach((t) => t.stop()); this.stream = null;
     try { this.playing?.stop(); } catch { /* already stopped */ }
@@ -759,7 +759,9 @@ const handsFree = {
   },
   queueAudio(buffer) { // 1280 samples (80 ms) at a time; send about every 320 ms
     if (!this.on) return;
-    const frame = new Int16Array(buffer);
+    const frame = new Int16Array(buffer), now = Date.now();
+    if (this.lastFrameAt) this.micGap = Math.max(this.micGap || 0, now - this.lastFrameAt);  // the mic stalling
+    this.lastFrameAt = now;
     if (!this.pending.length) this.firstAt = Date.now() - 80;  // when the oldest unsent audio was recorded
     this.pending.push(frame);
     this.showLevel(frame);
@@ -771,9 +773,12 @@ const handsFree = {
       const frames = this.pending.splice(0, this.pending.length), capturedAt = this.firstAt;
       const total = frames.reduce((n, f) => n + f.length, 0), out = new Int16Array(total);
       let o = 0; for (const f of frames) { out.set(f, o); o += f.length; }
+      const sentAt = Date.now(), diag = { "X-Mic-Gap": String(this.micGap || 0), "X-Upload-Ms": String(this.slowUpload || 0) };
+      this.micGap = 0; this.slowUpload = 0;
       try {
         const res = await fetch(`/api/room/${this.rid}/audio`, { method: "POST", body: out.buffer, credentials: "same-origin",
-          headers: { "X-Captured-At": String(capturedAt), "X-Client-Now": String(Date.now()) } });
+          headers: { "X-Captured-At": String(capturedAt), "X-Client-Now": String(sentAt), ...diag } });
+        this.slowUpload = Math.max(this.slowUpload || 0, Date.now() - sentAt);  // reported with the next one
         if (res.status === 410 || res.status === 404) { await new Promise((r) => setTimeout(r, 500)); }
       } catch { await new Promise((r) => setTimeout(r, 1000)); }
     }
@@ -848,7 +853,7 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").cat
 api("/api/me").then((me) => {
   showApp();
   if (!me.hands_free) $("#handsfree").classList.add("hidden");
-  else if (localStorage.getItem("jarvis-handsfree")) handsFree.start();
+  // Hands-free starts only when you tap its button: never on its own when the app opens.
 }).catch((err) => {
   showLogin(); // whatever went wrong, never leave a blank screen
   if (err.message !== "signed out") $("#login-error").textContent = "Couldn't reach Jarvis: " + err.message;

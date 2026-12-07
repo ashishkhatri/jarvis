@@ -532,9 +532,18 @@ class Brain:
         nudged = False
         voiced = False
         checked = False
+        # A briefing is long and full of news: allow it time to finish, and don't run it through
+        # the format/promise checks (headlines like "the store is closing" aren't claims of action,
+        # and each re-ask would mean generating the whole briefing again).
+        long_turn = bool(self._max_tokens)
+        if long_turn:
+            nudged = voiced = checked = True
+        client = self.client
+        if long_turn and hasattr(client, "with_options"):
+            client = client.with_options(timeout=max(self.settings.llm_timeout, self.settings.llm_think_timeout))
         for _round in range(self.settings.max_tool_rounds + 1):
             started = time.monotonic()
-            resp = await self.client.chat.completions.create(
+            resp = await client.chat.completions.create(
                 model=self.settings.llm_model,
                 messages=messages,
                 temperature=self.settings.llm_temperature,
@@ -591,6 +600,9 @@ class Brain:
                         "The model spent its whole reply on hidden thinking. Turn thinking off "
                         "for this model in LM Studio, or raise LLM_MAX_TOKENS."
                     )
+                elif not reply:
+                    log.warning("The model's reply was empty (finish reason: %s)",
+                                getattr(resp.choices[0], "finish_reason", "?"))
                 break
 
             if _round == self.settings.max_tool_rounds:

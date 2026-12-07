@@ -196,7 +196,7 @@ class RoomSession:
         self.wake.reset()
         self.endpointer.reset(no_speech_timeout=self.listen_timeout)
         await self.endpoint.set_state("listening")
-        await self.endpoint.play(chime(), 16_000)
+        await self._chime()
 
     def _go_idle(self) -> None:
         self.state = IDLE
@@ -255,6 +255,8 @@ class RoomSession:
                 log.exception("brain failed")
                 reply = "Sorry, I can't reach my thinking at the moment."
             log.info("[%s] reply in %.1f s: %r", self.endpoint.name, time.monotonic() - started, reply)
+            if not reply and not self._barged:  # never just go quiet
+                reply = "Sorry, I lost my thread there. Could you ask me again?"
             self.turns.append((heard, reply))
             await self._show("reply", reply)
             if reply and not self._barged:
@@ -289,7 +291,7 @@ class RoomSession:
         text = self._announcements.get_nowait()
         log.info("[%s] announcing: %r", self.endpoint.name, text)
         await self._show("announce", text)
-        await self.endpoint.play(chime(), 16_000)
+        await self._chime()
         if await self._with_barge_in(self._say(text)):
             await self._listen_after_interrupt()
             return
@@ -299,6 +301,14 @@ class RoomSession:
         self.wake.reset()
         self.endpointer.reset(no_speech_timeout=self.followup_seconds)
         await self.endpoint.set_state("listening")
+
+    async def _chime(self) -> None:
+        """The 'I'm listening' sound. A browser tab queues it, so listening starts at once
+        instead of waiting for the phone to confirm it played."""
+        if hasattr(self.endpoint, "enqueue"):
+            self.endpoint.enqueue(chime(), 16_000)
+        else:
+            await self.endpoint.play(chime(), 16_000)
 
     async def _watch_mic(self, interval: float = 2.0) -> None:
         """Go quiet while another app (a call) is using the mic; come back when it's free."""
@@ -349,7 +359,7 @@ class RoomSession:
                 self.buffer = list(self.preroll)  # keep words said in the same breath
                 self.endpointer.reset(no_speech_timeout=self.listen_timeout)
                 await self.endpoint.set_state("listening")
-                await self.endpoint.play(chime(), 16_000)
+                await self._chime()
             return
 
         # LISTENING or FOLLOWUP

@@ -327,3 +327,10 @@ def test_asking_again_reuses_the_news_but_refreshes_the_house_and_day(tmp_path, 
         fresh = await b.material()
         assert fresh["at"] != stale["at"]
     run(go())
+
+
+def test_the_briefing_is_not_re_asked_for_format_or_promises(tmp_path, web):
+    j, client = briefed(tmp_path, ["Good morning, sir.\n- The Galleria store is closing.\n- I'll note the rain.",
+                                   "should not be needed"])
+    reply = run(j.brain.respond("give me my briefing", channel="voice"))
+    assert len(client.requests) == 1 and "Galleria" in reply

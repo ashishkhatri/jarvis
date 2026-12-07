@@ -1063,7 +1063,12 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
             import time as _t
 
             delay = (int(client_now) - int(captured)) / 1000 + max(0.0, _t.time() - int(client_now) / 1000)
-        need(hub.audio(p["rid"], await req.body(), delay), "That hands-free session has ended.", 410)
+        def ms(name):
+            v = req.headers.get(name, "")
+            return int(v) / 1000 if v.isdigit() else 0.0
+
+        need(hub.audio(p["rid"], await req.body(), delay, ms("x-mic-gap"), ms("x-upload-ms")),
+             "That hands-free session has ended.", 410)
 
     async def room_played(req, p):
         need(hub is not None, "Hands-free mode isn't available.", 404)
