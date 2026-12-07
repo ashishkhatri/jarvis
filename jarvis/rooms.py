@@ -41,13 +41,17 @@ class BrowserRoom(AudioEndpoint):
         self._leftover = np.zeros(0, dtype=np.int16)
         self.closed = False
         self.last_audio = time.monotonic()
+        self._silent_since: float | None = None   # when the mic started sending pure zeros
+        self._warned_at = 0.0
 
     # -- audio in --------------------------------------------------------------------
     def feed(self, data: bytes) -> None:
         if self.closed or not data:
             return
         self.last_audio = time.monotonic()
-        samples = np.concatenate([self._leftover, np.frombuffer(data[: len(data) // 2 * 2], dtype=np.int16)])
+        chunk = np.frombuffer(data[: len(data) // 2 * 2], dtype=np.int16)
+        self._check_dead_mic(chunk)
+        samples = np.concatenate([self._leftover, chunk])
         whole = len(samples) // FRAME_SAMPLES * FRAME_SAMPLES
         self._leftover = samples[whole:].copy()
         for i in range(0, whole, FRAME_SAMPLES):
@@ -55,6 +59,21 @@ class BrowserRoom(AudioEndpoint):
                 self._frames.put_nowait(samples[i:i + FRAME_SAMPLES].copy())
             except asyncio.QueueFull:
                 break  # the room fell behind: drop rather than build up delay
+
+    def _check_dead_mic(self, chunk: np.ndarray) -> None:
+        """A real microphone is never perfectly silent. Pure zeros for a while means the browser
+        has muted it (tab in the background, screen off, another app holding the mic)."""
+        now = time.monotonic()
+        if chunk.size and int(np.abs(chunk).max()) == 0:
+            self._silent_since = self._silent_since or now
+            if now - self._silent_since > 4 and now - self._warned_at > 60:
+                self._warned_at = now
+                log.warning("Room %s: the microphone is sending pure silence", self.rid)
+                self.send({"type": "error", "text": "Your microphone is sending silence, so I can't hear you. Keep "
+                           "this tab open and the screen on, and check no other app (Discord, Zoom, a game) is "
+                           "using the mic."})
+        else:
+            self._silent_since = None
 
     async def frames(self):
         while True:

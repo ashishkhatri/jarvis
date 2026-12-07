@@ -104,3 +104,23 @@ def test_reconnecting_replaces_the_old_tab(tmp_path):
         await hub.disconnect("tab1", second)
         return state, state2
     assert asyncio.run(go()) == ((True, False, 1), (False, 1))
+
+
+def test_a_dead_microphone_is_reported_to_the_tab(monkeypatch):
+    import numpy as np
+    import jarvis.rooms as rooms_mod
+    clock = [1000.0]
+    monkeypatch.setattr(rooms_mod.time, "monotonic", lambda: clock[0])
+    room = rooms_mod.BrowserRoom("r1")
+    sent = []
+    room.send = sent.append
+    zeros = np.zeros(5120, dtype=np.int16).tobytes()
+    for _ in range(20):                       # 0.32 s of digital silence each, ~6 s in all
+        room.feed(zeros)
+        clock[0] += 0.32
+    assert len(sent) == 1 and "microphone is sending silence" in sent[0]["text"]
+    quiet_room = (np.random.default_rng(1).integers(-30, 30, 5120)).astype(np.int16).tobytes()
+    for _ in range(20):                       # a real (quiet) mic never trips it
+        room.feed(quiet_room)
+        clock[0] += 0.32
+    assert len(sent) == 1
