@@ -266,6 +266,25 @@ HA_TOKEN=<the token>
 Rooms come from Home Assistant's areas, so assign devices to areas there; names come from
 each device's friendly name.
 
+### Web search
+
+Jarvis can always search Google News and Wikipedia. For full web search (patch notes, how-tos,
+opening hours), point him at your own [SearXNG](https://docs.searxng.org/), which asks Google,
+Bing, DuckDuckGo and others for you. In SearXNG's `settings.yml`, allow JSON results:
+
+```yaml
+search:
+  formats:
+    - html
+    - json
+```
+
+Then in `.env`:
+
+```
+SEARXNG_URL=http://<searxng-ip>:8080
+```
+
 ### Server monitoring
 
 Create a **read-only** Proxmox API token, on the Proxmox host:

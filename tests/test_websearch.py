@@ -1,49 +1,61 @@
 import asyncio
 
 from jarvis import websearch
-from jarvis.websearch import parse_bing, parse_duckduckgo
 
-DDG = """<div class="result results_links results_links_deep web-result">
-<h2 class="result__title"><a rel="nofollow" class="result__a"
- href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fworldofwarcraft.blizzard.com%2Fen-us%2Fnews%2F1%2Fpatch-notes&amp;rut=abc">
-World of <b>Warcraft</b> Patch Notes</a></h2>
-<a class="result__snippet" href="//duckduckgo.com/l/?uddg=x">The latest <b>patch</b> brings new raids and class tuning.</a>
-</div>
-<div class="result results_links"><h2 class="result__title"><a class="result__a"
- href="https://duckduckgo.com/y.js?ad_provider=x">An ad</a></h2></div>
-<div class="result"><h2><a class="result__a" href="https://www.wowhead.com/news/patch">Wowhead: Patch overview</a></h2>
-<a class="result__snippet">Everything in the new patch.</a></div>"""
-
-BING = """<ol id="b_results"><li class="b_algo"><h2><a href="https://www.wowhead.com/news/patch-11">Patch 11 notes - Wowhead</a></h2>
-<div class="b_caption"><p>All the <strong>changes</strong> in patch 11.</p></div></li>
-<li class="b_ad"><h2><a href="https://ads.example/x">Ad</a></h2></li>
-<li class="b_algo"><h2><a href="https://us.forums.blizzard.com/x">Forum thread</a></h2><div><p>Discussion.</p></div></li></ol>"""
+NEWS = """<?xml version="1.0"?><rss><channel>
+<item><title>Patch 11.2 notes: new raid and class changes - Wowhead</title><link>https://news.google.com/rss/articles/abc</link></item>
+</channel></rss>"""
 
 
-def test_duckduckgo_results_with_real_addresses_and_no_ads():
-    out = parse_duckduckgo(DDG)
-    assert [r["url"] for r in out] == [
-        "https://worldofwarcraft.blizzard.com/en-us/news/1/patch-notes", "https://www.wowhead.com/news/patch"]
-    assert out[0]["title"] == "World of Warcraft Patch Notes"
-    assert "new raids" in out[0]["snippet"]
-
-
-def test_bing_results_skip_ads():
-    out = parse_bing(BING)
-    assert [r["title"] for r in out] == ["Patch 11 notes - Wowhead", "Forum thread"]
-    assert out[0]["snippet"] == "All the changes in patch 11."
-
-
-def test_falls_back_to_the_next_engine(monkeypatch):
+def fake_web(monkeypatch, searx=None, fail=()):
+    from jarvis import http
     from jarvis.http import HttpError
 
-    async def fake_get(url, timeout=12, limit=0):
-        if "duckduckgo" in url:
-            raise HttpError("403 Forbidden")
-        return url, BING
-    monkeypatch.setattr(websearch, "get_text", fake_get)
-    engine, results = asyncio.run(websearch.search("wow patch notes"))
-    assert engine == "Bing" and results[0]["url"].startswith("https://www.wowhead.com")
+    async def get_text(url, timeout=12, limit=0):
+        if "news" in fail:
+            raise HttpError("503")
+        return url, NEWS
+
+    async def get_json(url, headers=None, verify=True, timeout=10):
+        if "wikipedia" in url:
+            if "wiki" in fail:
+                raise HttpError("503")
+            return {"query": {"search": [{"title": "World of Warcraft", "snippet": "an <span>MMORPG</span>"}]}}
+        if "searx" in fail:
+            raise HttpError("couldn't reach searx")
+        return searx
+    monkeypatch.setattr(websearch, "get_text", get_text)
+    monkeypatch.setattr(http, "get_json", get_json)
+
+
+def test_without_searxng_uses_news_and_wikipedia(monkeypatch):
+    fake_web(monkeypatch)
+    where, results = asyncio.run(websearch.search("wow patch notes"))
+    assert where == "Google News and Wikipedia"
+    assert results[0]["title"].startswith("Patch 11.2 notes")
+    assert results[-1] == {"title": "World of Warcraft (Wikipedia)", "snippet": "an MMORPG",
+                           "url": "https://en.wikipedia.org/wiki/World_of_Warcraft"}
+
+
+def test_searxng_first_when_set_up(monkeypatch):
+    fake_web(monkeypatch, searx={"results": [{"title": "Patch notes", "url": "https://worldofwarcraft.blizzard.com/x",
+                                              "content": "Everything new."}]})
+    where, results = asyncio.run(websearch.search("wow patch notes", searxng_url="http://searx:8080"))
+    assert where == "the web (SearXNG)" and results[0]["url"] == "https://worldofwarcraft.blizzard.com/x"
+
+
+def test_searxng_down_falls_back(monkeypatch):
+    fake_web(monkeypatch, fail={"searx"})
+    where, _ = asyncio.run(websearch.search("wow", searxng_url="http://searx:8080"))
+    assert where == "Google News and Wikipedia"
+
+
+def test_everything_down_is_reported_not_guessed(monkeypatch):
+    import pytest
+    from jarvis.http import HttpError
+    fake_web(monkeypatch, fail={"news", "wiki"})
+    with pytest.raises(HttpError):
+        asyncio.run(websearch.search("wow"))
 
 
 def test_jarvis_has_the_search_tool_and_knows_he_can_use_it(tmp_path):
