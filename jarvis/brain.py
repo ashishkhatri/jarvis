@@ -101,9 +101,9 @@ VOICE_NUDGE = ("[Internal format check. The user has NOT heard your draft above.
                "'At nine thirty you have...'. No apology, and don't mention this check.")
 
 CHANNEL_NOTES = {
-    "voice": ("This reply will be spoken aloud. One to three short sentences, written the way you'd say "
-              "them: times, dates, numbers and amounts in words as spoken (\"nine o'clock\", \"December "
-              "fourteenth\"). No lists, markdown, symbols, abbreviations or URLs."),
+    "voice": ("This reply will be spoken aloud. One to three short sentences, the way you'd say them. "
+              "Keep numbers, scores, times and dates in digits (they're converted to speech for you). "
+              "No lists, markdown, abbreviations or URLs."),
     "text": "The user is typing. Keep it short unless they ask for detail.",
     "phone": ("The user is texting from the Jarvis app on their phone, possibly away from home. "
               "Keep it short; plain text, line breaks are fine, no markdown."),

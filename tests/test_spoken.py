@@ -11,7 +11,7 @@ from jarvis.voice.spoken import ordinal, spoken, words, year
     ("Lunch at 12:00 PM, back by 1:30.", "Lunch at noon, back by one thirty."),
     ("The alarm is at 12:00 AM.", "The alarm is at midnight."),
     ("Moved to 21:15.", "Moved to nine fifteen PM."),
-    ("The Rockets beat the Suns 121-110.", "The Rockets beat the Suns one hundred twenty-one to one hundred ten."),
+    ("The Rockets beat the Suns 121-110.", "The Rockets beat the Suns one twenty-one to one ten."),
     ("Expect 3-5 days of rain.", "Expect three to five days of rain."),
     ("A 58% chance, high of 77°F, low of -4°C.",
      "A fifty-eight percent chance, high of seventy-seven degrees Fahrenheit, low of minus four degrees Celsius."),
@@ -64,3 +64,11 @@ def test_pause_is_added_after_a_phrase():
     import numpy as np
     from jarvis.voice.engines import with_pause
     assert len(with_pause(np.ones(100, dtype=np.int16), 1000, 0.5)) == 600
+
+
+def test_scores_are_said_like_a_commentator():
+    assert spoken("Utah beat Milwaukee 136-109, Cleveland 105-108, New York 112-105.") == (
+        "Utah beat Milwaukee one thirty-six to one oh nine, Cleveland one oh five to one oh eight, "
+        "New York one twelve to one oh five.")
+    assert spoken("The Texans won 24-17.") == "The Texans won twenty-four to seventeen."
+    assert spoken("Between 100-200 people.") == "Between one hundred to two hundred people."

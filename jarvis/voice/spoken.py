@@ -51,6 +51,17 @@ def ordinal(n: int) -> str:
     return head + sep + last
 
 
+def score(n: int) -> str:
+    """How a score or big round figure is said: 121 -> 'one twenty-one', 105 -> 'one oh five',
+    110 -> 'one ten', 100 -> 'one hundred'."""
+    if not 100 <= n <= 999:
+        return words(n)
+    h, r = divmod(n, 100)
+    if r == 0:
+        return words(n)
+    return f"{_ONES[h]} {'oh ' + _ONES[r] if r < 10 else words(r)}"
+
+
 def year(n: int) -> str:
     """2026 -> 'twenty twenty-six', 2005 -> 'two thousand five', 1900 -> 'nineteen hundred'."""
     if 2000 <= n <= 2009:
@@ -127,6 +138,10 @@ def _money(m: re.Match) -> str:
 def _date(month: str, day: str, yr: str | None) -> str:
     out = f"{month} {ordinal(int(day))}"
     return out + (f", {year(int(yr))}" if yr else "")
+
+
+def _side(n: str) -> str:
+    return score(int(n)) if n.isdigit() else number(n)
 
 
 def _numeric_date(m: re.Match) -> str:
@@ -212,7 +227,7 @@ RULES: list[tuple[re.Pattern, object]] = [
      lambda m: (" dot " if m.group(1).count(".") == 3 else " point ").join(words(int(p)) for p in m.group(1).split("."))),
     # scores and ranges: 121-110, 3–5, 9-5 (not COVID-19, not minus signs after words)
     (re.compile(r"(?<![\w-])(\d+(?:\.\d+)?)\s?[-–—]\s?(\d+(?:\.\d+)?)(?![\w-])"),
-     lambda m: f"{number(m.group(1))} to {number(m.group(2))}"),
+     lambda m: f"{_side(m.group(1))} to {_side(m.group(2))}"),
     # units after numbers
     (re.compile(r"(" + _NUM + r")\s?(" + _UNIT_RE + r")\b", re.IGNORECASE), _unit),
     # ordinals: 1st, 22nd, 103rd
