@@ -103,6 +103,27 @@ class BrowserRoom(AudioEndpoint):
                 return
             yield frame
 
+    def backlog(self) -> int:
+        """Frames received but not yet processed."""
+        return self._frames.qsize()
+
+    def skip_to_live(self, keep: int) -> int:
+        """Drop all but the newest `keep` waiting frames (stale audio is no use for the wake
+        word). Returns how many were dropped."""
+        waiting = []
+        while not self._frames.empty():
+            f = self._frames.get_nowait()
+            if f is None:  # closing: leave the marker in place
+                waiting.append(f)
+                break
+            waiting.append(f)
+        closing = waiting and waiting[-1] is None
+        frames = [f for f in waiting if f is not None]
+        dropped = max(0, len(frames) - keep)
+        for f in frames[dropped:] + ([None] if closing else []):
+            self._frames.put_nowait(f)
+        return dropped
+
     async def next_frame(self):
         frame = await self._frames.get()
         if frame is None:  # closing: let frames() see it too

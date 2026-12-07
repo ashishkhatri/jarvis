@@ -10,7 +10,7 @@ from collections import deque
 
 import numpy as np
 
-from . import FRAME_SECONDS, SAMPLE_RATE
+from . import FRAME_SAMPLES, FRAME_SECONDS, SAMPLE_RATE
 from .endpoint import AudioEndpoint
 from .endpointer import Endpointer, frame_dbfs
 from .engines import chime, speakable, split_sentences
@@ -34,6 +34,9 @@ HEARTBEAT_SECONDS = 15 * 60  # a "still here" line in the log when nothing else 
 HALLUCINATIONS = {"thanks for watching", "thank you for watching", "thank you so much for watching",
                   "thanks for watching and see you next time", "please subscribe", "subtitles by the amara.org community",
                   "you", "uh", "um", "hmm"}
+
+
+LIVE_BACKLOG_FRAMES = 25  # ~2 s of unprocessed audio while waiting = fallen behind
 
 
 def is_own_echo(heard: str, said: str) -> bool:
@@ -213,6 +216,18 @@ class RoomSession:
         self.preroll.clear()
         self.wake.reset()
 
+    async def _keep_live(self) -> None:
+        """If audio has piled up while waiting for the wake word (processing fell behind),
+        jump to the live audio rather than working through seconds of stale sound."""
+        backlog = getattr(self.endpoint, "backlog", None)
+        if self.state != IDLE or not backlog or backlog() <= LIVE_BACKLOG_FRAMES:
+            return
+        dropped = self.endpoint.skip_to_live(keep=8)
+        self.wake.reset()
+        self.skipped = getattr(self, "skipped", 0) + dropped
+        log.warning("[%s] fell %.1f s behind the microphone; skipped to the live audio",
+                    self.endpoint.name, dropped * FRAME_SAMPLES / SAMPLE_RATE)
+
     def _idle_stats(self, frame) -> None:
         """Every 30 s while waiting, log the loudest sound and best wake-word score heard,
         so 'it didn't hear me' can be told apart from 'it heard me late'."""
@@ -222,9 +237,13 @@ class RoomSession:
         peak_db, peak_score, since = getattr(self, "_idle_peak", (-120.0, 0.0, now))
         peak_db, peak_score = max(peak_db, level), max(peak_score, score)
         if now - since >= 30:
-            log.info("[%s] waiting: loudest %.0f dBFS, background %.0f dBFS, best wake-word score %.2f (needs %.2f)",
+            frames = max(1, getattr(self, "_frames_seen", 0))
+            load = getattr(self, "_busy_time", 0.0) / (frames * FRAME_SAMPLES / SAMPLE_RATE)
+            log.info("[%s] waiting: loudest %.0f dBFS, background %.0f dBFS, best wake-word score %.2f (needs %.2f); "
+                     "listening takes %.0f%% of real time (over 100%% means it falls behind)",
                      self.endpoint.name, peak_db, self.endpointer.floor_db, peak_score,
-                     getattr(self.wake, "threshold", 0.5))
+                     getattr(self.wake, "threshold", 0.5), load * 100)
+            self._busy_time, self._frames_seen = 0.0, 0
             peak_db, peak_score, since = -120.0, 0.0, now
         self._idle_peak = (peak_db, peak_score, since)
 
@@ -425,7 +444,12 @@ class RoomSession:
                         frame = await source.__anext__()
                     except StopAsyncIteration:
                         break
+                t0 = time.monotonic()
                 await self.handle_frame(frame)
+                self._busy_time = getattr(self, "_busy_time", 0.0) + time.monotonic() - t0
+                self._frames_seen = getattr(self, "_frames_seen", 0) + 1
+                await self._keep_live()
+                await asyncio.sleep(0)  # let the web app take in more audio between frames
         finally:
             if mic_watch:
                 mic_watch.cancel()

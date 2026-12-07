@@ -177,3 +177,11 @@ def test_tapping_the_button_interrupts_him(tmp_path):
 
     after = asyncio.run(go())
     assert any(e.get("state") == "listening" for e in after)
+
+
+def test_stale_audio_is_skipped_when_behind():
+    import numpy as np
+    room = BrowserRoom("t")
+    room.feed(np.zeros(1280 * 40, dtype=np.int16).tobytes())
+    assert room.backlog() == 40
+    assert room.skip_to_live(keep=8) == 32 and room.backlog() == 8
