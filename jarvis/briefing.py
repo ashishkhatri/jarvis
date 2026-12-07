@@ -224,15 +224,22 @@ class Briefing:
         return "\n\n".join(out)
 
     def request(self, material: dict) -> str:
+        news = {k: len([l for l in material["sections"].get(k, []) if l.strip().startswith("-")])
+                for k in ("local", "national", "international", "sports")}
+        counts = ", ".join(f"{n} {k}" for k, n in news.items() if n)
         return (
-            "Give the user their full morning briefing from the material below, as one spoken rundown.\n"
+            "Give the user their full morning briefing from the material below, as one spoken rundown. "
+            "This is the one reply that is NOT kept to a few sentences: the usual length rule doesn't "
+            "apply. Cover every story in every section"
+            + (f" (the material has {counts} items)" if counts else "") + ", not a sample.\n"
             "- Order: a short greeting; while you slept; local news; national news; international news; "
             "weather and any alerts; major world events; sports; their interests; the house and servers; "
             "then their day (calendar, reminders, medicines and trackers due, promises to ask about).\n"
             "- Straight headlines: one plain sentence per story, no opinions, no commentary, no filler. "
             "Merge duplicate stories from different sources. Skip a section if it has nothing.\n"
             "- Name a source only when it matters. Never read out web addresses.\n"
-            "- As long as the day needs, no longer. End by asking if they'd like more on anything.\n"
+            "- Long when there's lots of news, short when there's little. End by asking if they'd like "
+            "more on anything.\n"
             "- Sources that couldn't be read: mention once at the end, briefly.\n\n"
             f"{self.render(material)}"
         )

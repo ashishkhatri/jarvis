@@ -241,7 +241,8 @@ def test_good_morning_gives_the_full_briefing_once(tmp_path, web):
                 "ALERT: Freeze Warning tonight for Brazoria County", "## Major world events",
                 "Earthquake, magnitude 7.1, 120 km S of Tokyo, Japan (tsunami possible)", "Hurricane Rafael, winds 98 mph",
                 "Red alert for flood in Indonesia", "## Sports", "Chiefs clinch the AFC West",
-                "## The user's day", "#1 call the vet back", "Straight headlines"]:
+                "## The user's day", "#1 call the vet back", "Straight headlines",
+                "Cover every story in every section", "the usual length rule doesn't apply"]:
         assert bit in body, bit
     assert j.memory.peek_held() == []                     # delivered
     run(j.brain.respond("good morning"))                  # second time within 3 hours: just a greeting
