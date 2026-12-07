@@ -72,6 +72,9 @@ def _serve(args) -> None:
             await notifier.announcement(text)  # and to the phone
 
     async def main() -> None:
+        from . import watchdog
+
+        watchdog.start()  # logs what's running if the main loop ever gets stuck
         await asyncio.gather(Scheduler(j, announce=announce, session="room:web").run(), serve_web(j, hub=hub))
 
     try:

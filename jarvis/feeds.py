@@ -8,6 +8,7 @@ All free, keyless public sources:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -100,7 +101,7 @@ async def storms() -> list[dict]:
 async def disasters() -> list[dict]:
     """Orange and red alerts from GDACS (floods, cyclones, quakes, volcanoes worldwide), last 2 days."""
     _, body = await get_text("https://www.gdacs.org/xml/rss.xml")
-    items = parse_feed(body) or []
+    items = await asyncio.to_thread(parse_feed, body) or []
     cutoff = (datetime.now(UTC) - timedelta(days=2)).isoformat()
     out = []
     for i in items:

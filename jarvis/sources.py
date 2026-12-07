@@ -195,12 +195,14 @@ class Reader:
         if hit and time.monotonic() - hit[0] < CACHE_SECONDS:
             return hit[1][:limit]
         final, body = await get_text(url)
-        items = parse_feed(body)
+        # Parsing a big page takes real CPU time: do it off the main loop, which also carries
+        # the hands-free audio. (Done inline, it delayed 'Hey Jarvis' by 10+ seconds.)
+        items = await asyncio.to_thread(parse_feed, body)
         if items is None:
-            items, feeds = page_headlines(final, body, keep)
+            items, feeds = await asyncio.to_thread(page_headlines, final, body, keep)
             if not items and feeds:  # the page points to its feed
                 _, fbody = await get_text(feeds[0])
-                items = parse_feed(fbody) or []
+                items = await asyncio.to_thread(parse_feed, fbody) or []
         if keep:
             items = [i for i in items if keep in i["url"]] or items
         self._cache[url + "|" + keep] = (time.monotonic(), items)
@@ -255,7 +257,8 @@ def register_source_tools(registry, memory, reader: Reader) -> None:
             _, body = await get_text(url)
         except HttpError as exc:
             return f"Couldn't open it: {exc}"
-        return article_text(body)[:6000] or "Couldn't find the article text on that page."
+        text = await asyncio.to_thread(article_text, body)
+        return text[:6000] or "Couldn't find the article text on that page."
 
 
 def article_text(body: str) -> str:

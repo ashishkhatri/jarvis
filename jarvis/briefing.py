@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 
@@ -39,6 +40,7 @@ class Briefing:
         self.brain = None  # set in app.build: gives access to home, monitor and the agenda
         self.clock = lambda: datetime.now(UTC)  # the scheduler shares its own clock
         self._building: asyncio.Task | None = None
+        self._timings: dict[str, float] = {}
 
     @property
     def tz(self) -> ZoneInfo:
@@ -46,8 +48,11 @@ class Briefing:
 
     # --- gathering ----------------------------------------------------------------------
     async def _part(self, name: str, coro) -> tuple[str, list[str]]:
+        started = time.monotonic()
         try:
-            return name, await asyncio.wait_for(coro, SECTION_TIMEOUT)
+            out = await asyncio.wait_for(coro, SECTION_TIMEOUT)
+            self._timings[name] = time.monotonic() - started
+            return name, out
         except asyncio.TimeoutError:
             log.info("Briefing section %s timed out", name)
             return name, ["(took too long to load)"]
@@ -161,7 +166,10 @@ class Briefing:
                 self._part("interests", interests.briefing_lines(self.memory)),
             ]
         tasks += [self._part("home", self._home_now()), self._part("day", self._your_day())]
+        started = time.monotonic()
         parts = dict(await asyncio.gather(*tasks))
+        log.info("Briefing gathered in %.1f s (%s)", time.monotonic() - started,
+                 ", ".join(f"{k} {v:.1f} s" for k, v in sorted(self._timings.items(), key=lambda x: -x[1])))
         material = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "sections": parts}
         self.memory.put(MATERIAL_KEY, json.dumps(material))
         return material

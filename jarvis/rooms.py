@@ -61,14 +61,21 @@ class BrowserRoom(AudioEndpoint):
                 break  # the room fell behind: drop rather than build up delay
 
     def note_delay(self, delay: float) -> None:
-        """Track how late audio arrives from the tab, and log it when it's late (at most every 30 s)."""
-        self.worst_delay = max(getattr(self, "worst_delay", 0.0), delay)
+        """Track how late audio arrives from the tab, and the longest gap between deliveries;
+        log both at most every 30 s. Long gaps with a healthy main loop mean the hold-up is
+        between the tab and the server (browser, Cloudflare, proxy, network)."""
         now = time.monotonic()
+        last = getattr(self, "_last_post", None)
+        self._last_post = now
+        if last is not None:
+            self.worst_gap = max(getattr(self, "worst_gap", 0.0), now - last)
+        self.worst_delay = max(getattr(self, "worst_delay", 0.0), delay)
         if now - getattr(self, "_delay_logged", 0.0) >= 30:
             self._delay_logged = now
             log_fn = log.warning if self.worst_delay > 1.5 else log.info
-            log_fn("Room %s: audio arriving up to %.1f s after it was recorded (last 30 s)", self.rid, self.worst_delay)
-            self.worst_delay = 0.0
+            log_fn("Room %s: audio arriving up to %.1f s after it was recorded; longest gap between "
+                   "deliveries %.1f s (last 30 s)", self.rid, self.worst_delay, getattr(self, "worst_gap", 0.0))
+            self.worst_delay = self.worst_gap = 0.0
 
     def _check_dead_mic(self, chunk: np.ndarray) -> None:
         """A real microphone is never perfectly silent. Pure zeros for a while means the browser

@@ -100,7 +100,7 @@ async def crypto_quotes(ids: list[str]) -> dict[str, dict]:
 async def topic_news(topic: str, limit: int = 3) -> list[dict]:
     q = urllib.parse.quote(f"{topic} when:1d")
     _, body = await get_text(f"https://news.google.com/rss/search?q={q}&hl=en-US&gl=US&ceid=US:en")
-    items = parse_feed(body) or []
+    items = await asyncio.to_thread(parse_feed, body) or []
     for i in items:  # Google News titles end with " - Source"
         if " - " in i["title"]:
             i["title"], i["source"] = i["title"].rsplit(" - ", 1)
