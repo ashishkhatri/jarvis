@@ -124,3 +124,56 @@ def test_a_dead_microphone_is_reported_to_the_tab(monkeypatch):
         room.feed(quiet_room)
         clock[0] += 0.32
     assert len(sent) == 1
+
+
+def test_sentences_are_sent_back_to_back_without_waiting_for_each_to_play(tmp_path):
+    j, _ = make(tmp_path, ["First, sir. Second thing. And the third."])
+    tts = FakeTTS()
+    hub = RoomHub(j, make_wake=FakeWake, make_stt_tts=lambda: (FakeSTT(["tell me three things"]), tts))
+
+    async def go():
+        room = await hub.connect("tab1")
+        waiter = asyncio.create_task(collect(room, lambda evs: sum(e["type"] == "audio" for e in evs) >= 3))
+        await asyncio.sleep(0.2)
+        assert hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(14)))
+        events = await asyncio.wait_for(waiter, 2)   # nobody acknowledges playback: no 4 s waits between
+        await hub.disconnect("tab1", room)
+        return events
+
+    events = asyncio.run(go())
+    assert sum(e["type"] == "audio" for e in events) >= 3
+
+
+def test_padding_silence_is_trimmed():
+    import numpy as np
+    from jarvis.voice.engines import trim_silence
+    rate = 24_000
+    audio = np.concatenate([np.zeros(rate), np.full(rate, 0.5), np.zeros(rate)]).astype(np.float32)
+    out = trim_silence(audio, rate)
+    assert abs(len(out) / rate - 1.25) < 0.01   # 0.05 s lead-in + speech + 0.2 s pause
+
+
+def test_tapping_the_button_interrupts_him(tmp_path):
+    j, _ = make(tmp_path, ["A long answer, sir. With more. And more still."])
+    class SlowTTS(FakeTTS):  # each sentence takes a moment to make, so he's still talking
+        def synthesize(self, text):
+            import time as _t
+            _t.sleep(0.3)
+            return super().synthesize(text)
+
+    hub = RoomHub(j, make_wake=FakeWake, make_stt_tts=lambda: (FakeSTT(["tell me everything"]), SlowTTS()))
+
+    async def go():
+        room = await hub.connect("tab1")
+        await asyncio.sleep(0.2)
+        assert not await hub.interrupt("tab1")              # nothing to interrupt yet
+        talking = asyncio.create_task(collect(room, lambda evs: any(e.get("state") == "speaking" for e in evs)))
+        hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(14)))
+        await asyncio.wait_for(talking, 2)
+        assert await hub.interrupt("tab1")
+        after = await asyncio.wait_for(collect(room, lambda evs: any(e.get("state") == "listening" for e in evs)), 2)
+        await hub.disconnect("tab1", room)
+        return after
+
+    after = asyncio.run(go())
+    assert any(e.get("state") == "listening" for e in after)

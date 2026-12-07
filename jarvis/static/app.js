@@ -781,8 +781,13 @@ const handsFree = {
   },
   async onEvent(ev) {
     if (ev.type === "state") this.setState(ev.state);
-    else if (ev.type === "audio") { this.queue.push(ev); if (!this.playing) this.playNext(); }
-    else if (ev.type === "stop") { this.queue = []; try { this.playing?.stop(); } catch { /* done */ } }
+    else if (ev.type === "audio") { // decode now, while what's before it plays, so there's no gap
+      ev.decoded = (async () => { if (!this.ctx) return null;
+        const bytes = Uint8Array.from(atob(ev.wav), (c) => c.charCodeAt(0)); return this.ctx.decodeAudioData(bytes.buffer); })();
+      ev.decoded.catch(() => {});
+      this.queue.push(ev); if (!this.playing) this.playNext();
+    }
+    else if (ev.type === "stop") { this.queue = []; this.cut = (this.cut || 0) + 1; try { this.playing?.stop(); } catch { /* done */ } }
     else if (ev.type === "heard") showLive("user", ev.text);
     else if (ev.type === "reply") { showLive("assistant", ev.text); refreshTagsSoon(); }
     else if (ev.type === "announce") showLive("assistant", "🔔 " + ev.text);
@@ -794,9 +799,12 @@ const handsFree = {
     const ack = () => fetch(`/api/room/${this.rid}/played`, { method: "POST", credentials: "same-origin",
       headers: { "Content-Type": "application/json" }, body: JSON.stringify({ id: ev.id }) }).catch(() => {});
     try {
+      this.playing = true;  // claimed while decoding, so a second sentence doesn't start alongside
       if (this.ctx.state === "suspended") await this.ctx.resume();
-      const bytes = Uint8Array.from(atob(ev.wav), (c) => c.charCodeAt(0));
-      const audio = await this.ctx.decodeAudioData(bytes.buffer);
+      const cut = this.cut;
+      const audio = await ev.decoded;
+      if (cut !== this.cut) { ack(); this.playNext(); return; }  // interrupted while decoding
+      if (!audio) throw new Error("no audio");
       const src = this.ctx.createBufferSource(); src.buffer = audio; src.connect(this.ctx.destination);
       this.playing = src;
       src.onended = () => { ack(); this.playNext(); };
@@ -812,7 +820,7 @@ const handsFree = {
   },
   setState(state) {
     const btn = $("#handsfree"), labels = { off: "Hands-free", loading: "Starting…", idle: "Say “Hey Jarvis”", listening: "Listening…",
-      thinking: "Thinking…", speaking: "Speaking", reconnecting: "Reconnecting…", paused: "Paused" };
+      thinking: "Thinking… (tap to stop)", speaking: "Speaking (tap to stop)", reconnecting: "Reconnecting…", paused: "Paused" };
     btn.dataset.state = this.on ? state : "off";
     btn.classList.toggle("on", this.on);
     $("#hf-label").textContent = labels[this.on ? state : "off"] || state;
@@ -823,7 +831,16 @@ async function showLive(role, text) {
   addMsg(role, text, "", new Date(), "Spoken");
   if (role === "assistant" && current !== "chat") toast(text.length > 90 ? text.slice(0, 90) + "…" : text);
 }
-$("#handsfree").addEventListener("click", () => (handsFree.on ? handsFree.stop() : handsFree.start()));
+$("#handsfree").addEventListener("click", () => {
+  if (!handsFree.on) return handsFree.start();
+  const state = $("#handsfree").dataset.state;
+  if (state === "speaking" || state === "thinking") { // a tap interrupts him; he then listens
+    handsFree.onEvent({ type: "stop" });
+    fetch(`/api/room/${handsFree.rid}/interrupt`, { method: "POST", credentials: "same-origin" }).catch(() => {});
+    return;
+  }
+  handsFree.stop();
+});
 
 // --- start ----------------------------------------------------------------------------------
 window.addEventListener("error", (e) => toast("Error: " + e.message));

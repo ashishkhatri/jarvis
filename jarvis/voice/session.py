@@ -83,8 +83,11 @@ class RoomSession:
         await self.endpoint.set_state("speaking")
         text = speakable(text)
         sentences = split_sentences(text) or [text]
-        # Make the next sentence while the current one plays.
         started = time.monotonic()
+        if hasattr(self.endpoint, "enqueue"):  # a browser tab: it queues audio and plays it back to back
+            await self._say_queued(sentences, started)
+            return
+        # Make the next sentence while the current one plays.
         pending = asyncio.create_task(asyncio.to_thread(self.tts.synthesize, sentences[0]))
         for i in range(len(sentences)):
             audio, rate = await pending
@@ -99,6 +102,29 @@ class RoomSession:
             if self._barged:
                 pending.cancel()
                 return
+
+    async def _say_queued(self, sentences: list[str], started: float) -> None:
+        """Make each sentence and send it as soon as it's ready, without waiting for the one
+        before to finish playing: the tab plays them back to back, so there are no gaps from
+        round trips to the phone. Then wait until it has all been played."""
+        sent = []
+        for i, sentence in enumerate(sentences):
+            audio, rate = await asyncio.to_thread(self.tts.synthesize, sentence)
+            if i == 0:
+                log.info("[%s] text-to-speech: first sentence (%d chars) ready in %.1f s", self.endpoint.name,
+                         len(sentence), time.monotonic() - started)
+            if self._barged:
+                return
+            fut = self.endpoint.enqueue(audio, rate)
+            if fut is not None:
+                sent.append((fut, len(audio) / rate))
+        for fut, seconds in sent:  # played in order, so wait for each in turn
+            if self._barged:
+                return
+            try:
+                await asyncio.wait_for(asyncio.shield(fut), timeout=seconds + 4)
+            except asyncio.TimeoutError:
+                fut.cancel()
 
     # --- barge-in ---------------------------------------------------------------
     def _can_barge(self) -> bool:
@@ -119,11 +145,19 @@ class RoomSession:
             score = float(getattr(self.wake, "last_score", 0.0))
             self._barge_peak = (max(self._barge_peak[0], score), max(self._barge_peak[1], level))
             if hit:
-                log.info("[%s] interrupted by the wake word", self.endpoint.name)
-                self._barged = True
-                self.interruptions += 1
-                self._barge_buffer = list(self.preroll)
-                await self.endpoint.stop_playback()
+                await self.interrupt("the wake word")
+
+    async def interrupt(self, by: str = "a tap") -> bool:
+        """Stop Jarvis mid-sentence (or drop the reply he's thinking of) and listen.
+        True if there was something to interrupt."""
+        if not getattr(self, "_busy", False) or self._barged:
+            return False
+        log.info("[%s] interrupted by %s", self.endpoint.name, by)
+        self._barged = True
+        self.interruptions += 1
+        self._barge_buffer = list(self.preroll)
+        await self.endpoint.stop_playback()
+        return True
 
     async def _with_barge_in(self, work) -> bool:
         """Run a thinking/speaking coroutine, interruptible by the wake word. True if interrupted."""
@@ -133,9 +167,11 @@ class RoomSession:
             await work
             return False
         watcher = asyncio.create_task(self._watch_for_wake())
+        self._busy = True
         try:
             await work
         finally:
+            self._busy = False
             watcher.cancel()
             try:
                 await watcher

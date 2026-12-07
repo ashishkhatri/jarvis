@@ -131,23 +131,30 @@ class BrowserRoom(AudioEndpoint):
                 break
             yield f"data: {json.dumps(event)}\n\n"
 
-    async def play(self, audio, sample_rate: int) -> None:
+    def enqueue(self, audio, sample_rate: int) -> asyncio.Future | None:
+        """Send audio to the tab now; it plays after anything already queued there, with no gap.
+        Returns a future that's done when the tab says it finished (or was cut off)."""
         from .web import wav_bytes
 
         if self.closed or audio is None or len(audio) == 0:
-            return
+            return None
         self._next_id += 1
         pid = self._next_id
         fut = asyncio.get_running_loop().create_future()
+        fut.add_done_callback(lambda _f, pid=pid: self._pending.pop(pid, None))
         self._pending[pid] = fut
         self.send({"type": "audio", "id": pid,
                    "wav": base64.b64encode(wav_bytes(np.asarray(audio, dtype=np.int16), sample_rate)).decode()})
+        return fut
+
+    async def play(self, audio, sample_rate: int) -> None:
+        fut = self.enqueue(audio, sample_rate)
+        if fut is None:
+            return
         try:  # wait until the tab says it finished playing (or was cut off)
-            await asyncio.wait_for(fut, timeout=len(audio) / sample_rate + 4)
+            await asyncio.wait_for(asyncio.shield(fut), timeout=len(audio) / sample_rate + 4)
         except asyncio.TimeoutError:
-            pass
-        finally:
-            self._pending.pop(pid, None)
+            fut.cancel()
 
     def played(self, pid) -> None:
         fut = self._pending.get(pid)
@@ -297,6 +304,11 @@ class RoomHub:
         if delay is not None:
             room.note_delay(delay)
         return True
+
+    async def interrupt(self, rid: str) -> bool:
+        """The tab's button was tapped while Jarvis was thinking or talking."""
+        current = self.rooms.get(rid)
+        return bool(current and current[1] is not None and await current[1].interrupt())
 
     def played(self, rid: str, pid) -> None:
         current = self.rooms.get(rid)

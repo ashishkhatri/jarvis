@@ -192,9 +192,20 @@ class KokoroSpeaker:
         if not text:
             return np.zeros(0, dtype=np.int16), self.sample_rate
         samples, rate = self.kokoro.create(text, voice=self.voice, speed=self.speed, lang=self.lang)
-        audio = np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0)
+        audio = trim_silence(np.clip(np.asarray(samples, dtype=np.float32), -1.0, 1.0), int(rate))
         self.sample_rate = int(rate)
         return (audio * 32767).astype(np.int16), self.sample_rate
+
+
+def trim_silence(audio: np.ndarray, rate: int, lead: float = 0.05, tail: float = 0.2) -> np.ndarray:
+    """Cut the silence the voice model pads each sentence with, leaving a short lead-in and a
+    natural pause after: sentences played back to back then sound like one person talking."""
+    loud = np.flatnonzero(np.abs(audio) > 0.01)
+    if loud.size == 0:
+        return audio
+    start = max(0, loud[0] - int(lead * rate))
+    end = min(len(audio), loud[-1] + int(tail * rate))
+    return audio[start:end]
 
 
 def make_speaker(settings, voice: str | None = None, speed: float | None = None):
