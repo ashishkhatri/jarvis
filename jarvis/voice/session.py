@@ -168,6 +168,21 @@ class RoomSession:
         self.preroll.clear()
         self.wake.reset()
 
+    def _idle_stats(self, frame) -> None:
+        """Every 30 s while waiting, log the loudest sound and best wake-word score heard,
+        so 'it didn't hear me' can be told apart from 'it heard me late'."""
+        now = time.monotonic()
+        level = frame_dbfs(frame)
+        score = float(getattr(self.wake, "last_score", 0.0))
+        peak_db, peak_score, since = getattr(self, "_idle_peak", (-120.0, 0.0, now))
+        peak_db, peak_score = max(peak_db, level), max(peak_score, score)
+        if now - since >= 30:
+            log.info("[%s] waiting: loudest %.0f dBFS, background %.0f dBFS, best wake-word score %.2f (needs %.2f)",
+                     self.endpoint.name, peak_db, self.endpointer.floor_db, peak_score,
+                     getattr(self.wake, "threshold", 0.5))
+            peak_db, peak_score, since = -120.0, 0.0, now
+        self._idle_peak = (peak_db, peak_score, since)
+
     async def _finish_utterance(self) -> None:
         audio = np.concatenate(self.buffer) if self.buffer else np.zeros(0, dtype=np.int16)
         self.buffer = []
@@ -290,7 +305,9 @@ class RoomSession:
         if self.state == IDLE:
             self.preroll.append(frame)
             self.endpointer.track_background(frame)
-            if self.wake.process(frame):
+            hit = self.wake.process(frame)
+            self._idle_stats(frame)
+            if hit:
                 log.info("[%s] wake word", self.endpoint.name)
                 self.state = LISTENING
                 self.buffer = list(self.preroll)  # keep words said in the same breath

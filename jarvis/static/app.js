@@ -759,17 +759,21 @@ const handsFree = {
   },
   queueAudio(buffer) { // 1280 samples (80 ms) at a time; send about every 320 ms
     if (!this.on) return;
-    this.pending.push(new Int16Array(buffer));
+    const frame = new Int16Array(buffer);
+    if (!this.pending.length) this.firstAt = Date.now() - 80;  // when the oldest unsent audio was recorded
+    this.pending.push(frame);
+    this.showLevel(frame);
     if (this.pending.length >= 4 && !this.sending) this.flushAudio();
   },
   async flushAudio() {
     this.sending = true;
     while (this.pending.length >= 4 && this.on) {
-      const frames = this.pending.splice(0, this.pending.length);
+      const frames = this.pending.splice(0, this.pending.length), capturedAt = this.firstAt;
       const total = frames.reduce((n, f) => n + f.length, 0), out = new Int16Array(total);
       let o = 0; for (const f of frames) { out.set(f, o); o += f.length; }
       try {
-        const res = await fetch(`/api/room/${this.rid}/audio`, { method: "POST", body: out.buffer, credentials: "same-origin" });
+        const res = await fetch(`/api/room/${this.rid}/audio`, { method: "POST", body: out.buffer, credentials: "same-origin",
+          headers: { "X-Captured-At": String(capturedAt), "X-Client-Now": String(Date.now()) } });
         if (res.status === 410 || res.status === 404) { await new Promise((r) => setTimeout(r, 500)); }
       } catch { await new Promise((r) => setTimeout(r, 1000)); }
     }
@@ -798,6 +802,13 @@ const handsFree = {
       src.onended = () => { ack(); this.playNext(); };
       src.start();
     } catch { ack(); this.playNext(); }
+  },
+  showLevel(frame) { // the dot on the button glows with the mic level, so you can see it hears you
+    let sum = 0; for (let i = 0; i < frame.length; i += 4) sum += frame[i] * frame[i];
+    const db = 10 * Math.log10(sum / (frame.length / 4) / 32768 / 32768 + 1e-12);
+    const level = Math.max(0, Math.min(1, (db + 70) / 50));  // -70 dBFS = nothing, -20 = loud
+    this.level = Math.max(level, (this.level || 0) * 0.85);
+    const dot = $("#handsfree .dot"); if (dot) dot.style.boxShadow = `0 0 ${2 + this.level * 14}px ${1 + this.level * 5}px rgba(240, 180, 60, ${0.25 + this.level * 0.75})`;
   },
   setState(state) {
     const btn = $("#handsfree"), labels = { off: "Hands-free", loading: "Starting…", idle: "Say “Hey Jarvis”", listening: "Listening…",

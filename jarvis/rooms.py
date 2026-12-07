@@ -60,6 +60,16 @@ class BrowserRoom(AudioEndpoint):
             except asyncio.QueueFull:
                 break  # the room fell behind: drop rather than build up delay
 
+    def note_delay(self, delay: float) -> None:
+        """Track how late audio arrives from the tab, and log it when it's late (at most every 30 s)."""
+        self.worst_delay = max(getattr(self, "worst_delay", 0.0), delay)
+        now = time.monotonic()
+        if now - getattr(self, "_delay_logged", 0.0) >= 30:
+            self._delay_logged = now
+            log_fn = log.warning if self.worst_delay > 1.5 else log.info
+            log_fn("Room %s: audio arriving up to %.1f s after it was recorded (last 30 s)", self.rid, self.worst_delay)
+            self.worst_delay = 0.0
+
     def _check_dead_mic(self, chunk: np.ndarray) -> None:
         """A real microphone is never perfectly silent. Pure zeros for a while means the browser
         has muted it (tab in the background, screen off, another app holding the mic)."""
@@ -271,11 +281,14 @@ class RoomHub:
             log.info("Hands-free tab closed (%d open)", len(self.rooms))
         room.close()
 
-    def audio(self, rid: str, data: bytes) -> bool:
+    def audio(self, rid: str, data: bytes, delay: float | None = None) -> bool:
         current = self.rooms.get(rid)
         if not current:
             return False
-        current[0].feed(data)
+        room = current[0]
+        room.feed(data)
+        if delay is not None:
+            room.note_delay(delay)
         return True
 
     def played(self, rid: str, pid) -> None:
