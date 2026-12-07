@@ -551,6 +551,11 @@ class Brain:
                 **kwargs,
             )
             self._check_truncation(resp, messages, kwargs.get("tools"))
+            if self.settings.llm_trace:
+                from .trace import record
+
+                record(self.settings.data_dir / "llm-trace.jsonl", session, _round + 1, messages,
+                       kwargs.get("tools"), resp, time.monotonic() - started)
             msg = resp.choices[0].message
             usage = getattr(resp, "usage", None)
             thought, think_tokens = thinking_used(msg, usage)

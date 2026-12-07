@@ -74,6 +74,7 @@ class Settings:
     briefing_feeds: bool = False       # fetch news, weather, sports etc. for the briefing (on via .env loading)
     briefing_max_tokens: int = 3000    # a full briefing is long
     ha_url: str = ""                   # Home Assistant, e.g. http://192.168.1.30:8123
+    llm_trace: bool = False            # record every model call to <data>/llm-trace.jsonl (on via .env loading)
     searxng_url: str = ""              # your own SearXNG, e.g. http://192.168.1.40:8080 (web search)
     ha_token: str = ""                 # a long-lived access token from your HA profile
     # Safety stop for tool-calling loops.
@@ -116,6 +117,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         monitor_minutes=int(env.get("MONITOR_MINUTES", "5")),
         ha_url=env.get("HA_URL", ""),
         searxng_url=env.get("SEARXNG_URL", "").rstrip("/"),
+        llm_trace=env.get("LLM_TRACE", "1").lower() not in ("0", "false", "no", "off", ""),
         ha_token=env.get("HA_TOKEN", ""),
         embed_model=env.get("EMBED_MODEL", ""),
         embed_min_similarity=float(env.get("EMBED_MIN_SIMILARITY", "0.55")),

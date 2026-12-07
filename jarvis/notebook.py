@@ -354,12 +354,18 @@ class Notebook:
                 notes="\n".join(f"#{n['id']}: {n['text']}" for n in related) or "(none)",
             )
             extra = {**self.settings.llm_extra_body, **self.think_off}
+            messages = [{"role": "system", "content": prompt},
+                        {"role": "user", "content": f"User said: {user_text}\nJarvis replied: {reply}"}]
+            call_started = time.monotonic()
             resp = await self.client.chat.completions.create(
-                model=self.settings.llm_model,
-                messages=[{"role": "system", "content": prompt},
-                          {"role": "user", "content": f"User said: {user_text}\nJarvis replied: {reply}"}],
+                model=self.settings.llm_model, messages=messages,
                 temperature=0, max_tokens=400, extra_body=extra or None,
             )
+            if getattr(self.settings, "llm_trace", False):
+                from .trace import record
+
+                record(self.settings.data_dir / "llm-trace.jsonl", f"memory pass ({session or '-'})", 1, messages,
+                       None, resp, time.monotonic() - call_started, keep_system=True)
             actions = parse_actions(resp.choices[0].message.content or "")
             done = self.apply(actions, related)
             log.info("Memory (%.1f s): %s", time.monotonic() - started, "; ".join(done) or "nothing to save")

@@ -572,6 +572,13 @@ def _facts(args) -> None:
         print(f"#{f['id']}: {f['text']}")
 
 
+def _trace(args) -> None:
+    from .config import load_settings
+    from .trace import show
+
+    print(show(load_settings().data_dir / "llm-trace.jsonl", last=args.last, full=args.full))
+
+
 def _approvals(args) -> None:
     from .app import build
 
@@ -684,6 +691,11 @@ def main() -> None:
     ic.add_argument("path", nargs="?", help="File to import (default: newest export in the Jarvis folder)")
     ic.add_argument("--remove", metavar="CALENDAR", help="Delete every event from this calendar instead")
     ic.set_defaults(func=_import_calendar)
+
+    tr = sub.add_parser("trace", help="Show what was sent to the model and what came back")
+    tr.add_argument("--last", type=int, default=5, help="how many model calls (default 5)")
+    tr.add_argument("--full", action="store_true", help="whole history and untrimmed text")
+    tr.set_defaults(func=_trace)
 
     a = sub.add_parser("approvals", help="List, approve or deny pending actions")
     a.add_argument("--approve", type=int)
