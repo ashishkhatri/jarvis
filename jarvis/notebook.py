@@ -156,6 +156,8 @@ class Notebook:
         self._tasks: set[asyncio.Task] = set()
         self.think_off: dict = {}  # the request fields that switch thinking off for this model
         self.home = None           # Home Assistant, to save device names the user mentions
+        self._xv: dict[int, list[float]] = {}   # exchange vectors, cached
+        self._xv_model = None
         memory._db.executescript(SCHEMA)
         promises.ensure_schema(memory)
         interests.ensure_schema(memory)
@@ -240,21 +242,38 @@ class Notebook:
             (*SKIP_SESSIONS, *params, limit))
         return [dict(r) for r in rows]
 
-    async def _exchange_vectors(self, backfill: int = 128) -> dict[int, list[float]]:
-        """Vectors for past exchanges, embedding up to `backfill` new ones (newest first) per call."""
-        have = {r["message_id"] for r in self.memory._query(
-            "SELECT message_id FROM exchange_vectors WHERE model=?", (self.model,))}
-        missing = [x for x in self.exchanges(limit=5000) if x["id"] not in have and x["reply"]][:backfill]
+    async def _exchange_vectors(self, backfill: int = 0) -> dict[int, list[float]]:
+        """Vectors for past exchanges, kept in memory; embeds up to `backfill` missing ones first.
+
+        Requests pass backfill=0, so a live answer never waits on indexing; the background pass
+        after each exchange does the indexing.
+        """
+        if self._xv_model != self.model:  # read from disk once; new vectors are added as they're made
+            self._xv = {r["message_id"]: _unpack(r["vec"]) for r in self.memory._query(
+                "SELECT message_id, vec FROM exchange_vectors WHERE model=?", (self.model,))}
+            self._xv_model = self.model
+        missing = []
+        if backfill:
+            marks = ",".join("?" * len(SKIP_SESSIONS))
+            ids = [r["id"] for r in self.memory._query(
+                f"""SELECT u.id FROM messages u LEFT JOIN exchange_vectors v ON v.message_id = u.id AND v.model = ?
+                    WHERE u.role = 'user' AND u.content NOT LIKE '[%' AND u.session NOT IN ({marks})
+                      AND v.message_id IS NULL ORDER BY u.id DESC LIMIT ?""",
+                (self.model, *SKIP_SESSIONS, backfill))]
+            if ids:
+                marks2 = ",".join("?" * len(ids))
+                missing = [x for x in self.exchanges(f"AND u.id IN ({marks2})", tuple(ids), limit=len(ids)) if x["reply"]]
         for start in range(0, len(missing), 64):
             batch = missing[start:start + 64]
             vecs = await self._embed([_exchange_text(x) for x in batch], "document")
             if vecs is None:
                 break
             for x, v in zip(batch, vecs):
+                packed = _pack(v)
                 self.memory._exec("INSERT OR REPLACE INTO exchange_vectors(message_id, model, vec) VALUES (?, ?, ?)",
-                                  (x["id"], self.model, _pack(v)))
-        rows = self.memory._query("SELECT message_id, vec FROM exchange_vectors WHERE model=?", (self.model,))
-        return {r["message_id"]: _unpack(r["vec"]) for r in rows}
+                                  (x["id"], self.model, packed))
+                self._xv[x["id"]] = _unpack(packed)
+        return self._xv
 
     async def search_conversations(self, query: str, limit: int = 5, before: str | None = None,
                                    strict: bool = False) -> list[dict]:
@@ -274,7 +293,7 @@ class Notebook:
                 scores[x["id"]] = 1 / (60 + rank)
         qvec = await self._embed([query], "query")
         if qvec:
-            vectors = await self._exchange_vectors()
+            vectors = await self._exchange_vectors(backfill=0 if strict else 32)
             floor = self.settings.embed_min_similarity + (0.1 if strict else 0)
             for rank, (sim, i) in enumerate(_ranked(qvec[0], vectors)):
                 if sim >= floor:
@@ -346,8 +365,8 @@ class Notebook:
             if session:  # shown under the reply in the Chat tab
                 for line in done:
                     self.memory.log(session, "tool", f"[memory] {line}")
-            if self.model:  # index this exchange (and a few older ones) for searching later
-                await self._exchange_vectors(backfill=16)
+            if self.model:  # index this exchange (and older ones, a batch at a time) for searching later
+                await self._exchange_vectors(backfill=64)
             return done
         except Exception:
             log.exception("Saving notes after the turn failed")

@@ -230,6 +230,7 @@ def test_one_conversation_across_devices(tmp_path):
 def test_relevant_old_conversations_show_up_by_themselves(tmp_path):
     j, client = make(tmp_path, ["The ear, sir.", actions()])
     say(j, "room:web", "the vet said to watch her ear", "Noted, sir.", "2026-11-25T18:30:00+00:00")
+    run(j.brain.notebook._exchange_vectors(backfill=64))   # the background pass indexes past exchanges
 
     async def go():
         await j.brain.respond("what did the vet tell me about the dog?")
