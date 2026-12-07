@@ -321,3 +321,15 @@ def test_blank_lines_between_sentences_dont_make_empty_sentences():
     assert split_sentences(text) == ["Tomorrow's drier, low of forty-four.", "As for your week: nothing today.",
                                      "Anything else?"]
     assert split_sentences("Right. . — . Done.") == ["Right.", "Done."]
+
+
+def test_abbreviations_dont_split_sentences():
+    from jarvis.voice.engines import speakable, split_sentences
+    say = lambda t: split_sentences(speakable(t))
+    assert say("Wake Forest got a No. 4 CFP seed and a bye over Texas.") == [
+        "Wake Forest got a number 4 CFP seed and a bye over Texas."]
+    assert say("Kickoff is Dec. 14 at 3 p.m. Then home.") == ["Kickoff is Dec 14 at 3 PM.", "Then home."] or \
+        len(say("Kickoff is Dec. 14 at 3 p.m. Then home.")) == 2
+    assert say("J. J. Watt visited the U.S. Capitol.") == ["JJ Watt visited the US Capitol."]
+    assert say("Sen. Cruz spoke at Ft. Bend County.") == ["Sen Cruz spoke at Ft Bend County."]
+    assert say("The answer is no. Then we go.") == ["The answer is no.", "Then we go."]

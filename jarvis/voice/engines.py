@@ -231,7 +231,12 @@ _SPEECH_FIXES = [
     (re.compile(r"\b([ap])\.\s?m\.?(?=\s|$|[,;!?])", re.IGNORECASE), lambda m: m.group(1).upper() + "M"),
     (re.compile(r"\b(e)\.g\.", re.IGNORECASE), lambda m: "for example"),
     (re.compile(r"\b(i)\.e\.", re.IGNORECASE), lambda m: "that is"),
-    (re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Jr|Sr|vs|etc)\.", re.IGNORECASE), lambda m: m.group(1)),
+    (re.compile(r"\bNos?\.\s*(?=#?\d)"), lambda m: "numbers " if m.group(0).startswith("Nos") else "number "),
+    (re.compile(r"\b(Mr|Mrs|Ms|Dr|St|Jr|Sr|vs|etc|Ft|Mt|Gov|Sen|Rep|Gen|Lt|Sgt|Capt|Prof|Ave|Blvd|Rd|"
+                r"approx|Jan|Feb|Mar|Apr|Aug|Sept?|Oct|Nov|Dec)\.(?=\s+\S)", re.IGNORECASE), lambda m: m.group(1)),
+    (re.compile(r"\b(?:[A-Z]\.){2,}"), lambda m: m.group(0).replace(".", "")),   # U.S., U.K., D.C.
+    (re.compile(r"\b(?:[A-Z]\.\s?){2,}(?=[A-Z][a-z])"),                      # initials: J. J. Watt
+     lambda m: m.group(0).replace(".", "").replace(" ", "") + " "),
 ]
 
 
