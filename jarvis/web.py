@@ -61,7 +61,7 @@ _ACTION_LABELS = {
     "get_weather": "Checked the weather", "get_time": "Checked the time", "think_deeply": "Thought it over",
     "add_promise": "Tracked a promise", "update_promise": "Updated a promise",
     "control_home": "Controlled the house", "name_device": "Named a device",
-    "read_headlines": "Read the news", "read_article": "Read an article", "set_interest": "Updated your interests",
+    "read_headlines": "Read the news", "read_article": "Read an article", "web_search": "Searched the web", "set_interest": "Updated your interests",
     "morning_briefing": "Gathered the briefing", "home_status": "Checked the house", "server_status": "Checked the servers",
 }
 

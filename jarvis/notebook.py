@@ -71,7 +71,8 @@ need to, drop it.
 Interests shape the morning briefing. If the user shows an ongoing interest (a game they play,
 a stock or coin they own or follow, a hobby or topic they keep up with), record it as interest
 (kind game, stock with the ticker as symbol, crypto with the coin as symbol, or topic). Only
-lasting interests, not a one-off question. If they say they've stopped or want less of one,
+lasting interests, not a one-off question. Asking for the latest news or updates on
+something (patch notes for a game, how a stock is doing, a team's results) counts as an interest. If they say they've stopped or want less of one,
 record interest_drop with its topic. Current interests: {interests}
 
 If the user says which smart-home device or entity something is ("the back door is binary sensor
