@@ -60,3 +60,12 @@ def test_scoreboard(monkeypatch):
     monkeypatch.setattr(gamestats, "get_json", get_json)
     text = asyncio.run(GameStats().scores("nba", "yesterday", CHI))
     assert "- Phoenix Suns 110 vs Houston Rockets 121 (final); Houston Rockets won" in text
+
+
+def test_football_categories_keep_the_top_five():
+    summary = {"header": {"competitions": [comp()]}, "boxscore": {"players": [{"team": {"displayName": "Houston Texans"},
+               "statistics": [{"text": "Houston Defense", "labels": ["TOT", "SOLO"],
+                               "athletes": [{"athlete": {"displayName": f"Player {i}"}, "stats": [str(10 - i), "1"]}
+                                            for i in range(9)]}]}]}}
+    text = render_game(summary, SCHEDULE["events"][0], True, "football", CHI)
+    assert "Player 4" in text and "Player 5" not in text and "Houston Defense:" in text

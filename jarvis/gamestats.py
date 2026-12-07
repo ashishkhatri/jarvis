@@ -24,6 +24,7 @@ LEAGUES = {  # what the user might say -> (sport, league)
 }
 SEARCH_ORDER = ["nba", "nfl", "mlb", "nhl", "college football", "college basketball", "wnba", "mls"]
 # columns worth saying first, by sport; other columns are still given
+PER_BLOCK = 5  # players per category (passing, rushing...) outside basketball
 KEY_COLUMNS = {"basketball": ["PTS", "REB", "AST", "FG", "3PT", "STL", "BLK", "MIN", "+/-"]}
 
 
@@ -159,6 +160,8 @@ def render_game(summary: dict, event: dict, finished: bool, sport: str, tz: Zone
             order = [c for c in KEY_COLUMNS.get(sport, []) if c in cols] or cols
             if "PTS" in cols:  # basketball: highest scorers first
                 athletes.sort(key=lambda a: -_num(a["stats"][cols.index("PTS")]))
+            elif len(athletes) > PER_BLOCK:  # football etc: ESPN lists the leaders first; keep those
+                athletes = athletes[:PER_BLOCK]
             if title:
                 out.append(f" {title}:")
             for a in athletes:
