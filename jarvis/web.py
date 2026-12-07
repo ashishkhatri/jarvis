@@ -715,11 +715,13 @@ class WebService:
                              "AND id < ?", (sid, rid))[0]["m"] or 0
         nxt = self.m._query("SELECT MIN(id) AS m FROM messages WHERE session=? AND role IN ('user','assistant') "
                             "AND id > ?", (sid, rid))[0]["m"] or 2**62
-        rows = self.m._query("SELECT content FROM messages WHERE session=? AND role='tool' AND "
-                             "((id > ? AND id < ? AND content NOT LIKE '[memory]%') OR "
-                             "(id > ? AND id < ? AND content LIKE '[memory]%')) ORDER BY id",
-                             (sid, prev, rid, rid, nxt))
-        return [a for a in (_action(x["content"]) for x in rows) if a]
+        # One indexed range (this session, between the neighbouring messages), sorted out here:
+        # tool rows before the reply are its actions; memory-pass rows after it belong to it too.
+        rows = self.m._query("SELECT id, content FROM messages WHERE session=? AND id > ? AND id < ? "
+                             "AND role='tool' ORDER BY id", (sid, prev, nxt))
+        mine = [x["content"] for x in rows
+                if (x["id"] < rid) != x["content"].startswith("[memory]")]
+        return [a for a in (_action(c) for c in mine) if a]
 
     def history(self, before: int | None = None, after: int | None = None, around: int | None = None,
                 day: str | None = None, source: str | None = None, limit: int = 50) -> dict:
@@ -1186,7 +1188,10 @@ async def serve_web(jarvis, stt=None, tts=None, hub=None) -> None:
         log.info("Web app is off: set WEB_PASSWORD in .env to turn it on.")
         return
     config = uvicorn.Config(create_web_app(jarvis, stt, tts, hub), host=s.host, port=s.port,
-                            log_level="warning", proxy_headers=True, forwarded_allow_ips="*")
+                            log_level="warning", proxy_headers=True, forwarded_allow_ips="*",
+                            # An open hands-free tab keeps a stream open forever; without a limit a
+                            # restart waits on it until systemd gives up (about 90 s).
+                            timeout_graceful_shutdown=3)
     log.info("Web app on http://%s:%s", s.host, s.port)
     try:
         await uvicorn.Server(config).serve()

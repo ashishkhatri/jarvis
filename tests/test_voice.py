@@ -332,3 +332,12 @@ def test_abbreviations_dont_split_sentences():
     assert say("J. J. Watt visited the U.S. Capitol.") == ["JJ Watt visited the US Capitol."]
     assert say("Sen. Cruz spoke at Ft. Bend County.") == ["Sen Cruz spoke at Ft Bend County."]
     assert say("The answer is no. Then we go.") == ["The answer is no.", "Then we go."]
+
+
+def test_jarvis_hearing_himself_is_ignored():
+    from jarvis.voice.session import is_own_echo
+    said = "The Texans won twenty four to ten, sir. Anything else?"
+    assert is_own_echo("anything else", said)
+    assert is_own_echo("won twenty four to ten sir", said)
+    assert not is_own_echo("what about the Rockets", said)
+    assert not is_own_echo("yes", said)

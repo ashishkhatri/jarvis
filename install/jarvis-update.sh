@@ -91,7 +91,15 @@ main() {
     || die "Updating packages failed."
   ok "Packages up to date"
 
+  # Older installs: don't let a slow stop hold up the restart (systemd's default wait is 90 s).
+  if [ ! -f /etc/systemd/system/jarvis.service.d/stop.conf ]; then
+    mkdir -p /etc/systemd/system/jarvis.service.d
+    printf '[Service]\nTimeoutStopSec=15\n' > /etc/systemd/system/jarvis.service.d/stop.conf
+    systemctl daemon-reload
+  fi
+
   info "Restarting Jarvis"
+  local stop_started=$SECONDS
   systemctl restart jarvis
   for _ in $(seq 1 30); do
     curl -fsS "http://127.0.0.1:$port/health" >/dev/null 2>&1 && break
@@ -99,6 +107,7 @@ main() {
   done
   curl -fsS "http://127.0.0.1:$port/health" >/dev/null 2>&1 \
     || die "Jarvis didn't come back up. Check: journalctl -u jarvis -n 50"
+  ok "Restarted in $((SECONDS - stop_started)) s"
   [ -n "$new_sha" ] && echo "$new_sha" > "$STAMP"
 
   echo

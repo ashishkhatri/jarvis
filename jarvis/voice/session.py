@@ -36,6 +36,15 @@ HALLUCINATIONS = {"thanks for watching", "thank you for watching", "thank you so
                   "you", "uh", "um", "hmm"}
 
 
+def is_own_echo(heard: str, said: str) -> bool:
+    """Jarvis hearing himself: the words heard are nearly all from what he just said."""
+    words = re.findall(r"[a-z']+", heard.lower())
+    if len(words) < 2:
+        return False
+    spoken = set(re.findall(r"[a-z']+", said.lower()))
+    return sum(w in spoken for w in words) / len(words) >= 0.8
+
+
 def is_hallucination(text: str) -> bool:
     return re.sub(r"[^a-z' .]", "", text.lower()).strip(" .") in HALLUCINATIONS
 
@@ -229,6 +238,9 @@ class RoomSession:
                  len(audio) / SAMPLE_RATE, time.monotonic() - started)
         if heard and is_hallucination(heard) and len(audio) < 4 * SAMPLE_RATE:
             log.info("[%s] ignoring %r (likely a mis-hearing of background noise)", self.endpoint.name, heard)
+            heard = ""
+        if heard and self.state == FOLLOWUP and self.turns and is_own_echo(heard, self.turns[-1][1]):
+            log.info("[%s] ignoring %r (Jarvis's own voice picked up by the mic)", self.endpoint.name, heard)
             heard = ""
         log.info("[%s] heard: %r", self.endpoint.name, heard)
         if heard:

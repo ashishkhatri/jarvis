@@ -93,6 +93,7 @@ Environment=HOME=$HOME_DIR HF_HOME=$HOME_DIR/.cache/huggingface
 ExecStart=$APP/.venv/bin/jarvis serve
 Restart=always
 RestartSec=5
+TimeoutStopSec=15
 
 [Install]
 WantedBy=multi-user.target
