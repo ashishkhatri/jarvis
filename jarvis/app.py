@@ -77,6 +77,9 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     from .websearch import register_search_tools
 
     register_search_tools(registry, settings)
+    from .gamestats import register_gamestats_tools
+
+    register_gamestats_tools(registry, settings)
     briefing = Briefing(settings, memory, reader, Sports())
     register_briefing_tools(registry, briefing)
     gate = ApprovalGate(memory, registry)
