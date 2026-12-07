@@ -504,9 +504,10 @@ class Brain:
             # "Give me my briefing" any time; "good morning" once a morning.
             if self.briefing and (wants_briefing(text) or
                                   (is_good_morning(text) and not self.briefing.given_recently())):
-                fresh = self.briefing.cached()
-                if notify and (not fresh or datetime.now(timezone.utc) - datetime.fromisoformat(fresh["at"])
-                               > timedelta(minutes=30)):
+                from .briefing import REUSE_HOURS
+
+                age = self.briefing.outside_age()
+                if notify and (age is None or age > timedelta(hours=REUSE_HOURS)):  # only when it must read every site
                     await notify(f"Good morning, {self.settings.user_name}. One moment while I gather everything.")
                 material = await self.briefing.material()
                 self.briefing.given()

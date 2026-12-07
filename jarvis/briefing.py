@@ -29,6 +29,7 @@ MATERIAL_KEY = "briefing_material"
 LAST_KEY = "briefing_last_given"
 SECTION_TIMEOUT = 20
 KEEP_HOURS = 3
+REUSE_HOURS = 2  # news/weather/sports gathered within this long is reused, not re-read
 
 
 class Briefing:
@@ -152,10 +153,11 @@ class Briefing:
                          "; ".join(f"#{p['id']} {p['text']}" for p in owed[:6]))
         return lines
 
-    async def gather(self) -> dict:
-        """Every section's material, freshly fetched."""
+    async def gather(self, outside: bool = True) -> dict:
+        """Every section's material, freshly fetched. outside=False fetches only what's local
+        (the night, the house, the day): instant, no web pages."""
         tasks = [self._part("overnight", self._overnight())]
-        if self.settings.briefing_feeds:  # the outside world (off in tests)
+        if outside and self.settings.briefing_feeds:  # the outside world (off in tests)
             tasks += [
                 self._part("local", self._news("local")),
                 self._part("national", self._news("national")),
@@ -168,17 +170,33 @@ class Briefing:
         tasks += [self._part("home", self._home_now()), self._part("day", self._your_day())]
         started = time.monotonic()
         parts = dict(await asyncio.gather(*tasks))
+        if not outside:
+            return {"sections": parts}
         log.info("Briefing gathered in %.1f s (%s)", time.monotonic() - started,
                  ", ".join(f"{k} {v:.1f} s" for k, v in sorted(self._timings.items(), key=lambda x: -x[1])))
         material = {"at": datetime.now(UTC).isoformat(timespec="seconds"), "sections": parts}
         self.memory.put(MATERIAL_KEY, json.dumps(material))
         return material
 
-    async def material(self, max_age_minutes: int = 30) -> dict:
-        """Recent material if there is some (prefetched), otherwise gathered now."""
+    def outside_age(self) -> timedelta | None:
+        """How old the saved news/weather/sports material is (None if there's none)."""
         cached = self.cached()
-        if cached and datetime.now(UTC) - datetime.fromisoformat(cached["at"]) < timedelta(minutes=max_age_minutes):
-            return cached
+        return datetime.now(UTC) - datetime.fromisoformat(cached["at"]) if cached else None
+
+    async def material(self, max_age_minutes: int = 30) -> dict:
+        """The briefing material. The web part (news, weather, sports...) is reused for up to
+        REUSE_HOURS, so asking again doesn't re-read every site; when it's past max_age_minutes
+        a refresh starts in the background for next time. The local part (the night, the house,
+        the day) is always fetched fresh: it's instant."""
+        cached, age = self.cached(), self.outside_age()
+        if cached is None or age > timedelta(hours=REUSE_HOURS):
+            return await self._full()
+        if age > timedelta(minutes=max_age_minutes) and not (self._building and not self._building.done()):
+            self._building = asyncio.ensure_future(self.gather())  # fresher for next time
+        local = await self.gather(outside=False)
+        return {"at": cached["at"], "sections": {**cached["sections"], **local["sections"]}}
+
+    async def _full(self) -> dict:
         if self._building and not self._building.done():
             return await self._building
         self._building = asyncio.ensure_future(self.gather())

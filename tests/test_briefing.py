@@ -298,3 +298,32 @@ def test_sources_and_interests_in_the_app(tmp_path, web):
     assert c.get("/api/interests").json()["interests"][0]["origin"] == "you"
     assert c.post("/api/interests", json={"topic": "civilization vii", "kind": "game"}).status_code == 400
     assert c.delete(f"/api/interests/{iid}").status_code == 200
+
+
+def test_asking_again_reuses_the_news_but_refreshes_the_house_and_day(tmp_path, web):
+    j, client = briefed(tmp_path, ["Morning, sir.", "Again, sir.", "Once more, sir."])
+    b = j.brain.briefing
+
+    async def go():
+        first = await b.material()
+        reads = len(web.calls)
+        from jarvis import promises as pr
+        pr.add(j.memory, "water the plants", "", CHI)       # the day changed since
+        again = await b.material()
+        assert len(web.calls) == reads                      # no site read again
+        assert again["at"] == first["at"]
+        assert any("water the plants" in line for line in again["sections"]["day"])
+        # older than the freshness window: still answered from what's saved, refreshed behind
+        import json as _j
+        from datetime import datetime, timedelta, timezone
+        old = dict(first, at=(datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat(timespec="seconds"))
+        j.memory.put("briefing_material", _j.dumps(old))
+        await b.material()
+        await b._building                                   # the background refresh
+        assert len(web.calls) > reads
+        # too old to reuse at all: gathered fresh before answering
+        stale = dict(first, at=(datetime.now(timezone.utc) - timedelta(hours=3)).isoformat(timespec="seconds"))
+        j.memory.put("briefing_material", _j.dumps(stale))
+        fresh = await b.material()
+        assert fresh["at"] != stale["at"]
+    run(go())
