@@ -217,9 +217,9 @@ def test_announcement_waits_for_idle_then_listens_for_reply():
 def test_speakable_keeps_times_in_one_sentence():
     from jarvis.voice.engines import speakable
     text = speakable("I'll remind you at 9:30 a.m. Monday through Friday. See Dr. Smith, e.g. at 3 p.m.")
-    assert text == "I'll remind you at 9:30 AM Monday through Friday. See Dr Smith, for example at 3 PM"
-    assert split_sentences(text) == ["I'll remind you at 9:30 AM Monday through Friday.",
-                                     "See Dr Smith, for example at 3 PM"]
+    assert text == "I'll remind you at nine thirty AM Monday through Friday. See Dr Smith, for example at three PM."
+    assert split_sentences(text) == ["I'll remind you at nine thirty AM Monday through Friday.",
+                                     "See Dr Smith, for example at three PM."]
 
 
 def test_speakable_strips_markdown():
@@ -327,8 +327,8 @@ def test_abbreviations_dont_split_sentences():
     from jarvis.voice.engines import speakable, split_sentences
     say = lambda t: split_sentences(speakable(t))
     assert say("Wake Forest got a No. 4 CFP seed and a bye over Texas.") == [
-        "Wake Forest got a number 4 CFP seed and a bye over Texas."]
-    assert say("Kickoff is Dec. 14 at 3 p.m. in Arlington.") == ["Kickoff is Dec 14 at 3 PM in Arlington."]
+        "Wake Forest got a number four CFP seed and a bye over Texas."]
+    assert say("Kickoff is Dec. 14 at 3 p.m. in Arlington.") == ["Kickoff is December fourteenth at three PM in Arlington."]
     assert say("J. J. Watt visited the U.S. Capitol.") == ["JJ Watt visited the US Capitol."]
     assert say("Sen. Cruz spoke at Ft. Bend County.") == ["Sen Cruz spoke at Ft Bend County."]
     assert say("The answer is no. Then we go.") == ["The answer is no.", "Then we go."]

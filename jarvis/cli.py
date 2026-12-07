@@ -572,6 +572,33 @@ def _facts(args) -> None:
         print(f"#{f['id']}: {f['text']}")
 
 
+def _speak_check(args) -> None:
+    """Jarvis's real replies, and exactly how each would be said."""
+    import re as _re
+
+    from .config import load_settings
+    from .memory import Memory
+    from .voice.engines import phrases
+
+    s = load_settings()
+    m = Memory(s.db_path)
+    rows = m._query("SELECT session, content, created FROM messages WHERE role='assistant' "
+                    "AND session NOT IN ('selftest','bench') ORDER BY id DESC LIMIT ?", (args.last,))
+    leftovers = 0
+    for r in reversed(rows):
+        said = " | ".join(f"{w}" + (f"  [{p:.2f} s]" if p else "") for w, p in phrases(r["content"]))
+        if said.replace("  [", "").strip() == r["content"].strip() and not args.all:
+            continue
+        odd = sorted(set(_re.findall(r"\S*[\d$%°#@&/~+=<>|\\]\S*", " ".join(w for w, _ in phrases(r["content"])))))
+        leftovers += bool(odd)
+        print(f"===== {r['created'][:16]}  [{r['session']}]")
+        print(f"  WROTE: {r['content']}")
+        print(f"  SAYS:  {said}")
+        if odd:
+            print(f"  ! still has digits or symbols: {', '.join(odd)}")
+    print(f"\n{len(rows)} replies checked; {leftovers} with digits or symbols left over.")
+
+
 def _trace(args) -> None:
     from .config import load_settings
     from .trace import show
@@ -691,6 +718,11 @@ def main() -> None:
     ic.add_argument("path", nargs="?", help="File to import (default: newest export in the Jarvis folder)")
     ic.add_argument("--remove", metavar="CALENDAR", help="Delete every event from this calendar instead")
     ic.set_defaults(func=_import_calendar)
+
+    sc = sub.add_parser("speak-check", help="Show how recent replies would be spoken")
+    sc.add_argument("--last", type=int, default=40, help="how many replies (default 40)")
+    sc.add_argument("--all", action="store_true", help="include replies that need no changes")
+    sc.set_defaults(func=_speak_check)
 
     tr = sub.add_parser("trace", help="Show what was sent to the model and what came back")
     tr.add_argument("--last", type=int, default=5, help="how many model calls (default 5)")

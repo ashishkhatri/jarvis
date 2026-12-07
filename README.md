@@ -328,6 +328,8 @@ Everything is checked from the Proxmox host. Replace `<CTID>` with the container
 | Whether the model link, thinking switch, tools and embeddings work | `pct exec <CTID> -- /usr/local/bin/jarvis check` |
 | Where the time goes on a request | `pct exec <CTID> -- /usr/local/bin/jarvis bench --voice` |
 | Anything waiting for approval | `pct exec <CTID> -- /usr/local/bin/jarvis approvals` |
+| What he sent the model and what came back (last 5 calls; `--last 20`, `--full`) | `pct exec <CTID> -- /usr/local/bin/jarvis trace` |
+| How his recent replies are spoken: what he wrote, and the exact words and pauses | `pct exec <CTID> -- /usr/local/bin/jarvis speak-check` |
 | Server checks and Home Assistant calls | `pct exec <CTID> -- journalctl -u jarvis -n 200 --no-pager \| grep -iE "monitor\|home assistant"` |
 
 Each request logs its timing: speech-to-text, every model call (prompt size, thinking on or

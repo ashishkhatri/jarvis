@@ -197,7 +197,7 @@ class KokoroSpeaker:
         return (audio * 32767).astype(np.int16), self.sample_rate
 
 
-def trim_silence(audio: np.ndarray, rate: int, lead: float = 0.05, tail: float = 0.2) -> np.ndarray:
+def trim_silence(audio: np.ndarray, rate: int, lead: float = 0.05, tail: float = 0.06) -> np.ndarray:
     """Cut the silence the voice model pads each sentence with, leaving a short lead-in and a
     natural pause after: sentences played back to back then sound like one person talking."""
     loud = np.flatnonzero(np.abs(audio) > 0.01)
@@ -228,7 +228,6 @@ _SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
 _SPEECH_FIXES = [
-    (re.compile(r"\b([ap])\.\s?m\.?(?=\s|$|[,;!?])", re.IGNORECASE), lambda m: m.group(1).upper() + "M"),
     (re.compile(r"\b(e)\.g\.", re.IGNORECASE), lambda m: "for example"),
     (re.compile(r"\b(i)\.e\.", re.IGNORECASE), lambda m: "that is"),
     (re.compile(r"\bNos?\.\s*(?=#?\d)"), lambda m: "numbers " if m.group(0).startswith("Nos") else "number "),
@@ -245,7 +244,7 @@ _MARKDOWN = [
     (re.compile(r"^\s*#{1,6}\s*", re.M), ""),                       # headings
     (re.compile(r"^\s*(?:[-*\u2022]|\d+[.)])\s+", re.M), ""),           # list markers
     (re.compile(r"\[([^\]]+)\]\([^)]+\)"), r"\1"),                    # [text](link)
-    (re.compile(r"https?://\S+"), "the link"),
+    (re.compile(r"https?://\S+?(?=[.,;:!?)]*(?:\s|$))"), "the link"),
     # Line breaks end sentences; any run of them (a blank line) counts once, and a line that
     # already ends in punctuation keeps it rather than getting a second full stop.
     (re.compile(r"([.!?:;,])?[ \t]*\n\s*"), lambda m: f"{m.group(1)} " if m.group(1) else ". "),
@@ -253,18 +252,60 @@ _MARKDOWN = [
 
 
 def speakable(text: str) -> str:
-    """Tidy text for speech: no markdown, and no dotted abbreviations that read as sentence ends."""
+    """Text as it should be said: no markdown, no dotted abbreviations that read as sentence
+    ends, and times, dates, numbers and symbols in words (see spoken.py)."""
+    from .spoken import spoken
+
     for pattern, repl in _MARKDOWN:
         text = pattern.sub(repl, text)
     for pattern, repl in _SPEECH_FIXES:
         text = pattern.sub(repl, text)
-    return text
+    return spoken(text)
 
 
 def split_sentences(text: str) -> list[str]:
     """Split a reply into sentences so the first one can play while the next is made."""
     # Pieces with no words (a stray "." or a dash) make the voice stutter, so they're dropped.
     return [s.strip() for s in _SENTENCE_END.split(text.strip()) if re.search(r"\w", s)]
+
+
+# Pauses after a phrase, by how it ends: people pause longer after a question than a comma,
+# and longest between paragraphs.
+PAUSE = {"?": 0.45, "!": 0.4, ".": 0.35, ":": 0.35, ";": 0.3, ",": 0.25, "": 0.3}
+PARAGRAPH_PAUSE = 0.7
+FIRST_CHUNK_SENTENCES = 1   # said alone so speech starts quickly
+CHUNK_SENTENCES = 3         # then a few at a time, so the voice carries its tone across them
+CHUNK_CHARS = 280
+
+
+def phrases(text: str) -> list[tuple[str, float]]:
+    """A reply split into (words to say, pause after) chunks. The first sentence is alone so
+    speech starts fast; after that, two or three sentences at a time within a paragraph, so the
+    intonation flows across them instead of resetting at every full stop."""
+    out: list[tuple[str, float]] = []
+    paragraphs = [p for p in re.split(r"\n\s*\n", text.strip()) if re.search(r"\w", p)]
+    for pi, para in enumerate(paragraphs):
+        sentences = split_sentences(speakable(para))
+        chunk: list[str] = []
+        for si, sentence in enumerate(sentences):
+            chunk.append(sentence)
+            limit = FIRST_CHUNK_SENTENCES if not out else CHUNK_SENTENCES
+            size = sum(len(c) for c in chunk)
+            last_in_para = si == len(sentences) - 1
+            if last_in_para or len(chunk) >= limit or size >= CHUNK_CHARS:
+                said = " ".join(chunk)
+                pause = PARAGRAPH_PAUSE if last_in_para else PAUSE.get(said.rstrip()[-1:], PAUSE[""])
+                out.append((said, pause))
+                chunk = []
+    if out:
+        out[-1] = (out[-1][0], 0.0)  # nothing after the last words
+    return out
+
+
+def with_pause(audio: np.ndarray, rate: int, seconds: float) -> np.ndarray:
+    if seconds <= 0 or audio is None or len(audio) == 0:
+        return audio
+    return np.concatenate([audio, np.zeros(int(rate * seconds), dtype=audio.dtype)])
 
 
 def chime(sample_rate: int = 16_000) -> np.ndarray:

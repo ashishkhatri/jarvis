@@ -13,7 +13,7 @@ import numpy as np
 from . import FRAME_SAMPLES, FRAME_SECONDS, SAMPLE_RATE
 from .endpoint import AudioEndpoint
 from .endpointer import Endpointer, frame_dbfs
-from .engines import chime, speakable, split_sentences
+from .engines import chime, phrases, with_pause
 
 log = logging.getLogger(__name__)
 
@@ -93,43 +93,62 @@ class RoomSession:
 
     async def _say(self, text: str) -> None:
         await self.endpoint.set_state("speaking")
-        text = speakable(text)
-        sentences = split_sentences(text) or [text]
+        chunks = phrases(text) or [(text, 0.0)]
         started = time.monotonic()
         if hasattr(self.endpoint, "enqueue"):  # a browser tab: it queues audio and plays it back to back
-            await self._say_queued(sentences, started)
+            await self._say_queued(chunks, started)
             return
-        # Make the next sentence while the current one plays.
-        pending = asyncio.create_task(asyncio.to_thread(self.tts.synthesize, sentences[0]))
-        for i in range(len(sentences)):
+        # Make the next chunk while the current one plays.
+        pending = asyncio.create_task(asyncio.to_thread(self._voice, *chunks[0]))
+        for i in range(len(chunks)):
             audio, rate = await pending
             if i == 0:
                 log.info("[%s] text-to-speech: first sentence (%d chars) ready in %.1f s", self.endpoint.name,
-                         len(sentences[0]), time.monotonic() - started)
+                         len(chunks[0][0]), time.monotonic() - started)
             if self._barged:
                 return
-            if i + 1 < len(sentences):
-                pending = asyncio.create_task(asyncio.to_thread(self.tts.synthesize, sentences[i + 1]))
+            if i + 1 < len(chunks):
+                pending = asyncio.create_task(asyncio.to_thread(self._voice, *chunks[i + 1]))
             await self.endpoint.play(audio, rate)
             if self._barged:
                 pending.cancel()
                 return
 
-    async def _say_queued(self, sentences: list[str], started: float) -> None:
-        """Make each sentence and send it as soon as it's ready, without waiting for the one
+    def _voice(self, words: str, pause: float):
+        """Speech for one chunk, with the pause that should follow it."""
+        audio, rate = self.tts.synthesize(words)
+        return with_pause(audio, rate, pause), rate
+
+    async def _say_queued(self, chunks: list[tuple[str, float]], started: float) -> None:
+        """Make each chunk and send it as soon as it's ready, without waiting for the one
         before to finish playing: the tab plays them back to back, so there are no gaps from
         round trips to the phone. Then wait until it has all been played."""
         sent = []
-        for i, sentence in enumerate(sentences):
-            audio, rate = await asyncio.to_thread(self.tts.synthesize, sentence)
+        audio_s = making_s = 0.0
+        late = 0.0  # how far speech-making fell behind playback (a gap the listener hears)
+        play_until = None
+        for i, (words, pause) in enumerate(chunks):
+            t0 = time.monotonic()
+            audio, rate = await asyncio.to_thread(self._voice, words, pause)
+            now = time.monotonic()
+            making_s += now - t0
             if i == 0:
                 log.info("[%s] text-to-speech: first sentence (%d chars) ready in %.1f s", self.endpoint.name,
-                         len(sentence), time.monotonic() - started)
+                         len(words), now - started)
+                play_until = now
+            elif play_until is not None and now > play_until:
+                late = max(late, now - play_until)
             if self._barged:
                 return
             fut = self.endpoint.enqueue(audio, rate)
             if fut is not None:
-                sent.append((fut, len(audio) / rate))
+                seconds = len(audio) / rate
+                audio_s += seconds
+                play_until = max(play_until or now, now) + seconds
+                sent.append((fut, seconds))
+        if len(chunks) > 1:
+            log.info("[%s] text-to-speech: %.1f s of speech made in %.1f s; longest wait between chunks %.1f s",
+                     self.endpoint.name, audio_s, making_s, late)
         for fut, seconds in sent:  # played in order, so wait for each in turn
             if self._barged:
                 return

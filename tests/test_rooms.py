@@ -150,7 +150,7 @@ def test_padding_silence_is_trimmed():
     rate = 24_000
     audio = np.concatenate([np.zeros(rate), np.full(rate, 0.5), np.zeros(rate)]).astype(np.float32)
     out = trim_silence(audio, rate)
-    assert abs(len(out) / rate - 1.25) < 0.01   # 0.05 s lead-in + speech + 0.2 s pause
+    assert abs(len(out) / rate - 1.11) < 0.01   # 0.05 s lead-in + speech + 0.06 s (pauses are added per phrase)
 
 
 def test_tapping_the_button_interrupts_him(tmp_path):
