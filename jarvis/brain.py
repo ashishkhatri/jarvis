@@ -57,7 +57,9 @@ _DONE_CLAIM = re.compile(
     r"\s+now\b"
     r"|\b(?:is|are|should be)\s+now\s+(?:unlocked|locked|open|opened|closed|shut|on|off|armed|disarmed)\b"
     r"|\bshould be (?:unlocked|locked|open|closed|on|off)\b"
-    r"|\b(?:it|that|the (?:script|lock|command))\s+(?:confirmed|reported|returned)\s+success",
+    r"|\b(?:it|that|the (?:script|lock|command))\s+(?:confirmed|reported|returned)\s+success"
+    # saying something was saved or learned: only a saving tool makes that true
+    r"|\bi(?:'ve| have)\s+(?:noted|saved|learned|learnt|remembered|stored|written down)\b",
     re.IGNORECASE,
 )
 # Asking for a yes in words, when no approval was actually requested (the tool asks for it).

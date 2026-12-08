@@ -80,3 +80,9 @@ def test_shortcut_phrase_from_the_tool(tmp_path):
                                               "phrase": "blue moon rising"})], "Saved, sir."])
     run(j.brain.respond("when I say blue moon rising, tell me the alarm state"))
     assert lessons.all_lessons(j.memory)[0]["phrase"] == "blue moon rising"
+
+
+def test_saying_its_noted_without_saving_isnt_sent(tmp_path):
+    j, client = make(tmp_path, ["I've noted that, sir. I won't say it again.", "I've noted that, sir."])
+    reply = run(j.brain.respond("if you say that again, I will delete you."))
+    assert "haven't actually done that" in reply
