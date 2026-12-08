@@ -480,8 +480,9 @@ class Brain:
             result = await self.gate.approve(approval_id, ctx)
             log.info("Approval #%s approved by the user: %s", approval_id, result)
             self.memory.log(session, "tool", f"[approval #{approval_id} approved] {result}")
-            return (f"[System: the user approved, and it has now been done. Result: {result} "
-                    "Confirm briefly in one sentence. Do not call the tool again.]")
+            return (f"[System: the user approved and the action was carried out. Result: {result} "
+                    "Tell the user in one sentence exactly what the result says: if it says NOT confirmed, "
+                    "say it may not have worked. Do not call the tool again.]")
         self.gate.deny(approval_id)
         log.info("Approval #%s denied by the user", approval_id)
         self.memory.log(session, "tool", f"[approval #{approval_id} denied]")
@@ -592,7 +593,7 @@ class Brain:
 
         reply = ""
         tools_used = 1 if note else 0  # an approved action already ran this turn
-        acted = bool(note and "approved" in note)  # a tool that changes something ran and succeeded
+        acted = bool(note and "approved" in note and "NOT confirmed" not in note)  # a change ran and succeeded
         # Did they ask for something to be done? ("unlock the front door", or "yes" to "shall I…?")
         said = text.strip()
         prev = self.memory.recent_messages(session, 2) if hasattr(self.memory, "recent_messages") else []
@@ -720,7 +721,8 @@ class Brain:
                 result = await self._run_tool(tc.function.name, tc.function.arguments, ctx)
                 if self.awaiting.get(session) is not before and self.awaiting.get(session):
                     asked_ok = True  # this call is waiting on the user's yes
-                elif tc.function.name not in READ_ONLY and not _FAILED.search(result[:300]):
+                elif tc.function.name not in READ_ONLY and not _FAILED.search(result[:300]) and (
+                        "NOT confirmed" not in result or "Done and confirmed" in result):
                     acted = True
                 self.memory.log(session, "tool", f"{tc.function.name}({tc.function.arguments}) -> {result}")
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})

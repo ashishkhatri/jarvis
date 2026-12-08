@@ -14,6 +14,8 @@ from your Home Assistant profile → Security>.
 
 from __future__ import annotations
 
+import asyncio
+
 import json
 import logging
 import re
@@ -289,6 +291,82 @@ def _risky(args: dict) -> bool:
         w in target for w in ("lock", "door", "garage", "gate", "deadbolt"))
 
 
+_EXPECT = {"on": {"on"}, "off": {"off"}, "lock": {"locked", "locking"}, "unlock": {"unlocked", "unlocking", "open"},
+           "open": {"open", "opening"}, "close": {"closed", "closing"}}
+
+
+def _related_locks(found: list[dict], target: str, devices: list[dict]) -> list[dict]:
+    """For a script or scene that works a door ('Front door' toggle script), the locks it should move."""
+    if not any(d["domain"] in ("script", "scene") for d in found):
+        return []
+    said = _words(target) | {w for d in found for w in _words(d["name"])}
+    if not said & {"lock", "door", "deadbolt", "gate", "garage"}:
+        return []  # 'movie night' isn't about a lock
+    words = _words(target) - _FILLER - {"lock", "door", "script", "toggle"}
+    locks = [d for d in devices if d["domain"] == "lock"]
+    named = [d for d in locks if words and words & _words(d["name"])]
+    return named or (locks if len(locks) == 1 else [])
+
+
+async def _snapshot(ha, ids: list[str]) -> dict[str, dict]:
+    try:
+        states = await ha.states(fresh=True)
+    except HttpError:
+        return {}
+    return {s["entity_id"]: s for s in states if s["entity_id"] in ids}
+
+
+VERIFY_SECONDS = 10.0  # how long to wait for a device to show the change
+
+
+async def _verify(ha, sent: list[dict], action: str, watch: list[dict], before: dict,
+                  wait: float | None = None) -> tuple[list[str], list[str]]:
+    """Poll Home Assistant until each device shows the change (or time runs out)."""
+    wait = VERIFY_SECONDS if wait is None else wait
+    pending = {d["id"]: d for d in sent}
+    locks = {w["id"]: w for w in watch}
+    confirmed: list[str] = []
+    deadline = asyncio.get_running_loop().time() + wait
+    while True:
+        now = await _snapshot(ha, list(pending) + list(locks))
+        for eid, d in list(pending.items()):
+            st, old = now.get(eid, {}), before.get(eid, {})
+            if d["domain"] in ("script", "scene"):
+                # a script records when it last ran; a scene's state IS the time it was last activated
+                ran = (st.get("attributes", {}).get("last_triggered"), st.get("state"), st.get("last_changed"))
+                was = (old.get("attributes", {}).get("last_triggered"), old.get("state"), old.get("last_changed"))
+                ran = ran if any(ran) else None
+                ok = ran and ran != was
+                if locks:  # a door script: what counts is whether the lock actually moved
+                    moved = [w for lid, w in locks.items()
+                             if now.get(lid, {}).get("state") != before.get(lid, {}).get("state")]
+                    if moved:
+                        confirmed += [f"{w['name']} is now {now[w['id']]['state']}" for w in moved]
+                        pending.pop(eid)
+                    continue
+                if ok:
+                    confirmed.append(f"{d['name']} ran (Home Assistant shows it triggered)")
+                    pending.pop(eid)
+            elif action in _EXPECT:
+                if st.get("state") in _EXPECT[action]:
+                    confirmed.append(f"{d['name']} is now {st['state']}")
+                    pending.pop(eid)
+            elif st and st != old:  # brightness, temperature...: any change counts
+                confirmed.append(f"{d['name']} updated")
+                pending.pop(eid)
+        if not pending or asyncio.get_running_loop().time() >= deadline:
+            break
+        await asyncio.sleep(1)
+    unconfirmed = []
+    for eid, d in pending.items():
+        lock_states = ", ".join(f"{w['name']} still shows {now.get(w['id'], {}).get('state', 'unknown')}"
+                                for w in locks.values())
+        unconfirmed.append(f"{d['name']}: no change seen after {int(wait)} s" +
+                           (f" ({lock_states})" if lock_states else
+                            f" (shows {now.get(eid, {}).get('state', 'unknown')})"))
+    return confirmed, unconfirmed
+
+
 def register_home_tools(registry, ha: HomeAssistant) -> None:
     async def service(domain: str, svc: str, data: dict) -> list:
         return await ha._call("POST", f"/api/services/{domain}/{svc}", data) or []
@@ -367,7 +445,10 @@ def register_home_tools(registry, ha: HomeAssistant) -> None:
                         f"'open' and a target that names it, e.g. 'the {d['class']}'.")
             if action in ("off", "toggle") and d["domain"] == "lock":
                 return "Unlocking needs the user's OK: call again with action 'unlock'."
-        done, problems = [], []
+        sent, problems = [], []
+        devices_now = await ha.devices()
+        watch = _related_locks(found, target, devices_now)  # a door script: watch the lock it should move
+        before = await _snapshot(ha, [d["id"] for d in found] + [w["id"] for w in watch])
         for d in found:
             step = plan(d, action, value)
             if isinstance(step, str):
@@ -375,15 +456,22 @@ def register_home_tools(registry, ha: HomeAssistant) -> None:
                 continue
             try:
                 await service(*step)
-                done.append(d["name"])
+                sent.append(d)
             except (HttpError, ValueError) as exc:
                 problems.append(f"{d['name']}: {exc}")
-        if not done:
+        if not sent:
             return "Nothing changed. " + " ".join(problems)
-        out = f"Done ({action}{' ' + value if value else ''}): {', '.join(done)}."
+        # Home Assistant accepting a command isn't the device doing it: read it back.
+        confirmed, unconfirmed = await _verify(ha, sent, action, watch, before)
+        parts = []
+        if confirmed:
+            parts.append("Done and confirmed: " + "; ".join(confirmed) + ".")
+        if unconfirmed:
+            parts.append("Sent, but NOT confirmed: " + "; ".join(unconfirmed) +
+                         ". Tell the user it may not have worked; don't say it's done.")
         if problems:
-            out += " Couldn't: " + " ".join(problems)
-        return out
+            parts.append("Couldn't: " + " ".join(problems))
+        return " ".join(parts)
 
     @registry.register(
         "name_device",

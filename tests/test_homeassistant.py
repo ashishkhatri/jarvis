@@ -46,6 +46,25 @@ class FakeHA:
         self.states = copy.deepcopy(STATES)
         self.calls = []
         self.down = False
+        self.stuck = False
+
+    def _apply(self, svc, body):
+        domain, name = svc.split("/")
+        new = {"turn_on": "on", "turn_off": "off", "lock": "locked", "unlock": "unlocked", "open_cover": "open",
+               "close_cover": "closed", "toggle": None}.get(name)
+        for st in self.states:
+            if st["entity_id"] != body.get("entity_id"):
+                continue
+            if domain in ("scene", "script"):
+                self.runs = getattr(self, "runs", 0) + 1
+                st["state"] = st["attributes"]["last_triggered"] = f"2026-12-08T21:40:{self.runs:02d}"
+            elif new:
+                st["state"] = new
+                extra = {k: v for k, v in body.items() if k != "entity_id"}
+                if extra:
+                    st["attributes"] = {**st["attributes"], **extra}
+            else:  # brightness, temperature...
+                st["attributes"] = {**st["attributes"], **{k: v for k, v in body.items() if k != "entity_id"}}
 
     async def request_json(self, method, url, headers=None, body=None, verify=True, timeout=10):
         if self.down:
@@ -53,11 +72,13 @@ class FakeHA:
         assert headers["Authorization"] == "Bearer secret"
         path = url.split(":8123", 1)[1]
         if path == "/api/states":
-            return 200, self.states
+            return 200, copy.deepcopy(self.states)  # like JSON from the real API: a fresh copy
         if path == "/api/template":
             return 200, json.dumps(AREAS)
         if path.startswith("/api/services/"):
             self.calls.append((path[len("/api/services/"):], body))
+            if not self.stuck:  # a real device changes; a stuck one doesn't
+                self._apply(path[len("/api/services/"):], body)
             return 200, []
         raise AssertionError(path)
 
@@ -96,7 +117,8 @@ def test_rooms_and_live_states_are_in_the_context(tmp_path, ha):
 
 def test_a_room_and_a_type(tmp_path, ha):
     j, _ = setup_home(tmp_path)
-    assert control(j, target="kitchen lights", action="off") == "Done (off): Kitchen main, Kitchen island."
+    assert control(j, target="kitchen lights", action="off") == \
+        "Done and confirmed: Kitchen main is now off; Kitchen island is now off."
     assert ha.calls == [("light/turn_off", {"entity_id": "light.kitchen_main"}),
                         ("light/turn_off", {"entity_id": "light.kitchen_island"})]
 
@@ -227,3 +249,43 @@ def test_near_miss_entity_ids_are_corrected_or_offered(tmp_path, ha):
     assert j.brain.home.names()["binary_sensor.ring_door_sensor_gen_2_intrusion_2"] == "Front door"
     out = run(name.run(j.context(), {"entity_id": "binary_sensor.ring_door_sensor", "name": "Somewhere"}))
     assert out.startswith("There's no entity") and "The closest are:" in out and "Ask the user which" in out
+
+
+def test_an_action_is_only_reported_done_once_the_device_shows_it(tmp_path, ha, monkeypatch):
+    monkeypatch.setattr(hamod, "VERIFY_SECONDS", 1.0)
+    j, _ = setup_home(tmp_path)
+    ha.stuck = True  # Home Assistant accepts the command, but nothing changes
+    out = control(j, target="the living room lamp", action="off")
+    assert out.startswith("Sent, but NOT confirmed") and "don't say it's done" in out
+    from jarvis.web import _action
+    assert _action(f'control_home({{"action": "off", "target": "lamp"}}) -> {out}')["label"] \
+        == "Turned off lamp (not confirmed)"
+
+
+def test_a_door_script_is_checked_against_the_lock(tmp_path, ha, monkeypatch):
+    monkeypatch.setattr(hamod, "VERIFY_SECONDS", 1.0)
+    ha.states.append({"entity_id": "script.front_door_toggle", "state": "off",
+                      "attributes": {"friendly_name": "Front door toggle", "last_triggered": "2026-12-08T20:00:00"}})
+    j, _ = setup_home(tmp_path)
+    # the script runs, but the lock doesn't move
+    tool = j.registry.get("control_home")
+    out = asyncio.run(tool.func(j.context(), target="front door toggle", action="activate"))
+    assert "NOT confirmed" in out and "Front door still shows locked" in out
+    # when the lock does move, that's what's reported
+    real = ha._apply
+    def apply(svc, body):
+        real(svc, body)
+        if svc.startswith("script/"):
+            next(s for s in ha.states if s["entity_id"] == "lock.front_door")["state"] = "unlocked"
+    ha._apply = apply
+    out = asyncio.run(tool.func(j.context(), target="front door toggle", action="activate"))
+    assert out == "Done and confirmed: Front door is now unlocked."
+
+
+def test_jarvis_cant_say_done_when_the_device_didnt_change(tmp_path, ha, monkeypatch):
+    monkeypatch.setattr(hamod, "VERIFY_SECONDS", 1.0)
+    ha.stuck = True
+    j, client = setup_home(tmp_path, [[("control_home", {"target": "the living room lamp", "action": "off"})],
+                                      "The lamp is off now, sir.", "The lamp is off now, sir."])
+    reply = asyncio.run(j.brain.respond("turn off the living room lamp"))
+    assert "haven't actually done that" in reply
