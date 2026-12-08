@@ -146,3 +146,19 @@ def test_unquoted_old_phrases_are_found_too(tmp_path):
     j, _ = make(tmp_path, [])
     j.memory.log("room:web", "tool", '[memory] lesson #3: when the user says dingo the didgeridoo: check security')
     assert "dingo the didgeridoo" in lessons.private_phrases(j.memory)
+
+
+def test_the_teaching_exchange_is_out_of_view(tmp_path):
+    """4:32: taught 'dingo me didgeridoo', then 'Dingo me mom' (not a match: 0.65) ran the check,
+    because the blanked teaching message still told the model a phrase existed."""
+    j, client = make(tmp_path, [[("learn_lesson", {"when": "the user says dingo me didgeridoo",
+                                                   "do": "run the security check and tell me",
+                                                   "phrase": "dingo me didgeridoo"})],
+                                "Saved, sir. Just say the words and I'll check the doors and window for you.",
+                                "Hello, sir."])
+    run(j.brain.respond("when I say dingo me didgeridoo, I need you to run the security check and tell me.",
+                        session="room:web"))
+    run(j.brain.respond("Dingo me mom", session="room:web"))
+    sent = str(client.requests[-1]["messages"]).lower()
+    assert "didgeridoo" not in sent and "private phrase" not in sent
+    assert "say the words" not in sent and "security check and tell me" not in sent

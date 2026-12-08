@@ -357,12 +357,28 @@ class Brain:
         rows = (self.memory.recent_messages(session, self.settings.history_messages, since)
                 if session in ("selftest", "bench") else
                 self.memory.recent_conversation(self.settings.history_messages, since))
+        from .lessons import _phrase_pattern, private_phrases
+
+        hidden = [_phrase_pattern(p) for p in private_phrases(self.memory)]
+        skip_reply = False
         for row in rows:
-            messages.append({"role": row["role"], "content": row["content"]})
+            content = row["content"] or ""
+            # The exchange where a shortcut phrase was taught (or mentioned) is left out entirely:
+            # even blanked, "when I say [private phrase], check the house" tells the model a phrase
+            # exists, and it starts guessing which sentences are it.
+            if any(h.search(content) for h in hidden):
+                skip_reply = row["role"] == "user"
+                continue
+            if skip_reply and row["role"] == "assistant":
+                skip_reply = False
+                continue
+            skip_reply = False
+            messages.append({"role": row["role"], "content": content})
         context = self.build_context(text, related)
         if home:
             context += "\n\n# " + home
-        done = self._recent_actions(session, since)
+        done = "\n".join(line for line in self._recent_actions(session, since).splitlines()
+                         if not any(h.search(line) for h in hidden))
         if done:
             context += ("\n\n# What you looked up or did in this conversation (results included; "
                         "this is what your earlier replies were based on)\n" + done)
