@@ -1,0 +1,185 @@
+"""Lessons: how the user wants things done, learned from their corrections.
+
+A note is a fact ("the spare key is in the garage"). A lesson is a way of working: "when I ask
+for game stats, use NBA.com", "when I say unlock the front door, run the toggle script", "don't
+read me the whole forecast, just the high and the rain". Each has a situation (when it applies)
+and what to do.
+
+Lessons are learned two ways: Jarvis saves one himself when he's corrected (learn_lesson), and
+the after-reply memory step catches corrections he missed. Before each reply, the lessons that
+fit the message (by words and by meaning) go into his context, and a lesson that fits a common
+question means the question goes to the model, so the lesson can change the answer. Ones whose
+situation is "always" apply to everything. The user can see, edit and delete them all on the
+More page.
+
+What lessons can't do: override safety rules in code (approvals, no false "done"). Those hold
+whatever a lesson says.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from datetime import datetime, timezone
+
+log = logging.getLogger(__name__)
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS lessons (
+    id        INTEGER PRIMARY KEY,
+    situation TEXT NOT NULL,                -- when it applies; 'always' for everything
+    lesson    TEXT NOT NULL,                -- what to do
+    source    TEXT NOT NULL DEFAULT '',     -- what the user said that taught it
+    created   TEXT NOT NULL,
+    updated   TEXT NOT NULL,
+    used      INTEGER NOT NULL DEFAULT 0,
+    last_used TEXT
+);
+CREATE TABLE IF NOT EXISTS lesson_vectors (
+    lesson_id INTEGER PRIMARY KEY,
+    model     TEXT NOT NULL,
+    text      TEXT NOT NULL,
+    vec       BLOB NOT NULL
+);
+"""
+ALWAYS = {"always", "everything", "all the time", "any time", "anytime", "every reply", "in general"}
+MAX_IN_CONTEXT = 6
+# Words that describe the situation rather than appear in it: "the user asks about the weather".
+_META = {"user", "users", "asks", "ask", "asking", "says", "say", "saying", "wants", "want", "tells", "tell",
+         "mentions", "mention", "requests", "request", "talks", "talk", "anything", "something", "question",
+         "questions", "jarvis", "him", "me", "i'm", "he", "she"}
+
+
+def ensure_schema(memory) -> None:
+    memory._db.executescript(SCHEMA)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _norm(s: str) -> str:
+    return " ".join(re.sub(r"[^\w\s']", " ", s.lower()).split())
+
+
+def all_lessons(memory) -> list[dict]:
+    ensure_schema(memory)
+    return [dict(r) for r in memory._query("SELECT * FROM lessons ORDER BY id")]
+
+
+def add(memory, situation: str, lesson: str, source: str = "") -> tuple[int, bool]:
+    """Save a lesson; one with the same situation is updated instead. (id, new?)"""
+    ensure_schema(memory)
+    situation, lesson = situation.strip().rstrip("."), lesson.strip()
+    if not situation or not lesson:
+        raise ValueError("a lesson needs both when it applies and what to do")
+    if _norm(situation) in ALWAYS:
+        situation = "always"
+    for row in all_lessons(memory):
+        if _norm(row["situation"]) == _norm(situation) or _norm(row["lesson"]) == _norm(lesson):
+            memory._exec("UPDATE lessons SET situation=?, lesson=?, source=?, updated=? WHERE id=?",
+                         (situation, lesson, source or row["source"], _now(), row["id"]))
+            return row["id"], False
+    cur = memory._exec("INSERT INTO lessons(situation, lesson, source, created, updated) VALUES (?, ?, ?, ?, ?)",
+                       (situation, lesson, source, _now(), _now()))
+    return cur.lastrowid, True
+
+
+def update(memory, lesson_id: int, situation: str | None = None, lesson: str | None = None) -> bool:
+    row = memory._query("SELECT * FROM lessons WHERE id=?", (lesson_id,))
+    if not row:
+        return False
+    memory._exec("UPDATE lessons SET situation=?, lesson=?, updated=? WHERE id=?",
+                 (situation or row[0]["situation"], lesson or row[0]["lesson"], _now(), lesson_id))
+    return True
+
+
+def delete(memory, lesson_id: int) -> bool:
+    ensure_schema(memory)
+    if not memory._query("SELECT 1 FROM lessons WHERE id=?", (lesson_id,)):
+        return False
+    memory._exec("DELETE FROM lessons WHERE id=?", (lesson_id,))
+    memory._exec("DELETE FROM lesson_vectors WHERE lesson_id=?", (lesson_id,))
+    return True
+
+
+def _text(row: dict) -> str:
+    return f"{row['situation']}: {row['lesson']}"
+
+
+async def find(notebook, memory, query: str, limit: int = MAX_IN_CONTEXT) -> tuple[list[dict], bool]:
+    """(the lessons for this message, whether one is specifically about it).
+
+    'always' lessons are always included; others when their situation fits the message by
+    shared words or by meaning."""
+    from .notebook import _pack, _ranked, _unpack, keywords
+
+    rows = all_lessons(memory)
+    if not rows:
+        return [], False
+    always = [r for r in rows if r["situation"] == "always"]
+    others = {r["id"]: r for r in rows if r["situation"] != "always"}
+    scores: dict[int, float] = {}
+    said = set(keywords(query))
+    for i, r in others.items():
+        sit = set(keywords(r["situation"])) - _META
+        if sit and len(said & sit) / len(sit) >= 0.6:  # most of the situation's words are in the message
+            scores[i] = 1.0 + len(said & sit) / 10
+    if notebook is not None and others:
+        qvec = await notebook._embed([query], "query")
+        if qvec:
+            model = notebook.model
+            have = {r["lesson_id"]: r for r in memory._query(
+                "SELECT lesson_id, text, vec FROM lesson_vectors WHERE model=?", (model,))}
+            stale = [i for i, r in others.items() if i not in have or have[i]["text"] != r["situation"]]
+            if stale:
+                vecs = await notebook._embed([others[i]["situation"] for i in stale], "document")
+                for i, v in zip(stale, vecs or []):
+                    memory._exec("INSERT OR REPLACE INTO lesson_vectors(lesson_id, model, text, vec) "
+                                 "VALUES (?, ?, ?, ?)", (i, model, others[i]["situation"], _pack(v)))
+            vectors = {r["lesson_id"]: _unpack(r["vec"]) for r in memory._query(
+                "SELECT lesson_id, text, vec FROM lesson_vectors WHERE model=?", (model,))
+                if r["lesson_id"] in others and others[r["lesson_id"]]["situation"] == r["text"]}
+            floor = notebook.settings.embed_min_similarity + 0.1  # only clear matches
+            for sim, i in _ranked(qvec[0], vectors):
+                if sim >= floor:
+                    scores[i] = max(scores.get(i, 0), sim)
+    picked = [others[i] for i in sorted(scores, key=scores.get, reverse=True)][:limit]
+    for r in picked:
+        memory._exec("UPDATE lessons SET used=used+1, last_used=? WHERE id=?", (_now(), r["id"]))
+    return always[:limit] + picked, bool(picked)
+
+
+def context_block(found: list[dict]) -> str:
+    if not found:
+        return ""
+    lines = [f"- [lesson #{r['id']}] " + (r["lesson"] if r["situation"] == "always"
+                                           else f"When {r['situation']}: {r['lesson']}") for r in found]
+    return ("Lessons (the user taught you these by correcting you; follow them unless they're asking "
+            "for something different now)\n" + "\n".join(lines))
+
+
+def register_lesson_tools(registry, memory) -> None:
+    @registry.register(
+        "learn_lesson",
+        "Save how the user wants something done, so you do it that way from now on. Use it when they "
+        "correct you or say 'next time', 'always', 'never', 'when I say X, do Y', 'use this source'. "
+        "'when' is the situation it applies to ('the user asks for NBA stats', 'the user says unlock the "
+        "front door'), or 'always'. 'do' is what to do instead, as an instruction to yourself.",
+        {"type": "object", "properties": {"when": {"type": "string"}, "do": {"type": "string"}},
+         "required": ["when", "do"]},
+    )
+    async def learn_lesson(ctx, when: str, do: str) -> str:
+        try:
+            lid, new = add(memory, when, do)
+        except ValueError as exc:
+            return f"Error: {exc}"
+        return f"{'Learned' if new else 'Updated'} lesson #{lid}: when {when}: {do}"
+
+    @registry.register(
+        "forget_lesson",
+        "Remove a lesson the user no longer wants (its number is in your context as [lesson #N]).",
+        {"type": "object", "properties": {"id": {"type": "integer"}}, "required": ["id"]},
+    )
+    async def forget_lesson(ctx, id: int) -> str:
+        return f"Forgot lesson #{id}." if delete(memory, int(id)) else f"There's no lesson #{id}."

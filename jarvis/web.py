@@ -62,7 +62,7 @@ _ACTION_LABELS = {
     "get_weather": "Checked the weather", "get_time": "Checked the time", "think_deeply": "Thought it over",
     "add_promise": "Tracked a promise", "update_promise": "Updated a promise",
     "control_home": "Controlled the house", "name_device": "Named a device",
-    "read_headlines": "Read the news", "read_article": "Read an article", "web_search": "Searched the web", "game_stats": "Got the box score", "scores": "Got the scores", "set_interest": "Updated your interests",
+    "read_headlines": "Read the news", "read_article": "Read an article", "web_search": "Searched the web", "game_stats": "Got the box score", "scores": "Got the scores", "set_interest": "Updated your interests", "learn_lesson": "Learned a lesson", "forget_lesson": "Dropped a lesson",
     "morning_briefing": "Gathered the briefing", "home_status": "Checked the house", "server_status": "Checked the servers",
 }
 
@@ -81,6 +81,10 @@ def _action(line: str) -> dict | None:
             label = "Updated a key fact"
         elif body.startswith("named device"):
             label = "Named a device"
+        elif body.startswith(("lesson", "updated lesson")):
+            label = "Learned a lesson"
+        elif body.startswith("dropped lesson"):
+            label = "Dropped a lesson"
         elif body.startswith("interest"):
             label = "Learned an interest"
         elif body.startswith("dropped interest"):
@@ -382,6 +386,28 @@ class WebService:
         new = add_interest(self.m, topic, data.get("kind") or "topic", data.get("symbol") or "", origin="you")
         need(new, "That's already one of your interests.")
         return {"id": new}
+
+    # lessons ---------------------------------------------------------------------------
+    def lessons(self) -> list[dict]:
+        from .lessons import all_lessons
+
+        return all_lessons(self.m)
+
+    def save_lesson(self, data: dict, lid: int | None = None) -> dict:
+        from . import lessons
+
+        when, do = (data.get("situation") or "").strip(), (data.get("lesson") or "").strip()
+        need(when and do, "A lesson needs when it applies and what to do.")
+        if lid is None:
+            new_id, _ = lessons.add(self.m, when, do, source="added in the app")
+            return {"id": new_id}
+        need(lessons.update(self.m, lid, when, do), "That lesson no longer exists.", 404)
+        return {"id": lid}
+
+    def delete_lesson(self, lid: int) -> None:
+        from .lessons import delete
+
+        need(delete(self.m, lid), "That lesson no longer exists.", 404)
 
     def delete_interest(self, iid: int) -> None:
         need(self.m._exec("DELETE FROM interests WHERE id=?", (iid,)).rowcount, "That interest no longer exists.", 404)
@@ -917,6 +943,18 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
     async def source_preview(req, p):
         return await svc.preview_source(p["id"])
 
+    async def lessons_list(req, p):
+        return {"lessons": svc.lessons()}
+
+    async def lesson_create(req, p):
+        return svc.save_lesson(await body(req))
+
+    async def lesson_update(req, p):
+        return svc.save_lesson(await body(req), p["id"])
+
+    async def lesson_delete(req, p):
+        svc.delete_lesson(p["id"])
+
     async def interests_list(req, p):
         return svc.interests()
 
@@ -1145,6 +1183,10 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/sources/{id:int}", E(source_update), methods=["PUT"]),
         Route("/api/sources/{id:int}", E(source_delete), methods=["DELETE"]),
         Route("/api/sources/{id:int}/preview", E(source_preview), methods=["GET"]),
+        Route("/api/lessons", E(lessons_list), methods=["GET"]),
+        Route("/api/lessons", E(lesson_create), methods=["POST"]),
+        Route("/api/lessons/{id:int}", E(lesson_update), methods=["PUT"]),
+        Route("/api/lessons/{id:int}", E(lesson_delete), methods=["DELETE"]),
         Route("/api/interests", E(interests_list), methods=["GET"]),
         Route("/api/interests", E(interest_create), methods=["POST"]),
         Route("/api/interests/{id:int}", E(interest_delete), methods=["DELETE"]),

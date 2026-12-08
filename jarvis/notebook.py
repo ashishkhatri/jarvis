@@ -24,7 +24,7 @@ import time
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import interests, promises
+from . import interests, lessons, promises
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +79,16 @@ If the user says which smart-home device or entity something is ("the back door 
 dot back door sensor intrusion"), record it as device_name, with the entity id written properly
 (binary_sensor.back_door_sensor_intrusion), not as a note.
 
+Lessons are how the user wants Jarvis to work, learned when they correct him or tell him how to
+do something: "no, use NBA.com for stats", "when I say unlock the front door, run the toggle
+script", "don't read the whole forecast, just the high", "stop calling the den the office".
+Record each as lesson with when (the situation it applies to, e.g. "the user asks for NBA stats",
+or "always") and do (what Jarvis should do, as an instruction to himself). Only real corrections
+or standing instructions, not one-off requests. Skip it if Jarvis already saved it (the reply
+says so) or an existing lesson already says it. If the user says a lesson is wrong or no longer
+wanted, record lesson_drop with its id. Current lessons:
+{lessons}
+
 Write each note as one standalone sentence that makes sense months later on its own:
 use names instead of "he", "she" or "it", and include the details that matter.
 If an existing note covers the same thing and is now out of date or incomplete, update it
@@ -106,7 +116,9 @@ Reply with JSON only, no other text:
   {{"op": "promise_drop", "id": 4}},
   {{"op": "device_name", "name": "Back door", "entity": "binary_sensor.back_door_sensor_intrusion"}},
   {{"op": "interest", "topic": "World of Warcraft", "kind": "game", "symbol": ""}},
-  {{"op": "interest_drop", "topic": "Bitcoin"}}
+  {{"op": "interest_drop", "topic": "Bitcoin"}},
+  {{"op": "lesson", "when": "the user asks for NBA stats", "do": "use NBA.com"}},
+  {{"op": "lesson_drop", "id": 2}}
 ]}}
 Use {{"actions": []}} when there is nothing to save, which is most of the time."""
 
@@ -162,6 +174,7 @@ class Notebook:
         memory._db.executescript(SCHEMA)
         promises.ensure_schema(memory)
         interests.ensure_schema(memory)
+        lessons.ensure_schema(memory)
 
     # --- embeddings ------------------------------------------------------------
     def _prefix(self, kind: str) -> str:
@@ -352,6 +365,8 @@ class Notebook:
                 or "(none yet)",
                 facts="\n".join(f"#{f['id']}: {f['text']}" for f in facts) or "(none)",
                 notes="\n".join(f"#{n['id']}: {n['text']}" for n in related) or "(none)",
+                lessons="\n".join(f"#{r['id']}: when {r['situation']}: {r['lesson']}"
+                                  for r in lessons.all_lessons(self.memory)) or "(none yet)",
             )
             extra = {**self.settings.llm_extra_body, **self.think_off}
             messages = [{"role": "system", "content": prompt},
@@ -429,6 +444,15 @@ class Notebook:
                 gone = interests.remove_interest(self.memory, str(a["topic"]))
                 if gone:
                     done.append(f"dropped interest: {', '.join(gone)}")
+            elif op == "lesson" and a.get("when") and a.get("do"):
+                try:
+                    lid, new = lessons.add(self.memory, str(a["when"]), str(a["do"]))
+                    done.append(f"{'lesson' if new else 'updated lesson'} #{lid}: when {a['when']}: {a['do']}")
+                except ValueError:
+                    pass
+            elif op == "lesson_drop" and isinstance(a.get("id"), int):
+                if lessons.delete(self.memory, a["id"]):
+                    done.append(f"dropped lesson #{a['id']}")
             elif op in ("promise_done", "promise_drop") and nid in owed:
                 status = "done" if op == "promise_done" else "dropped"
                 promises.close(self.memory, nid, status)

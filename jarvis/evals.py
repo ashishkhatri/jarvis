@@ -86,6 +86,11 @@ CASES: list[Case] = [
          tools=["remember"], max_tools=2),
     Case("recalling it", ["remember that my car is a blue hatchback", "what color is my car?"],
          any_of=["blue"], max_tools=2),
+    # Last, because what it teaches stays in the sandbox for any case after it.
+    Case("a correction is learned and followed",
+         ["From now on, when I ask what's on my calendar, also tell me how many days are left until Christmas.",
+          "what's on my calendar today?"],
+         fast=False, any_of=["christmas"]),
     Case("the full briefing", "give me my briefing", channel="voice", tags=["slow"], max_tools=2),
 ]
 

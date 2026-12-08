@@ -606,7 +606,7 @@ function memorySheet(kind, item, refresh) {
 
 let memoryQuery = "";
 async function loadMore() {
-  const [rem, mem, approvals, dev, src, ints] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals"), api("/api/device-names"), api("/api/sources"), api("/api/interests")]);
+  const [rem, mem, approvals, dev, src, ints, les] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals"), api("/api/device-names"), api("/api/sources"), api("/api/interests"), api("/api/lessons")]);
   setBadge(approvals.length);
   const page = $("#page-more");
   page.innerHTML = `
@@ -629,6 +629,9 @@ async function loadMore() {
       const list = src.sources.filter((s) => s.section === key);
       return list.length ? `<div class="sub-section">${esc(label)}</div>` + list.map((s) => `<button class="item mem ${s.enabled ? "" : "off"}" data-src="${s.id}"><div class="what">${esc(s.name)}<div class="sub">${esc(s.url.replace(/^https?:\/\//, "").slice(0, 60))}${s.enabled ? "" : " · off"}</div></div></button>`).join("") : "";
     }).join("") || `<div class="empty">No sources yet.</div>`}
+    <h2 class="section">Lessons <button class="btn small" id="add-lesson">＋ Add</button></h2>
+    <p class="hint">How you've taught Jarvis to do things. He learns these when you correct him; edit or remove any.</p>
+    ${les.lessons.map((l) => `<button class="item mem" data-les="${l.id}"><div class="what">${esc(l.lesson)}<div class="sub">${l.situation === "always" ? "always" : "when " + esc(l.situation)}${l.used ? ` · used ${l.used}×` : ""}</div></div></button>`).join("") || `<div class="empty">None yet. Correct him, or say "next time, do it like this".</div>`}
     <h2 class="section">Interests <button class="btn small" id="add-interest">＋ Add</button></h2>
     <p class="hint">Jarvis learns these from what you talk about; they shape the briefing.</p>
     ${ints.interests.map((i) => `<button class="item mem" data-int="${i.id}"><div class="what">${esc(i.topic)}<div class="sub">${esc(i.kind)}${i.symbol ? " · " + esc(i.symbol) : ""} · ${i.origin === "you" ? "added by you" : "learned"}</div></div></button>`).join("") || `<div class="empty">None learned yet.</div>`}
@@ -656,6 +659,8 @@ async function loadMore() {
   $("#sign-out").onclick = async () => { await post("/api/logout"); handsFree.stop(); showLogin(); };
   $("#add-source").onclick = () => sourceSheet(null, src.sections, refresh);
   $$("[data-src]", page).forEach((b) => (b.onclick = () => sourceSheet(src.sources.find((s) => s.id === Number(b.dataset.src)), src.sections, refresh)));
+  $("#add-lesson").onclick = () => lessonSheet(null, refresh);
+  $$("[data-les]", page).forEach((b) => (b.onclick = () => lessonSheet(les.lessons.find((x) => x.id === Number(b.dataset.les)), refresh)));
   $("#add-interest").onclick = () => interestSheet(ints.kinds, refresh);
   $$("[data-int]", page).forEach((b) => (b.onclick = () => {
     const it = ints.interests.find((x) => x.id === Number(b.dataset.int));
@@ -690,6 +695,18 @@ function sourceSheet(s, sections, refresh) {
       { name: "url", label: "Web address", value: s?.url || "", placeholder: "https://…" },
       { name: "keep", label: "Only links containing (optional)", value: s?.keep || "", placeholder: "e.g. /houston/" },
       { name: "enabled", label: "Include in the briefing", type: "select", value: s ? String(s.enabled) : "1", options: [["1", "Yes"], ["0", "No"]] },
+    ], actions });
+}
+
+function lessonSheet(l, refresh) {
+  const actions = [{ label: l ? "Save" : "Add", primary: true, run: async (v) => {
+    await (l ? put(`/api/lessons/${l.id}`, v) : post("/api/lessons", v)); toast(l ? "Saved" : "Added"); refresh(); } }];
+  if (l) actions.push({ label: "Remove", danger: true, run: async () => { await del(`/api/lessons/${l.id}`); toast("Removed"); refresh(); } });
+  openSheet({ title: l ? "Lesson" : "New lesson",
+    note: l && l.source ? `Learned from: “${l.source}”` : "Jarvis follows these whenever the situation comes up. Use “always” for everything.",
+    fields: [
+      { name: "situation", label: "When", value: l?.situation || "", placeholder: "the user asks for NBA stats, or: always" },
+      { name: "lesson", label: "Do this", type: "textarea", value: l?.lesson || "", placeholder: "Use NBA.com" },
     ], actions });
 }
 

@@ -550,6 +550,18 @@ class Brain:
         recent = self.briefing.recent_for_context() if self.briefing else None
         if recent:
             home = (home + "\n\n# " if home else "") + recent
+        # How the user has taught him to do things: these go first, so they're hard to miss.
+        from . import lessons
+
+        self._lesson_applies = False
+        try:
+            found, self._lesson_applies = await lessons.find(self.notebook, self.memory, text)
+        except Exception:
+            log.exception("Looking up lessons failed")
+            found = []
+        block = lessons.context_block(found)
+        if block:
+            home = block + ("\n\n# " + home if home else "")
         return self.build_messages(text, session, channel, related, home)
 
     async def _respond(self, text: str, session: str, channel: str, notify) -> str:
@@ -570,7 +582,9 @@ class Brain:
         if not note:
             from .intents import fast_reply, wants_briefing
 
-            quick = fast_reply(text, self.settings, self.memory)
+            # A lesson about this kind of message means the model answers, so it can follow it.
+            taught = getattr(self, "_lesson_applies", False)
+            quick = None if taught else fast_reply(text, self.settings, self.memory)
             if quick:  # exact commands (the time, list adds, tracker logs) are answered directly
                 log.info("Answered without the model: %r", quick)
                 self.memory.log(session, "tool", f"quick_command() -> {quick}")
@@ -578,7 +592,7 @@ class Brain:
                 return quick
             from .direct import direct_reply
 
-            quick = await direct_reply(self, text, session)
+            quick = None if taught else await direct_reply(self, text, session)
             if quick:  # common questions (weather, schedule, security...) answered from Jarvis's own data
                 log.info("Answered without the model: %r", quick)
                 self.memory.log(session, "tool", f"quick_command() -> {quick}")
