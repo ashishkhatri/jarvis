@@ -565,6 +565,10 @@ class Brain:
 
             hidden = [_phrase_pattern(p) for p in private_phrases(self.memory)]
             talks = [x for x in talks if not any(h.search(self.notebook.describe(x)) for h in hidden)]
+            # After "start fresh", nothing from before it is brought up unasked.
+            fresh = self.memory.get("fresh_start")
+            if fresh:
+                talks = [x for x in talks if x["created"] >= fresh]
             if talks:
                 related += ("\n" if related else "") + "Earlier conversations:\n" + "\n".join(
                     f"- {self.notebook.describe(x)}" for x in talks)

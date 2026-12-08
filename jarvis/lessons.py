@@ -159,9 +159,33 @@ def delete(memory, lesson_id: int) -> bool:
     return True
 
 
+def _recover_old_phrases(memory) -> None:
+    """Shortcuts deleted before phrases were tracked: find them in the record of what was
+    learned (the learn_lesson calls and memory-step lines in the message log). Once."""
+    if memory.get("forgotten_phrases_recovered"):
+        return
+    found = set()
+    for r in memory._query("SELECT content FROM messages WHERE role='tool' AND "
+                           "(content LIKE 'learn_lesson(%' OR content LIKE '[memory] %lesson%')"):
+        c = r["content"]
+        m = re.search(r'"phrase":\s*"([^"]{3,80})"', c)
+        text = c.replace('\\"', '"')
+        p = m.group(1) if m else phrase_in(text)
+        if not p:  # unquoted: when the user says dingo the didgeridoo: ...
+            u = re.search(r"\bsays?\s+([A-Za-z][A-Za-z' -]{2,60}?)\s*(?:[,:\"]|$)", text)
+            p = u.group(1) if u else None
+        if p:
+            found.add(p.strip())
+    if found:
+        gone = set(json.loads(memory.get("forgotten_phrases") or "[]")) | found
+        memory.put("forgotten_phrases", json.dumps(sorted(gone)))
+    memory.put("forgotten_phrases_recovered", "1")
+
+
 def private_phrases(memory) -> list[str]:
     """Shortcut phrases, current and deleted: never shown to the model."""
     ensure_schema(memory)
+    _recover_old_phrases(memory)
     live = [r["phrase"] for r in memory._query("SELECT phrase FROM lessons WHERE phrase IS NOT NULL")]
     return sorted(set(live) | set(json.loads(memory.get("forgotten_phrases") or "[]")), key=len, reverse=True)
 

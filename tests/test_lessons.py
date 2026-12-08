@@ -120,3 +120,29 @@ def test_start_fresh_by_voice(tmp_path):
     time.sleep(1.1)
     run(j.brain.respond("how are you?"))
     assert "something from before" not in str(client.requests[-1]["messages"])
+
+
+def test_shortcuts_deleted_before_this_update_are_found_and_kept_private(tmp_path):
+    j, client = make(tmp_path, ["Okay, sir."])
+    m = j.memory
+    # what the real log holds from 4:08 to 4:13: the lesson's tool calls; the lesson itself already deleted
+    m.log("room:web", "tool", "learn_lesson({\"when\": \"the user says 'dingo the didgeridoo'\", "
+                              "\"do\": \"tell me if the home is secure\"}) -> Learned lesson #1")
+    m.log("room:web", "tool", '[memory] lesson #2: when the user says "dingo the didgeridoo": run the security check')
+    assert "dingo the didgeridoo" in lessons.private_phrases(m)
+
+
+def test_start_fresh_stops_older_conversations_being_brought_up(tmp_path):
+    import time
+    j, client = make(tmp_path, ["Okay, sir.", "Okay, sir."])
+    run(j.brain.respond("start fresh"))
+    time.sleep(1.1)
+    j.memory.put("fresh_start", "2999-01-01T00:00:00+00:00")  # everything is "before" it
+    run(j.brain.respond("Dingo me digeridoo"))
+    assert "Earlier conversations" not in client.requests[-1]["messages"][-1]["content"]
+
+
+def test_unquoted_old_phrases_are_found_too(tmp_path):
+    j, _ = make(tmp_path, [])
+    j.memory.log("room:web", "tool", '[memory] lesson #3: when the user says dingo the didgeridoo: check security')
+    assert "dingo the didgeridoo" in lessons.private_phrases(j.memory)
