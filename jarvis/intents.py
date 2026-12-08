@@ -5,9 +5,9 @@ Only short, unambiguous commands where speed matters and wording doesn't:
 - adding to, ticking off and removing from a list ("add milk to the shopping list")
 - logging a tracker ("I gave Cimi her medicine")
 
-Questions that need a sentence put together ("what's on tomorrow?", "what's the weather?")
-stay with the model, which phrases them better. Anything with more to it ("I gave Cimi her
-medicine at 3", "add the dentist to my calendar") goes to the model too.
+Common questions that need data first (the weather, the schedule, house security) are in
+direct.py. Anything with more to it ("I gave Cimi her medicine at 3", with no AM or PM; "add
+the dentist to my calendar") goes to the model.
 
 wants_briefing() spots a request for the morning briefing, which the model then gives.
 """
@@ -15,7 +15,7 @@ wants_briefing() spots a request for the morning briefing, which the model then 
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
 _LEAD = re.compile(r"^(?:(?:hey|hi|ok|okay|so|um|uh|and|but|well|jarvis|please|alright|right)\b[,.!]?\s*)+", re.I)
@@ -188,8 +188,8 @@ _DOING = set("""gave give fed did done changed replaced watered cleaned took tak
 completed been is was are were has""".split())
 _GENERIC = {"dose", "medicine", "medication", "med", "pill", "treatment", "shot"}
 
-LOG_TRACKER = re.compile(r"^(?:(?:i|we|she|he|they)\s+)?(?:just\s+)?(?:gave|fed|did|changed|replaced|watered|cleaned|"
-                         r"took|logged|finished|completed)\b|^\w+(?:'s)?\s+(?:just\s+)?(?:got|had|took)\b|"
+LOG_TRACKER = re.compile(r"^(?:(?:i|we|she|he|they)\s+)?(?:(?:just|actually|already|also)\s+)?(?:gave|fed|did|changed|replaced|watered|cleaned|"
+                         r"took|logged|finished|completed)\b|^\w+(?:'s)?\s+(?:(?:just|actually|already)\s+)?(?:got|had|took)\b|"
                          r"\b(?:is|was|has been|are|were) (?:done|given|changed|fed|watered|taken|finished)$", re.I)
 # "I didn't give...", "I'll give... later", "...at 3" and "...an hour ago" go to the model.
 NEGATED = re.compile(r"\b(?:not|never|\w+n't|forgot|forget|should|need|needs|going to|gonna|will|'ll|"
@@ -205,19 +205,35 @@ def _words(text: str) -> list[str]:
     return [_stem(w) for w in re.findall(r"[A-Za-z0-9']+", text)]
 
 
+_FILLER = {"actually", "already", "also", "just", "like", "around", "about", "now", "okay", "ok", "so"}
+
+
+def _sound(word: str) -> str:
+    """A rough sound-alike key, so a misheard 'Simmy' or 'Simi' still finds 'Cimi'."""
+    w = re.sub(r"'s$|[^a-z]", "", word.lower())
+    w = re.sub(r"c(?=[eiy])", "s", w)
+    w = w.replace("ph", "f").replace("c", "k").replace("z", "s")
+    w = w[0] + re.sub(r"[aeiouyhw]", "", w[1:]) if w else w
+    return re.sub(r"(.)\1+", r"\1", w)
+
+
 def _tracker_for(memory, text: str):
-    """The one tracker the words name, or None. Every remaining word has to be part of its name."""
+    """The one tracker the words name, or None. Every remaining word has to be part of its name
+    (or sound like part of it: speech recognition spells names however it likes)."""
     from .trackers import all_trackers
 
-    words = [w for w in _words(text) if w not in _GRAMMAR and w not in _DOING]
+    words = [w for w in _words(text) if w not in _GRAMMAR and w not in _DOING and w not in _FILLER]
     if not words:
         return None
     best, best_score, tie = None, 0, False
     for t in all_trackers(memory):
         name = set(_words(t["name"]))
-        if any(w not in name and w not in _GENERIC for w in words):
+        sounds = {_sound(n) for n in name if len(n) >= 4}
+        def hit(w):
+            return w in name or (len(w) >= 4 and _sound(w) in sounds)
+        if any(not hit(w) and w not in _GENERIC for w in words):
             continue
-        score = sum(1 for w in words if w in name)
+        score = sum(1 for w in words if hit(w))
         if score > best_score:
             best, best_score, tie = t, score, False
         elif score == best_score and score:
@@ -225,19 +241,56 @@ def _tracker_for(memory, text: str):
     return best if best_score and not tie else None
 
 
+_AT = re.compile(r"\s+at (?:like |around |about |roughly )?(?P<h>\d{1,2})(?:[:.](?P<m>\d{2}))?"
+                 r"(?:\s*(?P<half>[ap]\.?\s?m\.?|o'?clock))?"
+                 r"(?:\s+(?P<part>tonight|this morning|this afternoon|this evening|today))?$", re.I)
+
+
+def _when_said(m: re.Match, now: datetime) -> datetime | None:
+    """'at 8:30 tonight' -> the most recent 8:30 PM that has already happened (within 18 hours)."""
+    h, mins = int(m["h"]), int(m["m"] or 0)
+    if h > 23 or mins > 59:
+        return None
+    half = (m["half"] or "").lower().replace(".", "").replace(" ", "")
+    part = (m["part"] or "").lower()
+    if not (m["m"] or half or part):
+        return None  # a bare "at 3": morning or afternoon? the model asks
+    if half in ("am", "pm"):
+        if h > 12:
+            return None
+        hours = [h % 12 + (12 if half == "pm" else 0)]
+    elif part in ("tonight", "this evening", "this afternoon"):
+        hours = [h % 12 + 12]
+    elif part == "this morning":
+        hours = [h % 12]
+    else:
+        hours = [h] if h > 12 or h == 0 else [h % 12, h % 12 + 12]
+    candidates = [datetime.combine((now - timedelta(days=d)).date(), datetime.min.time(), now.tzinfo)
+                  .replace(hour=hh, minute=mins) for d in (0, 1) for hh in hours]
+    past = [c for c in candidates if c <= now and now - c <= timedelta(hours=18)]
+    return max(past) if past else None
+
+
 def _tracker_log(memory, settings, core: str, tz, now: datetime) -> str | None:
     from .trackers import _clock, record, spoken_status
 
+    at = _AT.search(core)
+    when = None
+    if at:  # "I gave Cimi her medicine at 8:30": logged at that time, not now
+        when = _when_said(at, now)
+        if when is None:
+            return None
+        core = core[:at.start()]
     if not LOG_TRACKER.search(core) or NEGATED.search(core):
         return None
     t = _tracker_for(memory, core)
     if t is None:
         return None
-    early = record(memory, t, now.astimezone(ZoneInfo("UTC")))
+    early = record(memory, t, (when or now).astimezone(ZoneInfo("UTC")))
     t = memory._query("SELECT * FROM trackers WHERE id=?", (t["id"],))[0]
     status = spoken_status(memory, t, tz)
     nxt = status.split(". ", 1)[1] if ". " in status else ""
-    out = f"Logged {t['name']} at {clock(now)}, {settings.user_name}."
+    out = f"Logged {t['name']} at {clock(when or now)}, {settings.user_name}."
     if early:
         out += f" Careful, that was early: the next one wasn't allowed until {_clock(early, tz)}."
     return f"{out} {nxt}".strip()

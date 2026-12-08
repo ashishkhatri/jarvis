@@ -85,7 +85,7 @@ def test_memory_persists_across_restart(tmp_path):
 def test_key_facts_in_prompt(tmp_path):
     j, client = make(tmp_path, [[("remember", {"text": "User's name is Ash", "always": True})], "Noted.", "Hello Ash."])
     run(j.brain.respond("My name is Ash"))
-    run(j.brain.respond("Hi"))
+    run(j.brain.respond("How are you?"))
     assert "User's name is Ash" in client.requests[-1]["messages"][0]["content"]
 
 
@@ -226,11 +226,11 @@ def test_schedule_is_in_the_prompt(tmp_path):
 
 def test_system_prompt_stays_the_same_between_turns(tmp_path):
     j, client = make(tmp_path, ["One, sir.", "Two, sir."])
-    run(j.brain.respond("hello"))
-    run(j.brain.respond("what's on today?"))
+    run(j.brain.respond("How are you?"))
+    run(j.brain.respond("anything fun planned for the weekend?"))
     first, second = (r["messages"] for r in client.requests)
     assert first[0] == second[0]                       # cacheable prefix
-    assert second[1]["content"] == "hello"             # history is stored without the context block
+    assert second[1]["content"] == "How are you?"      # history is stored without the context block
     assert second[-1]["content"].startswith("<context>\n# Right now")
 
 
@@ -245,7 +245,7 @@ def test_truncation_warning(tmp_path, caplog):
 
     client.chat.completions.create = create_with_usage
     with caplog.at_level("WARNING"):
-        run(j.brain.respond("Hi"))
+        run(j.brain.respond("How are you?"))
     assert "context length" in caplog.text.lower()
 
 
@@ -274,7 +274,7 @@ def test_spoken_yes_approves_and_no_denies(tmp_path):
 def test_spoken_reply_with_markdown_is_redone(tmp_path):
     j, client = make(tmp_path, ["Your day:\n1. **Stand-up** (9:30)\n2. Lunch",
                                 "At nine thirty you have stand-up, then lunch."])
-    reply = run(j.brain.respond("my day?", channel="voice"))
+    reply = run(j.brain.respond("tell me about my day in detail", channel="voice"))
     assert reply == "At nine thirty you have stand-up, then lunch."
     assert "format check" in client.requests[-1]["messages"][-1]["content"]
 
@@ -371,7 +371,7 @@ def test_after_midnight_today_is_spelled_out(tmp_path, monkeypatch):
 
     j, client = make(tmp_path, ["Today, Wednesday, you have nothing scheduled, sir."])
     monkeypatch.setattr(brain_mod, "datetime", Fixed)
-    run(j.brain.respond("what does my schedule look like?"))
+    run(j.brain.respond("what have I got going on?"))
     sent = client.requests[0]["messages"][-1]["content"]
     assert "It's after midnight: today is Wednesday 2 December, and 'tomorrow' means Thursday 3 December" in sent
 

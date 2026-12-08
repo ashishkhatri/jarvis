@@ -246,7 +246,7 @@ def test_list_items_are_in_the_context_so_no_tool_call_is_needed(tmp_path):
     j, client = make(tmp_path, ["Milk, eggs and chicken, sir."])
     run(j.registry.get("add_to_list").run(j.context(), {"list": "Shopping", "items": ["milk", "eggs", "chicken"]}))
     run(j.registry.get("add_to_list").run(j.context(), {"list": "Hardware", "items": []}))
-    run(j.brain.respond("can you tell me my shopping list?"))
+    run(j.brain.respond("anything I still need from the shops?"))
     sent = client.requests[0]["messages"][-1]["content"]
     assert "- Shopping: milk, eggs, chicken" in sent and "- Hardware: empty" in sent
 

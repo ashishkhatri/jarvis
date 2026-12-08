@@ -174,7 +174,7 @@ def test_names_the_user_gives_are_kept_and_always_shown(tmp_path, ha):
     assert out.startswith("Saved: 'Back door'")
     run(name.run(j.context(), {"entity_id": "Binary_sensor.porch_door_sensor_intrusion", "name": "Front window"}))
     assert "There's no entity" in run(name.run(j.context(), {"entity_id": "binary_sensor.front_gate", "name": "x"}))
-    run(j.brain.respond("security check"))
+    run(j.brain.respond("check the doors for me"))
     sent = client.requests[0]["messages"][-1]["content"]
     assert "Your names for devices" in sent
     assert "- Back door = binary_sensor.back_door_sensor_intrusion: closed" in sent

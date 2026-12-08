@@ -138,7 +138,7 @@ def test_small_talk_and_scheduled_prompts_are_not_captured(tmp_path):
     j, client = make(tmp_path, ["Evening, sir.", "Here's your briefing, sir."])
 
     async def go():
-        await j.brain.respond("hey thanks")
+        await j.brain.respond("nice one")
         await j.brain.respond("[Morning briefing, not said by the user] Give the briefing.")
         await j.brain.notebook.wait()
 

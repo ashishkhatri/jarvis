@@ -506,6 +506,14 @@ class Brain:
                 self.memory.log(session, "tool", f"quick_command() -> {quick}")
                 self.memory.log(session, "assistant", quick)
                 return quick
+            from .direct import direct_reply
+
+            quick = await direct_reply(self, text, session)
+            if quick:  # common questions (weather, schedule, security...) answered from Jarvis's own data
+                log.info("Answered without the model: %r", quick)
+                self.memory.log(session, "tool", f"quick_command() -> {quick}")
+                self.memory.log(session, "assistant", quick)
+                return quick
             from .intents import is_good_morning
 
             # "Give me my briefing" any time; "good morning" once a morning.

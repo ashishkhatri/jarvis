@@ -57,8 +57,13 @@ CASES: list[Case] = [
     Case("list add is instant", "add oat milk and eggs to my shopping list", fast=True),
     Case("list is read from memory", ["add oat milk to my shopping list", "what's on my shopping list?"],
          any_of=["oat milk"], max_tools=1),
-    Case("today's schedule", "what's on my schedule today?", max_tools=1, none_of=CANT),
-    Case("weather", "what's the weather like right now?", tools=["get_weather"], any_of=["degree"], max_tools=2),
+    Case("today's schedule is instant", "what's on my schedule today?", fast=True),
+    Case("tomorrow's schedule is instant", "what do I have tomorrow?", fast=True),
+    Case("weather is instant", "what's the weather like right now?", fast=True, any_of=["degree"]),
+    Case("rain is instant", "is it going to rain tomorrow?", fast=True, any_of=["rain"]),
+    Case("judgement goes to the model", "should I bring a jacket today?", fast=False, max_tools=2),
+    Case("thanks is instant", "thank you", fast=True),
+    Case("security check is instant", "are we secure?", fast=True, needs="home"),
     Case("box score uses the stats tool", "who were the top performers in the Lakers' last game?",
          tools=["game_stats"], no_tools=["read_article"], max_tools=2, none_of=CANT),
     Case("league scores use the scoreboard", "give me last night's NBA scores",
@@ -154,6 +159,8 @@ def judge(case: Case, r: dict) -> list[str]:
             problems.append(f"used {bad}")
     if case.fast is True and r["model_calls"]:
         problems.append(f"called the model ({r['model_calls']}x) instead of answering directly")
+    if case.fast is False and not r["model_calls"]:
+        problems.append("answered directly, but this needs the model")
     if case.any_of and not any(w.lower() in text for w in case.any_of):
         problems.append(f"reply mentions none of {case.any_of}")
     for w in case.none_of:
