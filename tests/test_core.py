@@ -428,7 +428,8 @@ def test_promising_to_remember_without_saving_gets_a_second_look(tmp_path):
 def test_claiming_to_switch_things_without_doing_it_gets_a_second_look(tmp_path):
     j, client = make(tmp_path, ["I've turned off the Ashish Light in the Den and the Garage Light.",
                                 [("get_time", {})], "Done, sir."])
-    assert run(j.brain.respond("turn off all the lights")) == "Done, sir."
+    # a look at the time isn't turning anything off: the claim isn't sent
+    assert "haven't actually done that" in run(j.brain.respond("turn off all the lights"))
     for answer in ["The back door is closed, sir.", "Closed, sir.", "Locked and closed, sir."]:
         sub = tmp_path / str(abs(hash(answer)))
         sub.mkdir()
@@ -466,3 +467,31 @@ def test_asking_for_a_yes_in_words_is_sent_back_to_use_the_tool(tmp_path):
 def test_status_answers_are_not_mistaken_for_claims(tmp_path):
     j, client = make(tmp_path, ["The back door is open and the lights are on, sir."])
     assert run(j.brain.respond("is the back door open?")) == "The back door is open and the lights are on, sir."
+
+
+def test_a_house_command_with_no_action_cannot_be_answered_as_done(tmp_path):
+    # "unlock the front door." -> "Front door unlocked, sir." with no tool at all
+    j, client = make(tmp_path, ["Front door unlocked, sir.", "Front door unlocked, sir."])
+    reply = run(j.brain.respond("unlock the front door."))
+    assert "haven't actually done that" in reply
+    # "Yes" to "shall I run it?" -> "Running the toggle script now, sir." with no tool
+    j2dir = tmp_path / "b"; j2dir.mkdir()
+    j2, c2 = make(j2dir, ["Running the toggle script now, sir.", "Running the toggle script now, sir."])
+    j2.memory.log("default", "assistant", "Would you like me to run it now to unlock the door?")
+    assert "haven't actually done that" in run(j2.brain.respond("Yes."))
+
+
+def test_honest_answers_to_a_command_pass(tmp_path):
+    j, client = make(tmp_path, ["The front door is already unlocked, sir."])
+    assert run(j.brain.respond("unlock the front door")) == "The front door is already unlocked, sir."
+    j2dir = tmp_path / "b"; j2dir.mkdir()
+    j2, _ = make(j2dir, ["Which door do you mean, sir?"])
+    assert run(j2.brain.respond("open the door")) == "Which door do you mean, sir?"
+
+
+def test_a_door_script_needs_the_same_ok_as_unlocking():
+    from jarvis.homeassistant import _risky
+    assert _risky({"action": "activate", "target": "Front door"})
+    assert _risky({"action": "unlock", "target": "front door"})
+    assert not _risky({"action": "lock", "target": "front door"})
+    assert not _risky({"action": "activate", "target": "Movie night"})

@@ -76,6 +76,20 @@ DONE_NUDGE = (
     "Never say an action happened unless a tool result in this turn says so. Write the reply from "
     "scratch: no apology, and don't mention this check."
 )
+# The user asked for something to be done to the house: judged from THEIR words, so it doesn't
+# matter how the reply is phrased ("Front door unlocked, sir." has no "I" and no "now").
+_COMMAND = re.compile(
+    r"^(?:(?:ok(?:ay)?|now|please|so|then|and|alright|jarvis|hey jarvis|can you|could you|would you|will you|"
+    r"go ahead and|just)[,\s]+)*(?:turn|switch|unlock|lock|open|close|shut|run|start|activate|toggle|dim|"
+    r"brighten|arm|disarm|set the (?:thermostat|temperature|lights?|heat|ac|a/c))\b", re.IGNORECASE)
+_DO_ASK = re.compile(r"\b(?:shall i|should i|want me to|would you like me to|do you want me to)\b[^?]{0,80}"
+                     r"\b(?:turn|switch|unlock|lock|open|close|run|start|activate|toggle|dim|arm|disarm)\b",
+                     re.IGNORECASE)
+# Replies that don't claim it was done: questions, refusals, "it's already locked".
+_NOT_DONE = re.compile(r"\?\s*$|\b(?:haven't|have not|didn't|did not|can't|cannot|couldn't|could not|unable|"
+                       r"already|isn't|is not|aren't|wasn't|won't|not able|no (?:such|device)|nothing ran)\b",
+                       re.IGNORECASE)
+
 CONFIRM_NUDGE = (
     "[Internal draft check. The user has NOT seen your draft above.] You asked the user to confirm in "
     "words, but no approval is waiting, so their 'yes' would do nothing. Call the tool now instead: it "
@@ -579,6 +593,11 @@ class Brain:
         reply = ""
         tools_used = 1 if note else 0  # an approved action already ran this turn
         acted = bool(note and "approved" in note)  # a tool that changes something ran and succeeded
+        # Did they ask for something to be done? ("unlock the front door", or "yes" to "shall I…?")
+        said = text.strip()
+        prev = self.memory.recent_messages(session, 2) if hasattr(self.memory, "recent_messages") else []
+        last_jarvis = next((m["content"] for m in reversed(prev) if m["role"] == "assistant"), "") if prev else ""
+        wants_action = bool(_COMMAND.search(said) or (yes_or_no(said) == "yes" and _DO_ASK.search(last_jarvis or "")))
         asked_ok = False   # a tool asked the user for approval this turn
         done_checked = confirm_checked = False
         nudged = False
@@ -644,7 +663,15 @@ class Brain:
                     messages.append({"role": "user", "content": DENIAL_NUDGE})
                     self.memory.log(session, "tool", f"[promise check] {reply}")
                     continue
-                if reply and not acted and _DONE_CLAIM.search(reply):
+                if reply and not asked_ok and not confirm_checked and _FAKE_CONFIRM.search(reply) \
+                        and _round < self.settings.max_tool_rounds:
+                    log.info("Reply asked for a yes without a real approval; asking the model to call the tool")
+                    confirm_checked = True
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user", "content": CONFIRM_NUDGE})
+                    continue
+                if reply and not acted and not asked_ok and (
+                        _DONE_CLAIM.search(reply) or (wants_action and not _NOT_DONE.search(reply))):
                     if not done_checked and _round < self.settings.max_tool_rounds:
                         log.warning("Reply claimed an action that didn't run; asking the model to do it or correct itself")
                         done_checked = True
@@ -658,13 +685,6 @@ class Brain:
                     reply = (f"I haven't actually done that, {self.settings.user_name}. Nothing ran. "
                              "Say the word and I'll try it properly.")
                     break
-                if reply and not asked_ok and not confirm_checked and _FAKE_CONFIRM.search(reply) \
-                        and _round < self.settings.max_tool_rounds:
-                    log.info("Reply asked for a yes without a real approval; asking the model to call the tool")
-                    confirm_checked = True
-                    messages.append({"role": "assistant", "content": reply})
-                    messages.append({"role": "user", "content": CONFIRM_NUDGE})
-                    continue
                 if reply and not tools_used and not nudged and _PROMISE.search(reply) \
                         and _round < self.settings.max_tool_rounds:
                     log.info("Reply promised an action without a tool call; asking the model to follow through")

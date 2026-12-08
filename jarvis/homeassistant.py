@@ -281,7 +281,12 @@ def _risky(args: dict) -> bool:
     """Needs the user's OK: unlocking, or opening something that lets people in."""
     action = args.get("action")
     target = str(args.get("target", "")).lower()
-    return action == "unlock" or (action == "open" and any(w in target for w in RISKY_COVERS))
+    if action == "unlock" or (action == "open" and any(w in target for w in RISKY_COVERS)):
+        return True
+    # A script or scene for a door or lock (a 'toggle' script) can unlock it, so it needs the
+    # same OK as unlocking: otherwise naming a script 'Front door' would skip the approval.
+    return action in ("activate", "on", "toggle") and any(
+        w in target for w in ("lock", "door", "garage", "gate", "deadbolt"))
 
 
 def register_home_tools(registry, ha: HomeAssistant) -> None:
