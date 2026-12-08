@@ -86,3 +86,37 @@ def test_saying_its_noted_without_saving_isnt_sent(tmp_path):
     j, client = make(tmp_path, ["I've noted that, sir. I won't say it again.", "I've noted that, sir."])
     reply = run(j.brain.respond("if you say that again, I will delete you."))
     assert "haven't actually done that" in reply
+
+
+def test_a_deleted_shortcut_leaves_no_trace_for_the_model(tmp_path):
+    """From a real session: every lesson deleted, yet Jarvis kept quoting the phrase from the
+    conversation still in view, the tool calls that saved it, and notes."""
+    j, client = make(tmp_path, ["Okay, sir.", "Okay, sir."])
+    m = j.memory
+    lessons.add(m, "the user says 'dingo the didgeridoo'", "tell me if the home is secure")
+    m.log("room:web", "user", "when I say dingo the didgeridoo, tell me if the home is secure")
+    m.log("room:web", "tool", 'learn_lesson({"phrase": "dingo the didgeridoo"}) -> Learned lesson #1')
+    m.log("room:web", "assistant", "Not the right phrase, sir. Only 'dingo the didgeridoo' triggers it.")
+    m.add_note("The user's security phrase is Dingo the Didgeridoo.")
+    # still a shortcut: other words get an ordinary reply, and the phrase isn't in the prompt
+    run(j.brain.respond("Dingo me pup", session="room:web"))
+    assert "didgeridoo" not in str(client.requests[-1]["messages"]).lower()
+    # deleting it (as the app does) removes the note and clears the conversation from view
+    import time
+    from jarvis.web import WebService
+    WebService(j).delete_lesson(1)
+    time.sleep(1.1)  # the fresh start begins at the next second
+    assert not m.list_notes()
+    run(j.brain.respond("Dingo me didgeridoo", session="room:web"))
+    sent = str(client.requests[-1]["messages"]).lower()
+    assert "didgeridoo" not in sent.replace("dingo me didgeridoo", "") and "not the right phrase" not in sent
+
+
+def test_start_fresh_by_voice(tmp_path):
+    j, client = make(tmp_path, ["Hello, sir."])
+    j.memory.log("phone", "user", "something from before")
+    assert run(j.brain.respond("let's start fresh")).startswith("Fresh start, sir.")
+    import time
+    time.sleep(1.1)
+    run(j.brain.respond("how are you?"))
+    assert "something from before" not in str(client.requests[-1]["messages"])

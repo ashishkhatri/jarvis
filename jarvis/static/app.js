@@ -639,7 +639,8 @@ async function loadMore() {
     ${dev.names.map((d) => `<button class="item mem" data-dev="${esc(d.entity)}"><div class="what">${esc(d.name)}<div class="sub">${esc(d.entity)} · ${esc(d.state)}</div></div></button>`).join("") || `<div class="empty">No names yet. Tell Jarvis "the back door is binary_sensor.…", or add one here.</div>`}` : ""}
     <h2 class="section">Settings</h2>
     <div class="card"><p>Hands-free mode keeps this tab listening for “Hey Jarvis” and speaks reminders aloud. Turn it on with the button at the top.</p>
-      <div class="row"><button class="btn" id="sign-out">Sign out</button></div></div>
+      <p>Start fresh takes the conversation so far out of Jarvis's view (notes, lessons and calendar stay). You can also just say “start fresh”.</p>
+      <div class="row"><button class="btn" id="fresh-start">Start fresh</button> <button class="btn" id="sign-out">Sign out</button></div></div>
     <div class="version">Jarvis ${esc(loadedVersion || "")}</div>`;
   const refresh = () => loadMore();
   $$("[data-approval]", page).forEach((c) => {
@@ -656,6 +657,7 @@ async function loadMore() {
   $$("[data-fact]", page).forEach((b) => (b.onclick = () => memorySheet("facts", mem.facts.find((f) => f.id === Number(b.dataset.fact)), refresh)));
   $$("[data-note]", page).forEach((b) => (b.onclick = () => memorySheet("notes", mem.notes.find((n) => n.id === Number(b.dataset.note)), refresh)));
   $("#note-search").onsubmit = (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); };
+  $("#fresh-start").onclick = async () => { await post("/api/fresh-start"); toast("Fresh start: the conversation so far is out of view"); };
   $("#sign-out").onclick = async () => { await post("/api/logout"); handsFree.stop(); showLogin(); };
   $("#add-source").onclick = () => sourceSheet(null, src.sections, refresh);
   $$("[data-src]", page).forEach((b) => (b.onclick = () => sourceSheet(src.sources.find((s) => s.id === Number(b.dataset.src)), src.sections, refresh)));

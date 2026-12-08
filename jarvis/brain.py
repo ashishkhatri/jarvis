@@ -350,7 +350,7 @@ class Brain:
     def build_messages(self, text: str, session: str, channel: str, related: str | None = None,
                        home: str | None = None) -> list[dict]:
         messages = [{"role": "system", "content": self.build_system_prompt(channel)}]
-        cutoff = max(self.started, datetime.now(timezone.utc) - timedelta(minutes=30))
+        cutoff = max(self.started, self.fresh_start(), datetime.now(timezone.utc) - timedelta(minutes=30))
         since = cutoff.isoformat(timespec="seconds")
         # One conversation, whichever device it happens on: what was just said on the phone
         # is still in view when the user carries on in a room.
@@ -367,7 +367,28 @@ class Brain:
             context += ("\n\n# What you looked up or did in this conversation (results included; "
                         "this is what your earlier replies were based on)\n" + done)
         messages.append({"role": "user", "content": f"<context>\n{context}\n</context>\n\n{text}"})
+        # Shortcut phrases (current or deleted) never reach the model, wherever they turn up:
+        # the conversation so far, notes, what was done, earlier conversations.
+        from .lessons import private_phrases, scrub
+
+        phrases = private_phrases(self.memory)
+        if phrases:
+            for m in messages[1:]:
+                if isinstance(m.get("content"), str):
+                    m["content"] = scrub(m["content"], phrases)
         return messages
+
+    def fresh_start(self) -> datetime:
+        """When the user last asked for a clean slate: nothing said before it is in view."""
+        raw = self.memory.get("fresh_start")
+        try:
+            return datetime.fromisoformat(raw) if raw else self.started
+        except ValueError:
+            return self.started
+
+    def start_fresh(self) -> None:
+        # Times are stored to the second: start just after this one, so the request itself is out of view too.
+        self.memory.put("fresh_start", (datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat(timespec="seconds"))
 
     def _recent_actions(self, session: str, since: str, limit: int = 12) -> str:
         """The tool calls and results behind recent replies, which the chat history leaves out."""
@@ -537,9 +558,13 @@ class Brain:
             found = await self.notebook.search(text, limit=3, strict=True)
             related = "\n".join(f"- #{n['id']}: {n['text']}" for n in found)
             # Earlier conversations about the same thing, from before what's already in view.
-            window = max(self.started, datetime.now(timezone.utc) - timedelta(minutes=30))
+            window = max(self.started, self.fresh_start(), datetime.now(timezone.utc) - timedelta(minutes=30))
             talks = await self.notebook.search_conversations(
                 text, limit=2, before=window.isoformat(timespec="seconds"), strict=True)
+            from .lessons import _phrase_pattern, private_phrases
+
+            hidden = [_phrase_pattern(p) for p in private_phrases(self.memory)]
+            talks = [x for x in talks if not any(h.search(self.notebook.describe(x)) for h in hidden)]
             if talks:
                 related += ("\n" if related else "") + "Earlier conversations:\n" + "\n".join(
                     f"- {self.notebook.describe(x)}" for x in talks)

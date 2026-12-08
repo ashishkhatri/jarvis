@@ -85,7 +85,7 @@ script", "don't read the whole forecast, just the high", "stop calling the den t
 Record each as lesson with when (the situation it applies to, e.g. "the user asks for NBA stats",
 or "always") and do (what Jarvis should do, as an instruction to himself). Only real corrections
 or standing instructions, not one-off requests. For a spoken shortcut ("when I say X, do Y"), put
-the exact words X in phrase. Skip it if Jarvis already saved it (the reply
+the exact words X in phrase, and never put such a phrase (or a password or code word) in a note. Skip it if Jarvis already saved it (the reply
 says so) or an existing lesson already says it. If the user says a lesson is wrong or no longer
 wanted, record lesson_drop with its id. Current lessons:
 {lessons}

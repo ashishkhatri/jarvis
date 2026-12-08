@@ -18,6 +18,7 @@ whatever a lesson says.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 from datetime import datetime, timezone
@@ -139,12 +140,41 @@ def update(memory, lesson_id: int, situation: str | None = None, lesson: str | N
 
 
 def delete(memory, lesson_id: int) -> bool:
+    """Remove a lesson. A deleted shortcut phrase stays private: it's still kept out of
+    everything sent to the model, and notes that mention it are deleted."""
     ensure_schema(memory)
-    if not memory._query("SELECT 1 FROM lessons WHERE id=?", (lesson_id,)):
+    row = memory._query("SELECT * FROM lessons WHERE id=?", (lesson_id,))
+    if not row:
         return False
+    phrase = dict(row[0]).get("phrase")
     memory._exec("DELETE FROM lessons WHERE id=?", (lesson_id,))
     memory._exec("DELETE FROM lesson_vectors WHERE lesson_id=?", (lesson_id,))
+    if phrase:
+        gone = set(json.loads(memory.get("forgotten_phrases") or "[]")) | {phrase}
+        memory.put("forgotten_phrases", json.dumps(sorted(gone)))
+        pat = _phrase_pattern(phrase)
+        for n in memory.list_notes(limit=5000):
+            if pat.search(n["text"]):
+                memory.delete_note(n["id"])
     return True
+
+
+def private_phrases(memory) -> list[str]:
+    """Shortcut phrases, current and deleted: never shown to the model."""
+    ensure_schema(memory)
+    live = [r["phrase"] for r in memory._query("SELECT phrase FROM lessons WHERE phrase IS NOT NULL")]
+    return sorted(set(live) | set(json.loads(memory.get("forgotten_phrases") or "[]")), key=len, reverse=True)
+
+
+def _phrase_pattern(phrase: str) -> re.Pattern:
+    words = [re.escape(w) for w in re.findall(r"[A-Za-z0-9']+", phrase)]
+    return re.compile(r"\b" + r"[\s,.!?\"'“”‘’-]+".join(words) + r"\b", re.IGNORECASE)
+
+
+def scrub(text: str, phrases: list[str]) -> str:
+    for p in phrases:
+        text = _phrase_pattern(p).sub("[private phrase]", text)
+    return text
 
 
 def _text(row: dict) -> str:

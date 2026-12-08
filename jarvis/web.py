@@ -410,6 +410,11 @@ class WebService:
         from .lessons import delete
 
         need(delete(self.m, lid), "That lesson no longer exists.", 404)
+        # The conversation where it was taught would teach it again by example: clear it from view.
+        self.j.brain.start_fresh()
+
+    def start_fresh(self) -> None:
+        self.j.brain.start_fresh()
 
     def delete_interest(self, iid: int) -> None:
         need(self.m._exec("DELETE FROM interests WHERE id=?", (iid,)).rowcount, "That interest no longer exists.", 404)
@@ -945,6 +950,9 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
     async def source_preview(req, p):
         return await svc.preview_source(p["id"])
 
+    async def fresh(req, p):
+        svc.start_fresh()
+
     async def lessons_list(req, p):
         return {"lessons": svc.lessons()}
 
@@ -1185,6 +1193,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/sources/{id:int}", E(source_update), methods=["PUT"]),
         Route("/api/sources/{id:int}", E(source_delete), methods=["DELETE"]),
         Route("/api/sources/{id:int}/preview", E(source_preview), methods=["GET"]),
+        Route("/api/fresh-start", E(fresh), methods=["POST"]),
         Route("/api/lessons", E(lessons_list), methods=["GET"]),
         Route("/api/lessons", E(lesson_create), methods=["POST"]),
         Route("/api/lessons/{id:int}", E(lesson_update), methods=["PUT"]),

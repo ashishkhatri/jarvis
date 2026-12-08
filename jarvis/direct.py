@@ -56,6 +56,8 @@ TRACKER_DUE = _c(r"when (?:is|are|can i give|can (?:she|he|they) (?:have|get)|sh
                  r"is the next|'s the next) (?P<what>.+?)(?:'s)?(?: next)?(?: (?:dose|one))?(?: due| next| again)?")
 TRACKER_LAST = _c(r"when did (?:i|we) last (?:give|do|change|feed|water) (?P<what>.+)|"
                   r"when was (?P<what2>.+?) last (?:given|done|changed|fed|watered|logged)")
+FRESH = _c(r"(?:let's |can we |please )?(?:start (?:fresh|over|again|a new conversation)|new conversation|"
+           r"(?:forget|clear|wipe) (?:this|our|the) (?:conversation|chat)(?: so far)?|clean slate)")
 LIST_READ = _c(r"what(?:'s| is| do i have) on (?:my |the |our )?(?P<list>[\w' -]+?) list|"
                r"(?:read|show|tell) me (?:my |the |our )?(?P<list2>[\w' -]+?) list")
 
@@ -73,6 +75,10 @@ async def direct_reply(brain, text: str, session: str) -> str | None:
         return f"Yes, {name}?"
     if THANKS.match(core) or (not core and re.search(r"\bthank", low)):
         return f"You're welcome, {name}."
+    if FRESH.match(core):
+        brain.start_fresh()
+        return (f"Fresh start, {name}. What we've said so far is out of view now; "
+                "your notes, lessons and calendar are untouched.")
 
     try:
         if WEATHER.match(core):
