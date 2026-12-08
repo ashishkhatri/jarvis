@@ -324,3 +324,18 @@ def test_history_search_jump_filter_and_actions(tmp_path):
     today = c.get("/api/history?day=2000-01-01").json()
     assert today["target"] == hits[0]["id"]          # first message on or after that day
     assert c.get("/api/history?q=x").status_code == 400
+
+
+def test_action_tags_say_what_really_happened():
+    from jarvis.web import _action
+    asked = _action('control_home({"action": "unlock", "target": "front door"}) -> Approval #7 requested. The action '
+                    'has NOT been done yet.')
+    assert asked["label"] == "Asked your OK: unlock front door"
+    done = _action('control_home({"action": "off", "target": "kitchen lights"}) -> Done: Kitchen lights off.')
+    assert done["label"] == "Turned off kitchen lights"
+    failed = _action('control_home({"action": "on", "target": "porch"}) -> No device matches "porch".')
+    assert failed["label"].endswith("(failed)")
+    assert _action("[approval #7 approved] Done: Front door unlocked.")["label"] == "Approved and done"
+    assert _action("[approval #7 approved] Error: lock unavailable")["label"] == "Approved, but it failed"
+    assert _action("[action check] withheld: The door is unlocked now.")["label"] == "Stopped a false 'done'"
+    assert _action("[action check] The door is unlocked now.") is None

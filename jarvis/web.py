@@ -18,6 +18,7 @@ import hashlib
 import hmac
 import io
 import json
+import re
 import logging
 import secrets
 import time
@@ -92,8 +93,14 @@ def _action(line: str) -> dict | None:
             label = "Memory"
         return {"label": label, "detail": body.split(": ", 1)[-1]}
     if line.startswith("[approval"):
-        return {"label": "Approved" if "approved" in line[:40] else "Denied", "detail": line}
-    if line.startswith("[promise check]"):
+        if "approved" not in line[:40]:
+            return {"label": "Denied", "detail": line}
+        result = line.split("] ", 1)[-1]
+        failed = _FAILED_RESULT.search(result[:300])
+        return {"label": "Approved, but it failed" if failed else "Approved and done", "detail": line}
+    if line.startswith("[action check] withheld"):
+        return {"label": "Stopped a false 'done'", "detail": line.split(": ", 1)[-1]}
+    if line.startswith(("[promise check]", "[action check]")):
         return None
     if line.startswith("quick_command() -> "):
         return {"label": "Done without the model", "detail": line[19:]}
@@ -104,11 +111,25 @@ def _action(line: str) -> dict | None:
         parsed = json.loads(args or "{}")
     except ValueError:
         parsed = {}
+    if result.startswith("Approval #"):  # the tool only asked; nothing happened yet
+        what = " ".join(str(parsed.get(k, "")) for k in ("action", "target") if parsed.get(k)) or name
+        return {"label": f"Asked your OK: {what}", "detail": f"{name}({args})\n→ {result}"}
+    if _FAILED_RESULT.search(result[:300]):
+        label = f"{label} (failed)"
+    elif name == "control_home" and parsed.get("action") and parsed.get("target"):
+        verb = {"on": "Turned on", "off": "Turned off", "lock": "Locked", "unlock": "Unlocked", "open": "Opened",
+                "close": "Closed", "activate": "Ran", "toggle": "Toggled"}.get(parsed["action"])
+        if verb:
+            label = f"{verb} {parsed['target']}"
     if name == "log_event" and parsed.get("name"):
         label = f"Logged {parsed['name']}"
     elif name in ("add_to_list", "check_off", "remove_from_list") and parsed.get("list"):
         label = f"{label.removesuffix(' a list')} {parsed['list']} list".replace("Ticked off ", "Ticked off on ")
     return {"label": label, "detail": f"{name}({args})\n→ {result}"}
+
+
+_FAILED_RESULT = re.compile(r"^\s*(?:error|failed)|\b(?:can't|cannot|couldn't|could not|failed|no device|"
+                            r"not found|isn't available|unavailable)\b", re.IGNORECASE)
 
 
 def _source(session: str) -> str:
