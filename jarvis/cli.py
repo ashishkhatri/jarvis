@@ -572,6 +572,18 @@ def _facts(args) -> None:
         print(f"#{f['id']}: {f['text']}")
 
 
+def _eval(args) -> None:
+    import asyncio
+
+    from .config import load_settings
+    from .evals import previous_run, run, summary
+
+    s = load_settings()
+    print("Running behavior checks against the real model, in a sandbox copy (nothing real changes)...\n")
+    report = asyncio.run(run(s, only=args.only, include_slow=args.all))
+    print(summary(report, previous_run(s, report["at"]) if args.compare or True else None))
+
+
 def _prompt_size(args) -> None:
     """What one turn sends to the model, section by section."""
     import asyncio
@@ -769,6 +781,12 @@ def main() -> None:
     ic.add_argument("path", nargs="?", help="File to import (default: newest export in the Jarvis folder)")
     ic.add_argument("--remove", metavar="CALENDAR", help="Delete every event from this calendar instead")
     ic.set_defaults(func=_import_calendar)
+
+    ev = sub.add_parser("eval", help="Behavior checks: real questions against the real model, in a sandbox")
+    ev.add_argument("--only", default="", help="run only cases whose name contains this")
+    ev.add_argument("--all", action="store_true", help="include slow cases (the full briefing)")
+    ev.add_argument("--compare", action="store_true", help="compare with the previous run (always shown)")
+    ev.set_defaults(func=_eval)
 
     ps = sub.add_parser("prompt-size", help="Show what one turn sends to the model, by section")
     ps.add_argument("question", nargs="?", default="what time is it?")
