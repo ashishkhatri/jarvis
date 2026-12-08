@@ -91,7 +91,7 @@ def load_cases(data_dir: Path) -> list[Case]:
     return cases
 
 
-def sandbox(settings):
+def sandbox(settings, memory_pass: bool = True):
     """A Jarvis built on a copy of the real database, with outside effects switched off."""
     from .app import build
 
@@ -107,6 +107,8 @@ def sandbox(settings):
         if (Path(settings.data_dir) / name).exists():
             shutil.copy(Path(settings.data_dir) / name, tmp / name)
     s = replace(settings, data_dir=tmp, ntfy_url="", llm_trace=False)  # the database lives in data_dir
+    if not memory_pass:
+        s = replace(s, auto_memory=False)
     j = build(s)
     for name in DRY_RUN:
         tool = j.registry._tools.get(name)
@@ -168,8 +170,8 @@ def judge(case: Case, r: dict) -> list[str]:
     return problems
 
 
-async def run(settings, only: str = "", include_slow: bool = False) -> dict:
-    j, tmp = sandbox(settings)
+async def run(settings, only: str = "", include_slow: bool = False, memory_pass: bool = True) -> dict:
+    j, tmp = sandbox(settings, memory_pass)
     home = bool(getattr(j.brain, "home", None) and j.brain.home.enabled)
     results = []
     try:
@@ -181,6 +183,8 @@ async def run(settings, only: str = "", include_slow: bool = False) -> dict:
             if "slow" in case.tags and not include_slow and not only:
                 continue
             r = await run_case(j, case)
+            if j.brain.notebook:  # let the memory pass finish, as it would between real messages
+                await j.brain.notebook.wait()
             r["problems"] = judge(case, r)
             results.append(r)
             yield_line(r)

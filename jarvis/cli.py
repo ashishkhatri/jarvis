@@ -580,7 +580,7 @@ def _eval(args) -> None:
 
     s = load_settings()
     print("Running behavior checks against the real model, in a sandbox copy (nothing real changes)...\n")
-    report = asyncio.run(run(s, only=args.only, include_slow=args.all))
+    report = asyncio.run(run(s, only=args.only, include_slow=args.all, memory_pass=not args.no_memory_pass))
     print(summary(report, previous_run(s, report["at"]) if args.compare or True else None))
 
 
@@ -593,7 +593,8 @@ def _prompt_size(args) -> None:
     from .app import build
 
     j = build()
-    messages = asyncio.run(j.brain.prepare_messages(args.question, "room:web", args.channel))
+    loop = asyncio.new_event_loop()  # one loop for both calls: the model client is tied to it
+    messages = loop.run_until_complete(j.brain.prepare_messages(args.question, "room:web", args.channel))
     tools = j.registry.schemas()
     est = lambda chars: chars / 3.6  # rough tokens; the true total comes from the model below
 
@@ -624,7 +625,7 @@ def _prompt_size(args) -> None:
     print("\nLargest tool definitions: " + ", ".join(
         f"{t['function']['name']} ({est(len(_json.dumps(t))):.0f})" for t in biggest))
     try:  # the real count, from the model itself
-        resp = asyncio.run(j.brain.client.chat.completions.create(
+        resp = loop.run_until_complete(j.brain.client.chat.completions.create(
             model=j.settings.llm_model, messages=messages, tools=tools, max_tokens=1))
         print(f"\nThe model counts {resp.usage.prompt_tokens} prompt tokens.")
     except Exception as exc:
@@ -786,6 +787,7 @@ def main() -> None:
     ev.add_argument("--only", default="", help="run only cases whose name contains this")
     ev.add_argument("--all", action="store_true", help="include slow cases (the full briefing)")
     ev.add_argument("--compare", action="store_true", help="compare with the previous run (always shown)")
+    ev.add_argument("--no-memory-pass", action="store_true", help="skip the after-reply memory step")
     ev.set_defaults(func=_eval)
 
     ps = sub.add_parser("prompt-size", help="Show what one turn sends to the model, by section")
