@@ -572,6 +572,45 @@ def _facts(args) -> None:
         print(f"#{f['id']}: {f['text']}")
 
 
+def _common(args) -> None:
+    """What the user asks most, and what each kind of question took (direct, or which tools)."""
+    import re as _re
+    from collections import Counter, defaultdict
+    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
+
+    from .config import load_settings
+    from .memory import Memory
+
+    s = load_settings()
+    m = Memory(s.db_path)
+    since = (_dt.now(_tz.utc) - _td(days=args.days)).isoformat(timespec="seconds")
+    rows = m._query("SELECT session, role, content FROM messages WHERE created >= ? AND session NOT IN "
+                    "('selftest','bench','eval') ORDER BY id", (since,))
+    turns, cur = [], None
+    for r in rows:
+        if r["role"] == "user":
+            cur = {"say": r["content"], "tools": []}
+            turns.append(cur)
+        elif r["role"] == "tool" and cur is not None:
+            c = r["content"]
+            if c.startswith("quick_command()"):
+                cur["tools"].append("DIRECT")
+            elif not c.startswith(("[promise check]", "[memory]", "[approval")):
+                name = _re.match(r"(\w+)\(", c)
+                if name:
+                    cur["tools"].append(name.group(1))
+    groups = defaultdict(list)
+    for t in turns:
+        key = "answered directly (no model)" if "DIRECT" in t["tools"] else (
+            " + ".join(dict.fromkeys(t["tools"])) or "model only, no tools")
+        groups[key].append(t["say"])
+    print(f"{len(turns)} things you said in the last {args.days} days, by what answering them took:\n")
+    for key, says in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        print(f"{len(says):4}  {key}")
+        for say, n in Counter(" ".join(x.split())[:90] for x in says).most_common(args.examples):
+            print(f"        {'(' + str(n) + 'x) ' if n > 1 else ''}{say}")
+
+
 def _eval(args) -> None:
     import asyncio
 
@@ -799,6 +838,11 @@ def main() -> None:
     ic.add_argument("path", nargs="?", help="File to import (default: newest export in the Jarvis folder)")
     ic.add_argument("--remove", metavar="CALENDAR", help="Delete every event from this calendar instead")
     ic.set_defaults(func=_import_calendar)
+
+    cm = sub.add_parser("common", help="What you ask most, and what answering it took")
+    cm.add_argument("--days", type=int, default=30)
+    cm.add_argument("--examples", type=int, default=6, help="examples per kind (default 6)")
+    cm.set_defaults(func=_common)
 
     ev = sub.add_parser("eval", help="Behavior checks: real questions against the real model, in a sandbox")
     ev.add_argument("--only", default="", help="run only cases whose name contains this")
