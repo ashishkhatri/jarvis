@@ -630,6 +630,23 @@ def _prompt_size(args) -> None:
         print(f"\nThe model counts {resp.usage.prompt_tokens} prompt tokens.")
     except Exception as exc:
         print(f"\n(Couldn't ask the model for the exact count: {exc})")
+    if args.cache_test:
+        import time as _t
+
+        def timed(msgs):
+            t0 = _t.monotonic()
+            loop.run_until_complete(j.brain.client.chat.completions.create(
+                model=j.settings.llm_model, messages=msgs, tools=tools, max_tokens=1))
+            return _t.monotonic() - t0
+
+        other = loop.run_until_complete(j.brain.prepare_messages("what's on my shopping list?", "room:web",
+                                                                 args.channel))
+        system_only = [messages[0], {"role": "user", "content": "hi"}]
+        print("\nPrompt reuse test (each is one model call, 1 token of reply):")
+        print(f"  1. the whole prompt:                         {timed(messages):.2f} s")
+        print(f"  2. exactly the same again:                   {timed(messages):.2f} s  (fast = reuse works)")
+        print(f"  3. same rules and tools, different question: {timed(other):.2f} s  (fast = shared start reused)")
+        print(f"  4. same rules and tools, almost no context:  {timed(system_only):.2f} s")
     if args.show:
         print("\n" + "=" * 60)
         for m in messages:
@@ -795,6 +812,7 @@ def main() -> None:
     ps.add_argument("--channel", default="voice", choices=["voice", "text"])
     ps.add_argument("--sort", action="store_true", help="largest sections first")
     ps.add_argument("--show", action="store_true", help="print the whole prompt too")
+    ps.add_argument("--cache-test", action="store_true", help="time whether the model reuses the prompt's start")
     ps.set_defaults(func=_prompt_size)
 
     sc = sub.add_parser("speak-check", help="Show how recent replies would be spoken")
