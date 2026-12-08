@@ -83,7 +83,10 @@ DONE_NUDGE = (
 _COMMAND = re.compile(
     r"^(?:(?:ok(?:ay)?|now|please|so|then|and|alright|jarvis|hey jarvis|can you|could you|would you|will you|"
     r"go ahead and|just)[,\s]+)*(?:turn|switch|unlock|lock|open|close|shut|run|start|activate|toggle|dim|"
-    r"brighten|arm|disarm|set the (?:thermostat|temperature|lights?|heat|ac|a/c))\b", re.IGNORECASE)
+    r"brighten|arm|disarm|set the (?:thermostat|temperature|lights?|heat|ac|a/c))\b"
+    # ...but running a check is a look, not a change: "run the security check" is answered by reading
+    r"(?!\s+(?:a |the |an |my )?(?:quick |full )?(?:security |safety |house |home )?"
+    r"(?:check|scan|report|status|test|diagnostic)s?\b)", re.IGNORECASE)
 _DO_ASK = re.compile(r"\b(?:shall i|should i|want me to|would you like me to|do you want me to)\b[^?]{0,80}"
                      r"\b(?:turn|switch|unlock|lock|open|close|run|start|activate|toggle|dim|arm|disarm)\b",
                      re.IGNORECASE)

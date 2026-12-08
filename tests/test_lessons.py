@@ -162,3 +162,21 @@ def test_the_teaching_exchange_is_out_of_view(tmp_path):
     sent = str(client.requests[-1]["messages"]).lower()
     assert "didgeridoo" not in sent and "private phrase" not in sent
     assert "say the words" not in sent and "security check and tell me" not in sent
+
+
+def test_shortcut_for_a_security_check_isnt_mistaken_for_an_action(tmp_path):
+    """4:46: the shortcut became 'run the security check and tell me'; 'run' was taken for a command
+    to change something, and a true 'All secure' was withheld as a false 'done'."""
+    from jarvis.brain import _COMMAND
+    assert not _COMMAND.search("run the security check and tell me")
+    assert _COMMAND.search("run the toggle script") and _COMMAND.search("unlock the front door")
+    j, client = make(tmp_path, ["All secure, sir."])
+    lessons.add(j.memory, "the user says dingo me didgeridoo", "run the security check and tell me",
+                phrase="dingo me didgeridoo")
+    lessons.add(j.memory, "the user asks for a security check", "only say what's insecure, or that all is secure")
+    assert run(j.brain.respond("Dingo me didgeridoo")) == "All secure, sir."
+
+
+def test_without_a_style_lesson_the_shortcut_gets_the_instant_answer(tmp_path):
+    from jarvis.direct import SECURE
+    assert SECURE.match("run the security check and tell me")

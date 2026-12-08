@@ -51,7 +51,8 @@ SECURE = _c(r"(?:are we |is (?:the |my )?(?:house|home) (?:all )?)(?:secure|lock
             r"(?:are )?(?:any|there any) (?:doors|windows|doors or windows) (?:open|unlocked)|"
             r"(?:is )?anything (?:open|unlocked)|"
             r"(?:tell me |check |let me know )?(?:if|whether) (?:the |my )?(?:house|home) is (?:secure|locked(?: up)?|safe)|"
-            r"(?:check|run a check on) (?:the |my )?(?:house|home)(?:'s)? security")
+            r"(?:check|run a check on) (?:the |my )?(?:house|home)(?:'s)? security|"
+            r"(?:run|do|give me) (?:a |the )?(?:quick )?(?:security|safety) check(?: (?:and|then) (?:tell|let) me(?: know)?)?")
 TRACKER_DUE = _c(r"when (?:is|are|can i give|can (?:she|he|they) (?:have|get)|should i give|do i give|"
                  r"is the next|'s the next) (?P<what>.+?)(?:'s)?(?: next)?(?: (?:dose|one))?(?: due| next| again)?")
 TRACKER_LAST = _c(r"when did (?:i|we) last (?:give|do|change|feed|water) (?P<what>.+)|"
