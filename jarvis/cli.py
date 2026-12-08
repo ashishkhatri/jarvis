@@ -572,6 +572,57 @@ def _facts(args) -> None:
         print(f"#{f['id']}: {f['text']}")
 
 
+def _prompt_size(args) -> None:
+    """What one turn sends to the model, section by section."""
+    import asyncio
+    import json as _json
+    import re as _re
+
+    from .app import build
+
+    j = build()
+    messages = asyncio.run(j.brain.prepare_messages(args.question, "room:web", args.channel))
+    tools = j.registry.schemas()
+    est = lambda chars: chars / 3.6  # rough tokens; the true total comes from the model below
+
+    def sections(text: str, title: str) -> list[tuple[str, int]]:
+        parts = _re.split(r"\n(?=# )", text)
+        out = []
+        for i, part in enumerate(parts):
+            head = part.splitlines()[0][:60] if part.strip() else "(empty)"
+            out.append((head if part.startswith("# ") or i else f"{title}: start", len(part)))
+        return out
+
+    rows: list[tuple[str, int]] = []
+    rows += [("SYSTEM " + h, c) for h, c in sections(messages[0]["content"], "persona")]
+    tool_chars = len(_json.dumps(tools))
+    rows.append((f"TOOLS: {len(tools)} tool definitions", tool_chars))
+    history = messages[1:-1]
+    rows.append((f"HISTORY: {len(history)} earlier messages (last 30 min)", sum(len(m["content"] or "") for m in history)))
+    last = messages[-1]["content"]
+    ctx_text = last.split("</context>")[0].replace("<context>", "")
+    rows += [("CONTEXT " + h, c) for h, c in sections(ctx_text, "context")]
+    rows.append(("YOUR MESSAGE", len(last.split("</context>")[-1])))
+    total = sum(c for _, c in rows)
+    print(f"Prompt for {args.question!r} ({args.channel}):\n")
+    for name, chars in sorted(rows, key=lambda r: -r[1]) if args.sort else rows:
+        print(f"  {est(chars):7.0f} tokens  {100 * chars / total:4.1f}%  {name}")
+    print(f"  {'-' * 7}\n  {est(total):7.0f} tokens estimated")
+    biggest = sorted(tools, key=lambda t: -len(_json.dumps(t)))[:8]
+    print("\nLargest tool definitions: " + ", ".join(
+        f"{t['function']['name']} ({est(len(_json.dumps(t))):.0f})" for t in biggest))
+    try:  # the real count, from the model itself
+        resp = asyncio.run(j.brain.client.chat.completions.create(
+            model=j.settings.llm_model, messages=messages, tools=tools, max_tokens=1))
+        print(f"\nThe model counts {resp.usage.prompt_tokens} prompt tokens.")
+    except Exception as exc:
+        print(f"\n(Couldn't ask the model for the exact count: {exc})")
+    if args.show:
+        print("\n" + "=" * 60)
+        for m in messages:
+            print(f"--- {m['role'].upper()} ---\n{m['content']}\n")
+
+
 def _speak_check(args) -> None:
     """Jarvis's real replies, and exactly how each would be said."""
     import re as _re
@@ -718,6 +769,13 @@ def main() -> None:
     ic.add_argument("path", nargs="?", help="File to import (default: newest export in the Jarvis folder)")
     ic.add_argument("--remove", metavar="CALENDAR", help="Delete every event from this calendar instead")
     ic.set_defaults(func=_import_calendar)
+
+    ps = sub.add_parser("prompt-size", help="Show what one turn sends to the model, by section")
+    ps.add_argument("question", nargs="?", default="what time is it?")
+    ps.add_argument("--channel", default="voice", choices=["voice", "text"])
+    ps.add_argument("--sort", action="store_true", help="largest sections first")
+    ps.add_argument("--show", action="store_true", help="print the whole prompt too")
+    ps.set_defaults(func=_prompt_size)
 
     sc = sub.add_parser("speak-check", help="Show how recent replies would be spoken")
     sc.add_argument("--last", type=int, default=40, help="how many replies (default 40)")

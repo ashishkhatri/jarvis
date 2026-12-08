@@ -458,15 +458,9 @@ class Brain:
                          time.monotonic() - started, model, len(t["model"]),
                          ", ".join(f"{x:.1f} s" for x, _ in t["model"]), tools)
 
-    async def _respond(self, text: str, session: str, channel: str, notify) -> str:
-        self._max_tokens = self.settings.briefing_max_tokens if text.startswith("[Morning briefing") else None
-        text = text.strip()
-        if not text:
-            return ""
-        ctx = ToolContext(memory=self.memory, settings=self.settings, session=session, channel=channel,
-                          extras={"notebook": self.notebook} if self.notebook else {})
-        if notify:
-            ctx.extras["notify"] = notify
+    async def prepare_messages(self, text: str, session: str, channel: str) -> list[dict]:
+        """Everything sent to the model for this message: the system prompt, recent
+        conversation, and the <context> block (notes, the house, the briefing, what was done)."""
         related = None
         if self.notebook:
             found = await self.notebook.search(text, limit=3, strict=True)
@@ -487,7 +481,18 @@ class Brain:
         recent = self.briefing.recent_for_context() if self.briefing else None
         if recent:
             home = (home + "\n\n# " if home else "") + recent
-        messages = self.build_messages(text, session, channel, related, home)
+        return self.build_messages(text, session, channel, related, home)
+
+    async def _respond(self, text: str, session: str, channel: str, notify) -> str:
+        self._max_tokens = self.settings.briefing_max_tokens if text.startswith("[Morning briefing") else None
+        text = text.strip()
+        if not text:
+            return ""
+        ctx = ToolContext(memory=self.memory, settings=self.settings, session=session, channel=channel,
+                          extras={"notebook": self.notebook} if self.notebook else {})
+        if notify:
+            ctx.extras["notify"] = notify
+        messages = await self.prepare_messages(text, session, channel)
         self.memory.log(session, "user", text)
         note = await self._answer_approval(text, session, ctx)
         if note:
