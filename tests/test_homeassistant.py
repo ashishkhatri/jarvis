@@ -289,3 +289,29 @@ def test_jarvis_cant_say_done_when_the_device_didnt_change(tmp_path, ha, monkeyp
                                       "The lamp is off now, sir.", "The lamp is off now, sir."])
     reply = asyncio.run(j.brain.respond("turn off the living room lamp"))
     assert "haven't actually done that" in reply
+
+
+def test_unlock_means_running_the_users_door_script(tmp_path, ha, monkeypatch):
+    # "When I say unlock the front door, run the toggle script": the script is named 'Front door'.
+    monkeypatch.setattr(hamod, "VERIFY_SECONDS", 1.0)
+    ha.states.append({"entity_id": "script.lock_toggle", "state": "off",
+                      "attributes": {"friendly_name": "Lock toggle", "last_triggered": "2026-12-08T20:00:00"}})
+    real = ha._apply
+    def apply(svc, body):  # the script flips the lock, like the real one
+        real(svc, body)
+        if svc == "script/turn_on":
+            lock = next(s for s in ha.states if s["entity_id"] == "lock.front_door")
+            lock["state"] = "unlocked" if lock["state"] == "locked" else "locked"
+    ha._apply = apply
+    j, _ = setup_home(tmp_path)
+    tool = j.registry.get("control_home")
+    asyncio.run(j.registry.get("name_device").func(j.context(), entity_id="script.lock_toggle", name="Front door"))
+    assert tool.requires_approval({"target": "front door", "action": "unlock"})
+    out = asyncio.run(tool.func(j.context(), target="front door", action="unlock"))
+    assert out == "Done and confirmed: Front door is now unlocked." and ha.calls[-1][0] == "script/turn_on"
+    # asking to unlock it again must NOT run the toggle (it would lock it)
+    n = len(ha.calls)
+    out = asyncio.run(tool.func(j.context(), target="front door", action="unlock"))
+    assert out == "Nothing to do: Front door is already unlocked." and len(ha.calls) == n
+    out = asyncio.run(tool.func(j.context(), target="front door", action="lock"))
+    assert out == "Done and confirmed: Front door is now locked."

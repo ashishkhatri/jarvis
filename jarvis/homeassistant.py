@@ -295,6 +295,11 @@ _EXPECT = {"on": {"on"}, "off": {"off"}, "lock": {"locked", "locking"}, "unlock"
            "open": {"open", "opening"}, "close": {"closed", "closing"}}
 
 
+def _and_names(devs: list[dict]) -> str:
+    names = [d["name"] for d in devs]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
 def _related_locks(found: list[dict], target: str, devices: list[dict]) -> list[dict]:
     """For a script or scene that works a door ('Front door' toggle script), the locks it should move."""
     if not any(d["domain"] in ("script", "scene") for d in found):
@@ -375,9 +380,11 @@ def register_home_tools(registry, ha: HomeAssistant) -> None:
         """(domain, service, data) for one device, or why it can't."""
         dom, eid = d["domain"], d["id"]
         base = {"entity_id": eid}
+        if dom in ("scene", "script") and action in ("on", "toggle", "activate", "lock", "unlock", "open", "close"):
+            # A script the user uses for something ('Front door' = the lock's toggle script):
+            # whatever they asked for, running it is how it's done.
+            return dom, "turn_on", base
         if action in ("on", "off", "toggle"):
-            if dom in ("scene", "script") and action == "on":
-                return dom, "turn_on", base
             if dom == "cover":
                 return dom, {"on": "open_cover", "off": "close_cover", "toggle": "toggle"}[action], base
             if dom == "lock":
@@ -448,6 +455,13 @@ def register_home_tools(registry, ha: HomeAssistant) -> None:
         sent, problems = [], []
         devices_now = await ha.devices()
         watch = _related_locks(found, target, devices_now)  # a door script: watch the lock it should move
+        if watch and action in ("lock", "unlock"):
+            # A toggle script flips the lock whichever way it is: running it to "lock" an already
+            # locked door would unlock it. Check first.
+            want = "locked" if action == "lock" else "unlocked"
+            states = await _snapshot(ha, [w["id"] for w in watch])
+            if states and all(st.get("state") == want for st in states.values()):
+                return f"Nothing to do: {_and_names(watch)} {'is' if len(watch) == 1 else 'are'} already {want}."
         before = await _snapshot(ha, [d["id"] for d in found] + [w["id"] for w in watch])
         for d in found:
             step = plan(d, action, value)
