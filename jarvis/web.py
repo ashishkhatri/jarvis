@@ -398,10 +398,12 @@ class WebService:
 
         when, do = (data.get("situation") or "").strip(), (data.get("lesson") or "").strip()
         need(when and do, "A lesson needs when it applies and what to do.")
+        phrase = (data.get("phrase") or "").strip()
         if lid is None:
-            new_id, _ = lessons.add(self.m, when, do, source="added in the app")
+            new_id, _ = lessons.add(self.m, when, do, source="added in the app", phrase=phrase)
             return {"id": new_id}
         need(lessons.update(self.m, lid, when, do), "That lesson no longer exists.", 404)
+        self.m._exec("UPDATE lessons SET phrase=? WHERE id=?", (phrase or None, lid))
         return {"id": lid}
 
     def delete_lesson(self, lid: int) -> None:

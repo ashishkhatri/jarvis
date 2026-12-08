@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS lesson_vectors (
 """
 ALWAYS = {"always", "everything", "all the time", "any time", "anytime", "every reply", "in general"}
 MAX_IN_CONTEXT = 6
+PHRASE_MATCH = 0.8  # how close spoken words must be to a shortcut phrase (1.0 = exact)
 # Words that describe the situation rather than appear in it: "the user asks about the weather".
 _META = {"user", "users", "asks", "ask", "asking", "says", "say", "saying", "wants", "want", "tells", "tell",
          "mentions", "mention", "requests", "request", "talks", "talk", "anything", "something", "question",
@@ -52,6 +53,48 @@ _META = {"user", "users", "asks", "ask", "asking", "says", "say", "saying", "wan
 
 def ensure_schema(memory) -> None:
     memory._db.executescript(SCHEMA)
+    cols = {r[1] for r in memory._query("PRAGMA table_info(lessons)")}
+    if "phrase" not in cols:  # spoken shortcuts: "when I say <phrase>, do this"
+        memory._exec("ALTER TABLE lessons ADD COLUMN phrase TEXT")
+        for r in memory._query("SELECT id, situation FROM lessons"):
+            p = phrase_in(r["situation"])
+            if p:
+                memory._exec("UPDATE lessons SET phrase=? WHERE id=?", (p, r["id"]))
+
+
+_QUOTED = re.compile(r"\b(?:say|says|saying|said)\b[^\"“'‘]{0,20}[\"“'‘]([^\"”'’]{3,80})[\"”'’]", re.IGNORECASE)
+
+
+def phrase_in(situation: str) -> str | None:
+    """The words of a spoken shortcut in a situation like: the user says 'dingo the didgeridoo'."""
+    m = _QUOTED.search(situation or "")
+    return m.group(1).strip() if m else None
+
+
+def _letters(s: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9 ]", " ", s.lower()).split())
+
+
+def phrase_for(memory, said: str) -> dict | None:
+    """The spoken-shortcut lesson these words are, if any. Speech recognition garbles words
+    ('dingo the digiredo'), so it's a close match on the whole sentence, not just shared words:
+    'dingo ate my dog' isn't it."""
+    from difflib import SequenceMatcher
+
+    from .intents import _core
+
+    words = _letters(_core(said))
+    if not words:
+        return None
+    best, best_r = None, 0.0
+    for r in all_lessons(memory):
+        if not r.get("phrase"):
+            continue
+        target = _letters(r["phrase"])
+        ratio = SequenceMatcher(None, words, target).ratio()
+        if ratio > best_r:
+            best, best_r = r, ratio
+    return best if best is not None and best_r >= PHRASE_MATCH else None
 
 
 def _now() -> str:
@@ -67,21 +110,22 @@ def all_lessons(memory) -> list[dict]:
     return [dict(r) for r in memory._query("SELECT * FROM lessons ORDER BY id")]
 
 
-def add(memory, situation: str, lesson: str, source: str = "") -> tuple[int, bool]:
+def add(memory, situation: str, lesson: str, source: str = "", phrase: str = "") -> tuple[int, bool]:
     """Save a lesson; one with the same situation is updated instead. (id, new?)"""
     ensure_schema(memory)
     situation, lesson = situation.strip().rstrip("."), lesson.strip()
+    phrase = (phrase or phrase_in(situation) or "").strip().strip("\"'“”‘’") or None
     if not situation or not lesson:
         raise ValueError("a lesson needs both when it applies and what to do")
     if _norm(situation) in ALWAYS:
         situation = "always"
     for row in all_lessons(memory):
         if _norm(row["situation"]) == _norm(situation) or _norm(row["lesson"]) == _norm(lesson):
-            memory._exec("UPDATE lessons SET situation=?, lesson=?, source=?, updated=? WHERE id=?",
-                         (situation, lesson, source or row["source"], _now(), row["id"]))
+            memory._exec("UPDATE lessons SET situation=?, lesson=?, source=?, phrase=?, updated=? WHERE id=?",
+                         (situation, lesson, source or row["source"], phrase or row.get("phrase"), _now(), row["id"]))
             return row["id"], False
-    cur = memory._exec("INSERT INTO lessons(situation, lesson, source, created, updated) VALUES (?, ?, ?, ?, ?)",
-                       (situation, lesson, source, _now(), _now()))
+    cur = memory._exec("INSERT INTO lessons(situation, lesson, source, phrase, created, updated) "
+                       "VALUES (?, ?, ?, ?, ?, ?)", (situation, lesson, source, phrase, _now(), _now()))
     return cur.lastrowid, True
 
 
@@ -117,6 +161,9 @@ async def find(notebook, memory, query: str, limit: int = MAX_IN_CONTEXT) -> tup
     rows = all_lessons(memory)
     if not rows:
         return [], False
+    # Spoken shortcuts are matched in code (phrase_for), never shown to the model: otherwise it
+    # judges every sentence against the phrase, and says the phrase out loud.
+    rows = [r for r in rows if not r.get("phrase")]
     always = [r for r in rows if r["situation"] == "always"]
     others = {r["id"]: r for r in rows if r["situation"] != "always"}
     scores: dict[int, float] = {}
@@ -165,13 +212,16 @@ def register_lesson_tools(registry, memory) -> None:
         "Save how the user wants something done, so you do it that way from now on. Use it when they "
         "correct you or say 'next time', 'always', 'never', 'when I say X, do Y', 'use this source'. "
         "'when' is the situation it applies to ('the user asks for NBA stats', 'the user says unlock the "
-        "front door'), or 'always'. 'do' is what to do instead, as an instruction to yourself.",
-        {"type": "object", "properties": {"when": {"type": "string"}, "do": {"type": "string"}},
+        "front door'), or 'always'. 'do' is what to do instead, as an instruction to yourself. For a spoken "
+        "shortcut ('when I say X, do Y'), put the exact words X in 'phrase': Jarvis then does Y whenever "
+        "they say it, matched in code, and never mentions the phrase.",
+        {"type": "object", "properties": {"when": {"type": "string"}, "do": {"type": "string"},
+                                          "phrase": {"type": "string"}},
          "required": ["when", "do"]},
     )
-    async def learn_lesson(ctx, when: str, do: str) -> str:
+    async def learn_lesson(ctx, when: str, do: str, phrase: str = "") -> str:
         try:
-            lid, new = add(memory, when, do)
+            lid, new = add(memory, when, do, phrase=phrase)
         except ValueError as exc:
             return f"Error: {exc}"
         return f"{'Learned' if new else 'Updated'} lesson #{lid}: when {when}: {do}"

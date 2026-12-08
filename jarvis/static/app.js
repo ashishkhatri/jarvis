@@ -631,7 +631,7 @@ async function loadMore() {
     }).join("") || `<div class="empty">No sources yet.</div>`}
     <h2 class="section">Lessons <button class="btn small" id="add-lesson">＋ Add</button></h2>
     <p class="hint">How you've taught Jarvis to do things. He learns these when you correct him; edit or remove any.</p>
-    ${les.lessons.map((l) => `<button class="item mem" data-les="${l.id}"><div class="what">${esc(l.lesson)}<div class="sub">${l.situation === "always" ? "always" : "when " + esc(l.situation)}${l.used ? ` · used ${l.used}×` : ""}</div></div></button>`).join("") || `<div class="empty">None yet. Correct him, or say "next time, do it like this".</div>`}
+    ${les.lessons.map((l) => `<button class="item mem" data-les="${l.id}"><div class="what">${esc(l.lesson)}<div class="sub">${l.phrase ? "when you say “" + esc(l.phrase) + "”" : l.situation === "always" ? "always" : "when " + esc(l.situation)}${l.used ? ` · used ${l.used}×` : ""}</div></div></button>`).join("") || `<div class="empty">None yet. Correct him, or say "next time, do it like this".</div>`}
     <h2 class="section">Interests <button class="btn small" id="add-interest">＋ Add</button></h2>
     <p class="hint">Jarvis learns these from what you talk about; they shape the briefing.</p>
     ${ints.interests.map((i) => `<button class="item mem" data-int="${i.id}"><div class="what">${esc(i.topic)}<div class="sub">${esc(i.kind)}${i.symbol ? " · " + esc(i.symbol) : ""} · ${i.origin === "you" ? "added by you" : "learned"}</div></div></button>`).join("") || `<div class="empty">None learned yet.</div>`}
@@ -706,6 +706,7 @@ function lessonSheet(l, refresh) {
     note: l && l.source ? `Learned from: “${l.source}”` : "Jarvis follows these whenever the situation comes up. Use “always” for everything.",
     fields: [
       { name: "situation", label: "When", value: l?.situation || "", placeholder: "the user asks for NBA stats, or: always" },
+      { name: "phrase", label: "Or when you say exactly (a spoken shortcut)", value: l?.phrase || "", placeholder: "optional" },
       { name: "lesson", label: "Do this", type: "textarea", value: l?.lesson || "", placeholder: "Use NBA.com" },
     ], actions });
 }

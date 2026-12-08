@@ -52,3 +52,31 @@ def test_lessons_in_the_app(tmp_path):
     from jarvis.web import _action
     assert _action("[memory] lesson #3: when x: y")["label"] == "Learned a lesson"
     assert _action('learn_lesson({"when": "x", "do": "y"}) -> Learned lesson #3')["label"] == "Learned a lesson"
+
+
+def test_a_spoken_shortcut_is_matched_in_code_and_never_mentioned(tmp_path):
+    """From a real session: 'when I say dingo the didgeridoo, tell me if the home is secure'."""
+    j, client = make(tmp_path, ["All secure, sir.", "Ha, sir.", "Ha, sir.", "Ha, sir.", "All secure, sir."])
+    lessons.add(j.memory, "the user says 'dingo the didgeridoo'", "tell me if the home is secure")
+    lid = lessons.all_lessons(j.memory)[0]
+    assert lid["phrase"] == "dingo the didgeridoo"
+    # the phrase (even garbled by speech recognition) is handled as what it means
+    assert run(j.brain.respond("Dingo the DigiRedo.")) == "All secure, sir."
+    assert client.requests[-1]["messages"][-1]["content"].endswith("tell me if the home is secure")
+    # other sentences are just sentences: the phrase is never put in front of the model
+    for said in ["Dingo ate my dog.", "Dingo at me young lass.", "Dingo on me pup."]:
+        run(j.brain.respond(said))
+        sent = str(client.requests[-1]["messages"])
+        assert "didgeridoo" not in sent.lower() and "tell me if the home is secure" not in sent
+    run(j.brain.respond("Jarvis, dingo the didgeridoo"))
+    assert client.requests[-1]["messages"][-1]["content"].endswith("tell me if the home is secure")
+    # the history shows what was actually said
+    assert j.memory._query("SELECT content FROM messages WHERE role='user' ORDER BY id")[0]["content"] == \
+        "Dingo the DigiRedo."
+
+
+def test_shortcut_phrase_from_the_tool(tmp_path):
+    j, _ = make(tmp_path, [[("learn_lesson", {"when": "the user says the passphrase", "do": "report the alarm state",
+                                              "phrase": "blue moon rising"})], "Saved, sir."])
+    run(j.brain.respond("when I say blue moon rising, tell me the alarm state"))
+    assert lessons.all_lessons(j.memory)[0]["phrase"] == "blue moon rising"

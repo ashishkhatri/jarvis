@@ -573,9 +573,16 @@ class Brain:
                           extras={"notebook": self.notebook} if self.notebook else {})
         if notify:
             ctx.extras["notify"] = notify
+        said = text
+        from . import lessons as _lessons
+
+        shortcut = _lessons.phrase_for(self.memory, text)
+        if shortcut:  # a phrase they taught: it means what they said it means
+            log.info("Spoken shortcut (lesson #%s): handling it as %r", shortcut["id"], shortcut["lesson"])
+            text = shortcut["lesson"]
         messages = await self.prepare_messages(text, session, channel)
-        self.memory.log(session, "user", text)
-        note = await self._answer_approval(text, session, ctx)
+        self.memory.log(session, "user", said)
+        note = None if shortcut else await self._answer_approval(text, session, ctx)
         if note:  # a yes or no to an action: the outcome is said straight from what happened
             self.memory.log(session, "assistant", note)
             return note

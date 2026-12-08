@@ -84,7 +84,8 @@ do something: "no, use NBA.com for stats", "when I say unlock the front door, ru
 script", "don't read the whole forecast, just the high", "stop calling the den the office".
 Record each as lesson with when (the situation it applies to, e.g. "the user asks for NBA stats",
 or "always") and do (what Jarvis should do, as an instruction to himself). Only real corrections
-or standing instructions, not one-off requests. Skip it if Jarvis already saved it (the reply
+or standing instructions, not one-off requests. For a spoken shortcut ("when I say X, do Y"), put
+the exact words X in phrase. Skip it if Jarvis already saved it (the reply
 says so) or an existing lesson already says it. If the user says a lesson is wrong or no longer
 wanted, record lesson_drop with its id. Current lessons:
 {lessons}
@@ -118,6 +119,7 @@ Reply with JSON only, no other text:
   {{"op": "interest", "topic": "World of Warcraft", "kind": "game", "symbol": ""}},
   {{"op": "interest_drop", "topic": "Bitcoin"}},
   {{"op": "lesson", "when": "the user asks for NBA stats", "do": "use NBA.com"}},
+  {{"op": "lesson", "when": "the user says a shortcut phrase", "do": "check whether the house is secure", "phrase": "the exact words"}},
   {{"op": "lesson_drop", "id": 2}}
 ]}}
 Use {{"actions": []}} when there is nothing to save, which is most of the time."""
@@ -446,7 +448,7 @@ class Notebook:
                     done.append(f"dropped interest: {', '.join(gone)}")
             elif op == "lesson" and a.get("when") and a.get("do"):
                 try:
-                    lid, new = lessons.add(self.memory, str(a["when"]), str(a["do"]))
+                    lid, new = lessons.add(self.memory, str(a["when"]), str(a["do"]), phrase=str(a.get("phrase") or ""))
                     done.append(f"{'lesson' if new else 'updated lesson'} #{lid}: when {a['when']}: {a['do']}")
                 except ValueError:
                     pass

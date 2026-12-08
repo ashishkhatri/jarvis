@@ -131,3 +131,9 @@ def test_tracker_log_with_a_time_and_a_misheard_name(tmp_path):
     assert fast_reply("I gave Cimi her medicine at 11 pm", j.settings, j.memory, now=now) is None
     # a different name doesn't sound close enough to guess
     assert fast_reply("I just gave Samir medicine", j.settings, j.memory, now=now) is None
+
+
+def test_security_phrasings_from_lessons(tmp_path):
+    from jarvis.direct import SECURE
+    for said in ["tell me if the home is secure", "check whether the house is locked up", "check the house security"]:
+        assert SECURE.match(said), said
