@@ -434,3 +434,35 @@ def test_claiming_to_switch_things_without_doing_it_gets_a_second_look(tmp_path)
         sub.mkdir()
         j2, _ = make(sub, [answer])
         assert run(j2.brain.respond("is the back door closed?")) == answer
+
+
+def test_a_claimed_action_that_never_ran_is_never_sent(tmp_path):
+    # From a real exchange: "Yes." with no approval waiting, and the model said the door was unlocked.
+    j, client = make(tmp_path, ["The front door is unlocked now, sir.",
+                                "I've unlocked the front door, sir."])  # still claiming it after the check
+    reply = run(j.brain.respond("Yes."))
+    assert "haven't actually done that" in reply and "Nothing ran" in reply
+    assert "NOTHING has changed" in client.requests[1]["messages"][-1]["content"]
+
+
+def test_a_look_doesnt_count_as_doing(tmp_path):
+    # "Checked the house" then "I ran the unlock command and it confirmed success": still nothing done.
+    j, client = make(tmp_path, [
+        [("get_time", {})],
+        "I just ran the unlock command, and it confirmed success.",
+        "I haven't unlocked it yet, sir. Shall I?"])
+    reply = run(j.brain.respond("You did nothing, why are you saying you unlocked the door?"))
+    assert reply == "I haven't unlocked it yet, sir. Shall I?"
+
+
+def test_asking_for_a_yes_in_words_is_sent_back_to_use_the_tool(tmp_path):
+    j, client = make(tmp_path, ["I'll unlock the front door now, sir. Just confirm with a yes.",
+                                "Which door do you mean, sir?"])
+    reply = run(j.brain.respond("please unlock the door"))
+    assert "Call the tool now" in client.requests[1]["messages"][-1]["content"]
+    assert reply == "Which door do you mean, sir?"
+
+
+def test_status_answers_are_not_mistaken_for_claims(tmp_path):
+    j, client = make(tmp_path, ["The back door is open and the lights are on, sir."])
+    assert run(j.brain.respond("is the back door open?")) == "The back door is open and the lights are on, sir."

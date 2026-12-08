@@ -48,6 +48,40 @@ _PROMISE = re.compile(
     r"|\b(?:i've|i have)\s+(?:noted|corrected|recorded|got)\s+(?:the|those|that|it|them)\b[^.?!]{0,30}\b(?:records?|entit|names?)",
     re.IGNORECASE,
 )
+# Claims that something HAS been done to the house or a device. Judged against what actually
+# ran this turn: a read (home_status) doesn't make "the door is unlocked now" true.
+_DONE_CLAIM = re.compile(
+    r"\bi(?:'ve| have)?\s+(?:just\s+|now\s+|already\s+)?(?:run|ran|unlocked|locked|opened|closed|turned|switched|"
+    r"activated|triggered|started|executed|fired|toggled|armed|disarmed|dimmed|shut)\b"
+    r"|\b(?:is|are|should be|will be)\s+(?:now\s+)?(?:unlocked|locked|open|opened|closed|shut|on|off|armed|disarmed)"
+    r"\s+now\b"
+    r"|\b(?:is|are|should be)\s+now\s+(?:unlocked|locked|open|opened|closed|shut|on|off|armed|disarmed)\b"
+    r"|\bshould be (?:unlocked|locked|open|closed|on|off)\b"
+    r"|\b(?:it|that|the (?:script|lock|command))\s+(?:confirmed|reported|returned)\s+success",
+    re.IGNORECASE,
+)
+# Asking for a yes in words, when no approval was actually requested (the tool asks for it).
+_FAKE_CONFIRM = re.compile(r"\b(?:confirm with a yes|just (?:say|confirm)(?: with)? yes|say yes|"
+                           r"(?:just )?confirm and i'll|give me a yes)\b", re.IGNORECASE)
+_FAILED = re.compile(r"^\s*(?:error|failed)|\b(?:can't|cannot|couldn't|could not|failed|no device|not found|"
+                     r"isn't available|unavailable|nothing (?:to|was))\b", re.IGNORECASE)
+# Tools that only look things up: running one doesn't make an action claim true.
+READ_ONLY = {"home_status", "get_time", "get_weather", "get_agenda", "get_event", "find_events", "recall",
+             "list_reminders", "list_routines", "show_lists", "tracker_status", "server_status", "web_search",
+             "read_article", "read_headlines", "game_stats", "scores", "think_deeply", "morning_briefing"}
+DONE_NUDGE = (
+    "[Internal draft check. The user has NOT seen your draft above.] It says something has been done "
+    "to the house or a device, but no action tool ran successfully this turn, so NOTHING has changed. "
+    "If the user wants it done, call control_home now (it asks the user for approval itself when needed). "
+    "Never say an action happened unless a tool result in this turn says so. Write the reply from "
+    "scratch: no apology, and don't mention this check."
+)
+CONFIRM_NUDGE = (
+    "[Internal draft check. The user has NOT seen your draft above.] You asked the user to confirm in "
+    "words, but no approval is waiting, so their 'yes' would do nothing. Call the tool now instead: it "
+    "asks the user for approval itself when the action needs it. Don't mention this check."
+)
+
 PROMISE_NUDGE = (
     "[Internal draft check. The user has NOT seen your draft above.] It describes an action "
     "(setting, checking, saving, changing...) but no tool was called, so nothing has happened yet. "
@@ -544,6 +578,9 @@ class Brain:
 
         reply = ""
         tools_used = 1 if note else 0  # an approved action already ran this turn
+        acted = bool(note and "approved" in note)  # a tool that changes something ran and succeeded
+        asked_ok = False   # a tool asked the user for approval this turn
+        done_checked = confirm_checked = False
         nudged = False
         voiced = False
         checked = False
@@ -607,6 +644,27 @@ class Brain:
                     messages.append({"role": "user", "content": DENIAL_NUDGE})
                     self.memory.log(session, "tool", f"[promise check] {reply}")
                     continue
+                if reply and not acted and _DONE_CLAIM.search(reply):
+                    if not done_checked and _round < self.settings.max_tool_rounds:
+                        log.warning("Reply claimed an action that didn't run; asking the model to do it or correct itself")
+                        done_checked = True
+                        messages.append({"role": "assistant", "content": reply})
+                        messages.append({"role": "user", "content": DONE_NUDGE})
+                        self.memory.log(session, "tool", f"[action check] {reply}")
+                        continue
+                    # Still claiming it after being told: never send a false "done".
+                    log.warning("Reply still claimed an action that didn't run; replacing it: %r", reply)
+                    self.memory.log(session, "tool", f"[action check] withheld: {reply}")
+                    reply = (f"I haven't actually done that, {self.settings.user_name}. Nothing ran. "
+                             "Say the word and I'll try it properly.")
+                    break
+                if reply and not asked_ok and not confirm_checked and _FAKE_CONFIRM.search(reply) \
+                        and _round < self.settings.max_tool_rounds:
+                    log.info("Reply asked for a yes without a real approval; asking the model to call the tool")
+                    confirm_checked = True
+                    messages.append({"role": "assistant", "content": reply})
+                    messages.append({"role": "user", "content": CONFIRM_NUDGE})
+                    continue
                 if reply and not tools_used and not nudged and _PROMISE.search(reply) \
                         and _round < self.settings.max_tool_rounds:
                     log.info("Reply promised an action without a tool call; asking the model to follow through")
@@ -638,7 +696,12 @@ class Brain:
             )
             for tc in tool_calls:
                 tools_used += 1
+                before = self.awaiting.get(session)
                 result = await self._run_tool(tc.function.name, tc.function.arguments, ctx)
+                if self.awaiting.get(session) is not before and self.awaiting.get(session):
+                    asked_ok = True  # this call is waiting on the user's yes
+                elif tc.function.name not in READ_ONLY and not _FAILED.search(result[:300]):
+                    acted = True
                 self.memory.log(session, "tool", f"{tc.function.name}({tc.function.arguments}) -> {result}")
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
 
