@@ -260,13 +260,14 @@ def test_spoken_yes_approves_and_no_denies(tmp_path):
         j.memory.add_note(f"note {i}")
     run(j.brain.respond("forget those four notes", session="room:pc", channel="voice"))
     assert j.memory.pending_approvals()
-    assert run(j.brain.respond("Yes.", session="room:pc", channel="voice")) == "Done, sir."
+    asked = len(client.requests)
+    assert run(j.brain.respond("Yes.", session="room:pc", channel="voice")).startswith("Done, sir.")
     assert not j.memory.pending_approvals() and j.memory.get_note(1) is None
-    assert "the user approved" in client.requests[-1]["messages"][-1]["content"]
+    assert len(client.requests) == asked  # the outcome is said from the result, not by the model
     for i in range(4):
         j.memory.add_note(f"again {i}")
     run(j.brain.respond("forget them", session="room:pc", channel="voice"))
-    run(j.brain.respond("No.", session="room:pc", channel="voice"))
+    assert run(j.brain.respond("No.", session="room:pc", channel="voice")) == "Understood, sir. I've left it as it is."
     assert not j.memory.pending_approvals()
     assert j.memory.get_approval(2)["status"] == "denied"
 
@@ -495,3 +496,16 @@ def test_a_door_script_needs_the_same_ok_as_unlocking():
     assert _risky({"action": "unlock", "target": "front door"})
     assert not _risky({"action": "lock", "target": "front door"})
     assert not _risky({"action": "activate", "target": "Movie night"})
+
+
+def test_approved_outcomes_are_said_from_the_result():
+    from jarvis.brain import approval_outcome
+    assert approval_outcome("Done and confirmed: Front door is now unlocked.", "sir") == \
+        "Done, sir. Front door is now unlocked."
+    assert approval_outcome("Sent, but NOT confirmed: Front door toggle: no change seen after 10 s (Front door still "
+                            "shows locked). Tell the user it may not have worked; don't say it's done.", "sir") == \
+        ("I sent it, sir, but I can't confirm it worked: Front door toggle: no change seen after 10 s (Front door "
+         "still shows locked). You may want to check.")
+    assert approval_outcome("Nothing to do: Front door is already unlocked.", "sir") == \
+        "Nothing to do, sir: Front door is already unlocked."
+    assert approval_outcome("Nothing changed. Front door can't do 'unlock'", "sir").startswith("That didn't work, sir.")

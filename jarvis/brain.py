@@ -133,6 +133,26 @@ def _clock(hhmm: str) -> str:
     return f"{h % 12 or 12}{f':{m:02d}' if m else ''} {'AM' if h < 12 else 'PM'}"
 
 
+def approval_outcome(result: str, name: str) -> str:
+    """What to tell the user after an approved action, from the tool's own result."""
+    r = " ".join(result.split())
+    confirmed = re.search(r"Done and confirmed: (.+?)\.(?:\s|$)", r)
+    unconfirmed = re.search(r"Sent, but NOT confirmed: (.+?)\. Tell the user", r)
+    nothing = re.match(r"Nothing to do: (.+?)\.?$", r)
+    if confirmed and not unconfirmed:
+        return f"Done, {name}. {confirmed.group(1)[0].upper()}{confirmed.group(1)[1:]}."
+    if confirmed and unconfirmed:
+        return f"Partly, {name}: {confirmed.group(1)}, but {unconfirmed.group(1)}."
+    if unconfirmed:
+        return (f"I sent it, {name}, but I can't confirm it worked: {unconfirmed.group(1)}. "
+                "You may want to check.")
+    if nothing:
+        return f"Nothing to do, {name}: {nothing.group(1)}."
+    if re.match(r"^\s*(?:error|failed|nothing changed|couldn't|no device)", r, re.IGNORECASE):
+        return f"That didn't work, {name}. {r.removeprefix('Error: ')}"
+    return f"Done, {name}. {r}" if len(r) < 160 else f"Done, {name}."
+
+
 def yes_or_no(text: str) -> str | None:
     t = re.sub(r"^(hey\s+)?jarvis[,\s]*", "", text.strip(), flags=re.I).strip(" .,!?").lower()
     if _NO.match(t):
@@ -480,13 +500,13 @@ class Brain:
             result = await self.gate.approve(approval_id, ctx)
             log.info("Approval #%s approved by the user: %s", approval_id, result)
             self.memory.log(session, "tool", f"[approval #{approval_id} approved] {result}")
-            return (f"[System: the user approved and the action was carried out. Result: {result} "
-                    "Tell the user in one sentence exactly what the result says: if it says NOT confirmed, "
-                    "say it may not have worked. Do not call the tool again.]")
+            # Said in code, straight from the result. (The model would be reading house states from
+            # before the action ran, and has told the user a door was still locked when it wasn't.)
+            return approval_outcome(result, self.settings.user_name)
         self.gate.deny(approval_id)
         log.info("Approval #%s denied by the user", approval_id)
         self.memory.log(session, "tool", f"[approval #{approval_id} denied]")
-        return "[System: the user said no, so nothing was done. Acknowledge briefly.]"
+        return f"Understood, {self.settings.user_name}. I've left it as it is."
 
     # --- main loop ---------------------------------------------------------
     async def respond(self, text: str, session: str = "default", channel: str = "text", notify=None) -> str:
@@ -544,9 +564,10 @@ class Brain:
         messages = await self.prepare_messages(text, session, channel)
         self.memory.log(session, "user", text)
         note = await self._answer_approval(text, session, ctx)
-        if note:
-            messages[-1]["content"] += f"\n\n{note}"
-        else:
+        if note:  # a yes or no to an action: the outcome is said straight from what happened
+            self.memory.log(session, "assistant", note)
+            return note
+        if not note:
             from .intents import fast_reply, wants_briefing
 
             quick = fast_reply(text, self.settings, self.memory)
@@ -592,8 +613,8 @@ class Brain:
                      self.settings.llm_model, switch)
 
         reply = ""
-        tools_used = 1 if note else 0  # an approved action already ran this turn
-        acted = bool(note and "approved" in note and "NOT confirmed" not in note)  # a change ran and succeeded
+        tools_used = 0
+        acted = False  # a tool that changes something ran and was confirmed
         # Did they ask for something to be done? ("unlock the front door", or "yes" to "shall I…?")
         said = text.strip()
         prev = self.memory.recent_messages(session, 2) if hasattr(self.memory, "recent_messages") else []

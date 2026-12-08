@@ -315,3 +315,24 @@ def test_unlock_means_running_the_users_door_script(tmp_path, ha, monkeypatch):
     assert out == "Nothing to do: Front door is already unlocked." and len(ha.calls) == n
     out = asyncio.run(tool.func(j.context(), target="front door", action="lock"))
     assert out == "Done and confirmed: Front door is now locked."
+
+
+def test_the_whole_unlock_conversation(tmp_path, ha, monkeypatch):
+    """'unlock the front door' -> asks -> 'Yes.' -> the script runs, the lock moves, and that's what's said."""
+    monkeypatch.setattr(hamod, "VERIFY_SECONDS", 1.0)
+    ha.states.append({"entity_id": "script.lock_toggle", "state": "off",
+                      "attributes": {"friendly_name": "Lock toggle", "last_triggered": "2026-12-08T20:00:00"}})
+    real = ha._apply
+    def apply(svc, body):
+        real(svc, body)
+        if svc == "script/turn_on":
+            lock = next(s for s in ha.states if s["entity_id"] == "lock.front_door")
+            lock["state"] = "unlocked" if lock["state"] == "locked" else "locked"
+    ha._apply = apply
+    j, client = setup_home(tmp_path, [[("control_home", {"target": "Front door", "action": "toggle"})],
+                                      "Toggling the front door lock now, sir. Shall I go ahead?"])
+    asyncio.run(j.registry.get("name_device").func(j.context(), entity_id="script.lock_toggle", name="Front door"))
+    asyncio.run(j.brain.respond("unlock the front door", session="room:web"))
+    assert j.memory.pending_approvals()
+    reply = asyncio.run(j.brain.respond("Yes.", session="room:web"))
+    assert reply == "Done, sir. Front door is now unlocked."
