@@ -31,6 +31,7 @@ class Notifier:
         self.sender = sender or self._send  # replaced in tests
         self.file_sender = None             # replaced in tests
         self.voice = None                   # async text -> WAV bytes, for voice clips
+        self.clips = None                   # Clips store: a tap opens Jarvis and plays the message
 
     def _send(self, payload: dict) -> None:
         req = urllib.request.Request(self.url, data=json.dumps(payload).encode(), method="POST",
@@ -92,7 +93,13 @@ class Notifier:
     async def announcement(self, text: str) -> None:
         clip = await self.voice(text) if self.voice else None
         if clip:
-            await self.push_with_audio(text, clip, tags=["bell"])
+            page = ""
+            if self.clips:
+                try:
+                    page = "hear=" + self.clips.save(text, clip)
+                except OSError as exc:
+                    log.info("Couldn't keep the voice clip (%s); the tap just opens Jarvis", exc)
+            await self.push_with_audio(text, clip, tags=["bell"], page=page)
         else:
             await self.push(text, tags=["bell"])
 

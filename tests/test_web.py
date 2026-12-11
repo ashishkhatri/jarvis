@@ -339,3 +339,39 @@ def test_action_tags_say_what_really_happened():
     assert _action("[approval #7 approved] Error: lock unavailable")["label"] == "Approved, but it failed"
     assert _action("[action check] withheld: The door is unlocked now.")["label"] == "Stopped a false 'done'"
     assert _action("[action check] The door is unlocked now.") is None
+
+
+def test_tapping_a_voiced_push_opens_jarvis_reading_it(tmp_path):
+    from jarvis.clips import Clips
+
+    files = []
+    n = Notifier("https://ntfy.example.com", "jarvis-test", "", "https://jarvis.example.com", sender=lambda p: None)
+    n.file_sender = lambda headers, data: files.append(headers)
+
+    async def clip(text):
+        return b"RIFF-clip"
+    n.voice = clip
+    j, c = signed_in(tmp_path)
+    n.clips = Clips(j.settings.data_dir / "clips")
+    run(n.announcement("Take the bins out."))
+    click = files[0]["X-Click"]
+    assert click.startswith("https://jarvis.example.com/#hear=")
+    cid = click.split("hear=")[1]
+    assert c.get(f"/api/clips/{cid}").json() == {"text": "Take the bins out."}
+    r = c.get(f"/api/clips/{cid}/audio")
+    assert r.status_code == 200 and r.content == b"RIFF-clip"
+    assert c.get("/api/clips/nope-not-real/audio").status_code == 404
+    assert c.get("/api/clips/../../jarvis.db").status_code == 404     # no path tricks
+
+
+def test_notification_sound_download(tmp_path):
+    class Hub:
+        async def voice_clip(self, text):
+            return f"RIFF:{text}".encode()
+    j, _ = make(tmp_path, [])
+    j.settings.web_password = "pw"
+    c = Client(create_web_app(j, hub=Hub()))
+    assert c.get("/api/ringtone").status_code == 401                  # needs sign-in
+    c.post("/api/login", json={"password": "pw"})
+    r = c.get("/api/ringtone?text=Pardon%20me%2C%20sir.")
+    assert r.content == b"RIFF:Pardon me, sir." and "attachment" in r.headers.get("content-disposition", "")

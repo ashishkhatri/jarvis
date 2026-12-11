@@ -124,7 +124,26 @@ const confirmSheet = (title, note, label, run) => openSheet({ title, note, actio
 
 // --- sign in ---------------------------------------------------------------------------
 function showLogin() { $("#app").classList.add("hidden"); $("#login").classList.remove("hidden"); $("#password").focus(); }
-function showApp() { $("#login").classList.add("hidden"); $("#app").classList.remove("hidden"); go(location.hash.slice(1) || "today"); }
+function showApp() {
+  $("#login").classList.add("hidden"); $("#app").classList.remove("hidden");
+  const h = location.hash.slice(1);
+  if (h.startsWith("hear=")) { go("today"); hear(h.slice(5)); } else go(h || "today");
+}
+// A tapped reminder notification opens #hear=<clip>: Jarvis reads the message to you.
+let hearing = null;
+async function hear(cid) {
+  let text;
+  try { text = (await api(`/api/clips/${encodeURIComponent(cid)}`)).text; }
+  catch (err) { toast(err.message); return; }
+  if (hearing) hearing.pause();
+  const audio = hearing = new Audio(`/api/clips/${encodeURIComponent(cid)}/audio`);
+  const play = () => { audio.currentTime = 0; return audio.play(); };
+  openSheet({ title: "Jarvis", note: text, actions: [
+    { label: "▶ Play again", primary: true, run: () => { play().catch(() => {}); return true; } },
+    { label: "Close", run: () => audio.pause() },
+  ] });
+  play().catch(() => toast("Tap Play to hear it"));  // the browser may want a tap first
+}
 $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault(); $("#login-error").textContent = "";
   try { await post("/api/login", { password: $("#password").value }); $("#password").value = ""; showApp(); }
@@ -144,7 +163,11 @@ function go(page) {
 }
 $$("nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.page)));
 $("#refresh").addEventListener("click", () => load(current));
-window.addEventListener("hashchange", () => { const p = location.hash.slice(1); if (p !== current) go(p); });
+window.addEventListener("hashchange", () => {
+  const p = location.hash.slice(1);
+  if (p.startsWith("hear=")) { history.replaceState(null, "", "#" + current); hear(p.slice(5)); }
+  else if (p !== current) go(p);
+});
 
 async function load(page) {
   try {
@@ -641,6 +664,9 @@ async function loadMore() {
     <div class="card"><p>Hands-free mode keeps this tab listening for “Hey Jarvis” and speaks reminders aloud. Turn it on with the button at the top.</p>
       <p>Start fresh takes the conversation so far out of Jarvis's view (notes, lessons and calendar stay). You can also just say “start fresh”.</p>
       <div class="row"><button class="btn" id="fresh-start">Start fresh</button> <button class="btn" id="sign-out">Sign out</button></div></div>
+    <div class="card"><p>Notification sound: Jarvis's voice saying this, for reminder pushes. Download it, then in the ntfy app open your Jarvis topic's settings, turn on custom notification settings, and pick this file as the sound.</p>
+      <form id="ringtone"><input id="ringtone-text" value="Pardon me, sir." maxlength="120"></form>
+      <div class="row"><button class="btn" id="ringtone-hear">▶ Hear it</button> <a class="btn" id="ringtone-get" href="#" download="jarvis-notification.wav">Download</a></div></div>
     <div class="version">Jarvis ${esc(loadedVersion || "")}</div>`;
   const refresh = () => loadMore();
   $$("[data-approval]", page).forEach((c) => {
@@ -657,6 +683,10 @@ async function loadMore() {
   $$("[data-fact]", page).forEach((b) => (b.onclick = () => memorySheet("facts", mem.facts.find((f) => f.id === Number(b.dataset.fact)), refresh)));
   $$("[data-note]", page).forEach((b) => (b.onclick = () => memorySheet("notes", mem.notes.find((n) => n.id === Number(b.dataset.note)), refresh)));
   $("#note-search").onsubmit = (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); };
+  const toneUrl = () => `/api/ringtone?text=${encodeURIComponent($("#ringtone-text").value.trim() || "Pardon me, sir.")}`;
+  $("#ringtone").onsubmit = (e) => e.preventDefault();
+  $("#ringtone-hear").onclick = () => new Audio(toneUrl()).play().catch(() => toast("Couldn't play it"));
+  $("#ringtone-get").onclick = (e) => { e.currentTarget.href = toneUrl(); };
   $("#fresh-start").onclick = async () => { await post("/api/fresh-start"); toast("Fresh start: the conversation so far is out of view"); };
   $("#sign-out").onclick = async () => { await post("/api/logout"); handsFree.stop(); showLogin(); };
   $("#add-source").onclick = () => sourceSheet(null, src.sections, refresh);

@@ -63,7 +63,10 @@ def _serve(args) -> None:
     if notifier:
         j.gate.notifier = notifier.approval
         if j.settings.ntfy_voice:
+            from .clips import Clips
+
             notifier.voice = hub.voice_clip
+            notifier.clips = Clips(j.settings.data_dir / "clips")
 
     async def announce(text: str) -> None:
         spoken = await hub.announce(text)  # aloud in any open hands-free tab

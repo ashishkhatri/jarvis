@@ -1116,6 +1116,29 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         need(len(data) <= 10_000_000, "That recording is too long.", 413)
         return await svc.voice(data)
 
+    # voice clips of pushed messages, and the notification sound (see clips.py)
+    from .clips import Clips
+
+    clips = Clips(s.data_dir / "clips")
+
+    async def clip_text(req, p):
+        text = clips.text(p["cid"])
+        need(text is not None, "That message has expired.", 404)
+        return {"text": text}
+
+    async def clip_audio(req, p):
+        wav = clips.audio(p["cid"])
+        need(wav is not None, "That message has expired.", 404)
+        return Response(wav, media_type="audio/wav", headers={"Cache-Control": "private, max-age=86400"})
+
+    async def ringtone(req, p):
+        need(hub is not None, "The voice isn't available on this server.", 404)
+        text = (req.query_params.get("text") or "Pardon me, sir.").strip()[:120]
+        wav = await hub.voice_clip(text)
+        need(wav is not None, "Couldn't make the sound; check the log.", 500)
+        return Response(wav, media_type="audio/wav",
+                        headers={"Content-Disposition": 'attachment; filename="jarvis-notification.wav"'})
+
     # hands-free rooms (see rooms.py)
     async def room_events(req, p):
         need(hub is not None, "Hands-free mode isn't available on this server.", 404)
@@ -1241,6 +1264,9 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/history", E(history)),
         Route("/api/chat", E(chat), methods=["POST"]),
         Route("/api/voice", E(voice), methods=["POST"]),
+        Route("/api/clips/{cid:str}", E(clip_text)),
+        Route("/api/clips/{cid:str}/audio", E(clip_audio)),
+        Route("/api/ringtone", E(ringtone)),
         Route("/api/room/{rid:str}/events", E(room_events)),
         Route("/api/room/{rid:str}/audio", E(room_audio), methods=["POST"]),
         Route("/api/room/{rid:str}/played", E(room_played), methods=["POST"]),
