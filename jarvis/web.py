@@ -1199,6 +1199,10 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         need(hub is not None, "Hands-free mode isn't available.", 404)
         hub.played(p["rid"], (await body(req)).get("id"))
 
+    async def room_listen(req, p):
+        need(hub is not None, "Hands-free mode isn't available.", 404)
+        return {"listening": hub.listen(p["rid"])}
+
     async def room_interrupt(req, p):
         need(hub is not None, "Hands-free mode isn't available.", 404)
         return {"interrupted": await hub.interrupt(p["rid"])}
@@ -1298,6 +1302,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/room/{rid:str}/audio", E(room_audio), methods=["POST"]),
         Route("/api/room/{rid:str}/played", E(room_played), methods=["POST"]),
         Route("/api/room/{rid:str}/interrupt", E(room_interrupt), methods=["POST"]),
+        Route("/api/room/{rid:str}/listen", E(room_listen), methods=["POST"]),
         Route("/health", E(health, public=True)),
         Route("/", index_page),
         Route("/app.js", static("app.js", "text/javascript")),

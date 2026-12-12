@@ -66,15 +66,28 @@ final class Api {
         prefs.push(s.optString("ntfy_url"), s.optString("ntfy_topic"), s.optString("ntfy_token"), s.optString("name"));
     }
 
-    /** Send a recording (WAV) to Jarvis; returns {heard, reply, audio(base64 WAV)}. */
-    JSONObject voice(byte[] wav) throws IOException {
-        String boundary = "----jarvis" + System.nanoTime();
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        body.write(("--" + boundary + "\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"talk.wav\"\r\n"
-                + "Content-Type: audio/wav\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        body.write(wav);
-        body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.UTF_8));
-        return json(send("/api/voice", "POST", "multipart/form-data; boundary=" + boundary, body.toByteArray(), true));
+    /** POST raw bytes (the mic) or JSON; returns the parsed reply, {} if empty. */
+    JSONObject post(String path, String type, byte[] body) throws IOException {
+        byte[] data = send(path, "POST", type, body, true);
+        return data.length == 0 ? new JSONObject() : json(data);
+    }
+
+    /** An open, signed-in connection, for a stream the caller reads itself (signs in again on 401). */
+    HttpURLConnection stream(String path) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            HttpURLConnection c = open(path, "GET");
+            c.setRequestProperty("Cookie", COOKIE + "=" + prefs.session());
+            c.setRequestProperty("Accept", "text/event-stream");
+            c.setReadTimeout(60_000);   // the server pings every 15 s
+            int status = c.getResponseCode();
+            if (status == 200) return c;
+            c.disconnect();
+            if (status == 401 && attempt == 0 && !prefs.password().isEmpty()) {
+                login();
+                continue;
+            }
+            throw new HttpError(status, "Error " + status);
+        }
     }
 
     private byte[] send(String path, String method, String type, byte[] body, boolean retry) throws IOException {
@@ -96,6 +109,10 @@ final class Api {
         if (status >= 400) {
             String msg = errorText(c);
             throw new HttpError(status, msg.isEmpty() ? "Error " + status : msg);
+        }
+        if (status == 204) {
+            c.disconnect();
+            return new byte[0];
         }
         try (InputStream in = c.getInputStream()) {
             return readAll(in);

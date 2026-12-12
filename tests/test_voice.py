@@ -341,3 +341,15 @@ def test_jarvis_hearing_himself_is_ignored():
     assert is_own_echo("won twenty four to ten sir", said)
     assert not is_own_echo("what about the Rockets", said)
     assert not is_own_echo("yes", said)
+
+
+def test_tap_to_talk_listens_without_the_wake_word():
+    # The phone's mic button: no "Hey Jarvis", just a tap, then the question.
+    frames = quiet(5) + loud(15) + quiet(12) + quiet(30)
+    ep = FakeEndpoint(frames)
+    stt, tts, brain = FakeSTT(["What's the weather?"]), FakeTTS(), FakeBrain(["Sunny, sir."])
+    s = RoomSession(ep, brain, FakeWake(), stt, tts, listen_timeout=3.0, followup_seconds=2.0)
+    assert s.wake_now()
+    asyncio.run(s.run())
+    assert brain.heard == ["What's the weather?"] and tts.spoken == ["Sunny, sir."]
+    assert "listening" in ep.states and s.state == IDLE

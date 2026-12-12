@@ -331,6 +331,11 @@ class RoomHub:
             room.note_delay(delay, mic_gap, upload)
         return True
 
+    def listen(self, rid: str) -> bool:
+        """Tap to talk: start listening in this room without the wake word."""
+        current = self.rooms.get(rid)
+        return bool(current and current[1] is not None and current[1].wake_now())
+
     async def interrupt(self, rid: str) -> bool:
         """The tab's button was tapped while Jarvis was thinking or talking."""
         current = self.rooms.get(rid)

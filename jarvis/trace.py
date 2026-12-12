@@ -23,7 +23,7 @@ def _plain(obj):
 
 
 def record(path: Path, session: str, round_no: int, messages: list, tools: list | None, resp, secs: float,
-           keep_system: bool = False) -> None:
+           keep_system: bool = False, max_tokens: int | None = None) -> None:
     try:
         msgs = [m if isinstance(m, dict) else _plain(m) for m in messages]
         system = msgs[0] if msgs and msgs[0].get("role") == "system" and not keep_system else None
@@ -37,6 +37,7 @@ def record(path: Path, session: str, round_no: int, messages: list, tools: list 
             "reply": {"content": msg.content, "tool_calls": [_plain(c) for c in (msg.tool_calls or [])],
                       "finish_reason": getattr(resp.choices[0], "finish_reason", None)},
             "usage": _plain(usage) if usage else None,
+            "max_tokens": max_tokens,
         }
         if path.exists() and path.stat().st_size > MAX_BYTES:
             path.replace(path.with_suffix(".jsonl.1"))
@@ -90,5 +91,6 @@ def show(path: Path, last: int = 5, full: bool = False, width: int = 600) -> str
             out.append(f"  --> MODEL CALLS: {fn.get('name')}({fn.get('arguments')})")
         if r.get("content"):
             out.append(f"  --> MODEL SAYS: {cut(r['content'])}")
-        out.append(f"  (finish: {r.get('finish_reason')})")
+        limit = f", reply limit {e['max_tokens']} tokens" if e.get("max_tokens") else ""
+        out.append(f"  (finish: {r.get('finish_reason')}{limit})")
     return "\n".join(out)

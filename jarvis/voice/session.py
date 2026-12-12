@@ -178,6 +178,14 @@ class RoomSession:
             if hit:
                 await self.interrupt("the wake word")
 
+    def wake_now(self) -> bool:
+        """Start listening as if "Hey Jarvis" had been heard (a tap on the phone's mic button).
+        Takes effect on the next frame. False if he's already listening or busy."""
+        if self.state != IDLE or getattr(self, "_busy", False):
+            return False
+        self._wake_requested = True
+        return True
+
     async def interrupt(self, by: str = "a tap") -> bool:
         """Stop Jarvis mid-sentence (or drop the reply he's thinking of) and listen.
         True if there was something to interrupt."""
@@ -401,12 +409,15 @@ class RoomSession:
         if self.state == IDLE:
             self.preroll.append(frame)
             self.endpointer.track_background(frame)
-            hit = self.wake.process(frame)
+            tapped = getattr(self, "_wake_requested", False)
+            hit = tapped or self.wake.process(frame)
             self._idle_stats(frame)
             if hit:
-                log.info("[%s] wake word", self.endpoint.name)
+                self._wake_requested = False
+                log.info("[%s] %s", self.endpoint.name, "tapped to talk" if tapped else "wake word")
                 self.state = LISTENING
-                self.buffer = list(self.preroll)  # keep words said in the same breath
+                # keep words said in the same breath as the wake word; a tap starts clean
+                self.buffer = [] if tapped else list(self.preroll)
                 self.endpointer.reset(no_speech_timeout=self.listen_timeout)
                 await self.endpoint.set_state("listening")
                 await self._chime()

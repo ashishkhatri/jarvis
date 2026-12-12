@@ -19,6 +19,15 @@ final class Prefs {
     String ntfyToken() { return p.getString("ntfy_token", ""); }
     String lastId() { return p.getString("last_id", ""); }
     String name() { return p.getString("name", ""); }
+    /** This phone's own room name, so two phones don't take over each other's conversation. */
+    String room() {
+        String r = p.getString("room", "");
+        if (r.isEmpty()) {
+            r = "phone-" + Long.toHexString(new java.security.SecureRandom().nextLong() & 0xffffffffL);
+            p.edit().putString("room", r).apply();
+        }
+        return r;
+    }
     boolean askedBattery() { return p.getBoolean("asked_battery", false); }
 
     boolean ready() { return !jarvisUrl().isEmpty() && !session().isEmpty(); }

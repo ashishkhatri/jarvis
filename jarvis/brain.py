@@ -719,7 +719,8 @@ class Brain:
                 from .trace import record
 
                 record(self.settings.data_dir / "llm-trace.jsonl", session, _round + 1, messages,
-                       kwargs.get("tools"), resp, time.monotonic() - started)
+                       kwargs.get("tools"), resp, time.monotonic() - started,
+                       max_tokens=self._max_tokens or self.settings.llm_max_tokens)
             msg = resp.choices[0].message
             usage = getattr(resp, "usage", None)
             thought, think_tokens = thinking_used(msg, usage)
