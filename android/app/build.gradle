@@ -1,0 +1,37 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'app.jarvis.phone'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'app.jarvis.phone'
+        minSdk 34          // Pixel 9 / 10
+        targetSdk 35
+        versionCode((System.getenv('BUILD_NUMBER') ?: '1') as int)
+        versionName "1.${System.getenv('BUILD_NUMBER') ?: '0'}"
+    }
+
+    // A fixed key so each new build installs over the last one. It only proves "built from this
+    // repo"; the app holds no secrets (you sign in to your own Jarvis server).
+    signingConfigs {
+        release {
+            storeFile file('../jarvis-phone.keystore')
+            storePassword 'jarvis-phone'
+            keyAlias 'jarvis'
+            keyPassword 'jarvis-phone'
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}

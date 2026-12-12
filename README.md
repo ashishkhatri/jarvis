@@ -196,6 +196,12 @@ shows on the More page and as a phone notification. Nothing destructive happens 
 - **Typed chat or hold-to-talk** in the app, from anywhere.
 - **Push notifications** to your phone through your own ntfy server, optionally with his
   voice as an audio clip.
+- **The Android app** (`android/`, Android 14+): the web app full screen, plus reminders
+  that he speaks out loud the moment they arrive (unless the phone is on silent or Do Not
+  Disturb), a home-screen widget (what's next, and a mic button), and a Quick Settings tile
+  to talk to him. It connects to your ntfy server itself, so the ntfy app isn't needed.
+  GitHub builds it on every change: install `jarvis.apk` from the latest
+  *Jarvis for Android* release, then sign in with your Jarvis address and password.
 
 ### The conversation log
 

@@ -7,3 +7,7 @@ __pycache__/
 *.log
 jarvis-backup.zip
 *.db.before-restore
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties

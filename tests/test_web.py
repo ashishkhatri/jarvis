@@ -375,3 +375,14 @@ def test_notification_sound_download(tmp_path):
     c.post("/api/login", json={"password": "pw"})
     r = c.get("/api/ringtone?text=Pardon%20me%2C%20sir.")
     assert r.content == b"RIFF:Pardon me, sir." and "attachment" in r.headers.get("content-disposition", "")
+
+
+def test_phone_app_setup_and_next_up(tmp_path):
+    j, c = signed_in(tmp_path)
+    j.settings.ntfy_url, j.settings.ntfy_topic = "https://ntfy.example.com", "jarvis-test"
+    setup = c.get("/api/phone").json()
+    assert setup["ntfy_url"] == "https://ntfy.example.com" and setup["ntfy_topic"] == "jarvis-test"
+    later = (datetime.now(CHI) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
+    c.post("/api/reminders", json={"text": "Call the vet", "when": later})
+    nxt = c.get("/api/phone/next").json()
+    assert nxt["what"] == "Call the vet" and nxt["kind"] == "reminder" and nxt["when"]

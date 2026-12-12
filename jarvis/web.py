@@ -255,6 +255,23 @@ class WebService:
                         "items": agenda(self.m, self.tz, d, today)})
         return {"start": first.isoformat(), "days": out, "approvals": len(self.m.pending_approvals())}
 
+    def next_up(self) -> dict:
+        """The next timed thing today or in the next two days, for the phone widget."""
+        from .routines import day_heading, timed_agenda
+
+        now = datetime.now(self.tz)
+        today = now.date()
+        for i in range(3):
+            d = date.fromordinal(today.toordinal() + i)
+            for hhmm, item in timed_agenda(self.m, self.tz, d, today):
+                if not hhmm or item.get("type") == "morning briefing" or (i == 0 and hhmm <= now.strftime("%H:%M")):
+                    continue
+                what = item.get("title") or item.get("text") or item.get("type", "")
+                when = item.get("start") or item.get("time") or hhmm
+                day = "" if i == 0 else day_heading(d, today).split(",")[0] + " "
+                return {"what": what, "when": f"{day}{when}", "kind": item.get("type", "")}
+        return {"what": "", "when": "", "kind": ""}
+
     def event(self, event_id: int) -> dict:
         from .events import _parse_local, describe_repeat, get_event
 
@@ -912,6 +929,14 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
     async def me(req, p):
         return {"ok": True, "name": s.user_name, "hands_free": hub is not None}
 
+    # the Android app: where its pushes come from, and the widget's next item
+    async def phone(req, p):
+        return {"name": s.user_name, "version": version, "ntfy_url": s.ntfy_url,
+                "ntfy_topic": s.ntfy_topic, "ntfy_token": s.ntfy_token}
+
+    async def phone_next(req, p):
+        return svc.next_up()
+
     # calendar
     async def agenda(req, p):
         return svc.agenda(req.query_params.get("start"), int(req.query_params.get("days", 7)))
@@ -1206,6 +1231,8 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/logout", E(logout, public=True), methods=["POST"]),
         Route("/api/me", E(me)),
         Route("/api/agenda", E(agenda)),
+        Route("/api/phone", E(phone)),
+        Route("/api/phone/next", E(phone_next)),
         Route("/api/events", E(event_create), methods=["POST"]),
         Route("/api/events/{id:int}", E(event_get), methods=["GET"]),
         Route("/api/events/{id:int}", E(event_update), methods=["PUT"]),

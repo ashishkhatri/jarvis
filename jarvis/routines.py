@@ -104,6 +104,10 @@ def _clock12(hhmm: str) -> str:
 
 
 def agenda(memory, tz, day: date, today: date | None = None) -> list[dict]:
+    return [item for _, item in timed_agenda(memory, tz, day, today)]
+
+
+def timed_agenda(memory, tz, day: date, today: date | None = None) -> list[tuple[str, dict]]:
     """Everything on one local date as structured items: calendar events, routines, reminders.
 
     Items are sorted all-day first, then by time. Calendar events are the user's appointments;
@@ -128,7 +132,7 @@ def agenda(memory, tz, day: date, today: date | None = None) -> list[dict]:
             kind = "follow-up" if r["kind"] == "followup" else "reminder"
             items.append((due.strftime("%H:%M"), {"type": kind, "reminder_id": r["id"], "text": r["text"],
                                                   "time": due.strftime("%I:%M %p").lstrip("0")}))
-    return [item for _, item in sorted(items, key=lambda x: x[0])]
+    return sorted(items, key=lambda x: x[0])   # ("HH:MM" or "" for all-day, item)
 
 
 def day_heading(day: date, today: date) -> str:
