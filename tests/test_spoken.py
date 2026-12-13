@@ -50,14 +50,29 @@ def test_plain_words_are_left_alone():
     assert spoken(text) == text
 
 
-def test_phrases_start_short_then_flow_with_paused_paragraphs():
-    from jarvis.voice.engines import PARAGRAPH_PAUSE, phrases
-    text = ("Good morning, sir. It's 65 degrees. Clear skies. A high of 77.\n\n"
+def test_phrases_one_sentence_at_a_time_with_human_pauses():
+    from jarvis.voice.engines import PARAGRAPH_PAUSE, PAUSE, phrases
+    text = ("Good morning, sir. It's 65 degrees. Clear skies? A high of 77!\n\n"
             "Locally, the council meets at 7:00. Is that all?")
-    out = phrases(text)
-    assert out[0] == ("Good morning, sir.", 0.35)                        # alone, so speech starts fast
-    assert out[1] == ("It's sixty-five degrees. Clear skies. A high of seventy-seven.", PARAGRAPH_PAUSE)
-    assert out[2] == ("Locally, the council meets at seven o'clock. Is that all?", 0.0)  # nothing after the end
+    assert phrases(text) == [
+        ("Good morning, sir.", PAUSE["."]),
+        ("It's sixty-five degrees.", PAUSE["."]),
+        ("Clear skies?", PAUSE["?"]),                     # longer after a question
+        ("A high of seventy-seven!", PARAGRAPH_PAUSE),    # longest between paragraphs
+        ("Locally, the council meets at seven o'clock.", PAUSE["."]),
+        ("Is that all?", 0.0),                            # nothing after the end
+    ]
+
+
+def test_a_very_long_sentence_is_split_at_commas():
+    from jarvis.voice.engines import LONG_SENTENCE, PAUSE, phrases
+    long = ("The front door sensor triggered four times starting at two o'clock, the back door opened "
+            "seven times starting just before two, the deadbolt was unlocked four times overnight, "
+            "and the doorbell saw motion seventy-eight times with a person detected four times.")
+    out = phrases(long)
+    assert len(out) > 1 and all(len(w) <= LONG_SENTENCE for w, _ in out)
+    assert out[0][0].endswith(",") and out[0][1] == PAUSE[","]
+    assert " ".join(w for w, _ in out) == long
 
 
 def test_pause_is_added_after_a_phrase():

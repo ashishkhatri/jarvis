@@ -273,30 +273,43 @@ def split_sentences(text: str) -> list[str]:
 # and longest between paragraphs.
 PAUSE = {"?": 0.45, "!": 0.4, ".": 0.35, ":": 0.35, ";": 0.3, ",": 0.25, "": 0.3}
 PARAGRAPH_PAUSE = 0.7
-FIRST_CHUNK_SENTENCES = 1   # said alone so speech starts quickly
-CHUNK_SENTENCES = 3         # then a few at a time, so the voice carries its tone across them
-CHUNK_CHARS = 280
+LONG_SENTENCE = 200   # characters: a longer sentence is split at a comma, so it's quick to make
+
+
+def _split_long(sentence: str) -> list[str]:
+    """A very long sentence in pieces at commas or semicolons, each under LONG_SENTENCE where
+    possible: a short piece is made quickly, so there's no gap waiting for it."""
+    pieces: list[str] = []
+    rest = sentence
+    while len(rest) > LONG_SENTENCE:
+        cut = max(rest.rfind(", ", 0, LONG_SENTENCE), rest.rfind("; ", 0, LONG_SENTENCE))
+        if cut < 40:  # no sensible place to break
+            break
+        pieces.append(rest[:cut + 1])
+        rest = rest[cut + 2:]
+    pieces.append(rest)
+    return pieces
 
 
 def phrases(text: str) -> list[tuple[str, float]]:
-    """A reply split into (words to say, pause after) chunks. The first sentence is alone so
-    speech starts fast; after that, two or three sentences at a time within a paragraph, so the
-    intonation flows across them instead of resetting at every full stop."""
+    """A reply split into (words to say, pause after), one sentence at a time. Each is made
+    while the one before plays, and followed by the pause a person would leave: longer after a
+    question than a full stop, longest between paragraphs. (The voice model itself barely pauses
+    between sentences, so several in one piece run together.)"""
     out: list[tuple[str, float]] = []
     paragraphs = [p for p in re.split(r"\n\s*\n", text.strip()) if re.search(r"\w", p)]
-    for pi, para in enumerate(paragraphs):
+    for para in paragraphs:
         sentences = split_sentences(speakable(para))
-        chunk: list[str] = []
         for si, sentence in enumerate(sentences):
-            chunk.append(sentence)
-            limit = FIRST_CHUNK_SENTENCES if not out else CHUNK_SENTENCES
-            size = sum(len(c) for c in chunk)
-            last_in_para = si == len(sentences) - 1
-            if last_in_para or len(chunk) >= limit or size >= CHUNK_CHARS:
-                said = " ".join(chunk)
-                pause = PARAGRAPH_PAUSE if last_in_para else PAUSE.get(said.rstrip()[-1:], PAUSE[""])
-                out.append((said, pause))
-                chunk = []
+            pieces = _split_long(sentence)
+            for pi, piece in enumerate(pieces):
+                if pi < len(pieces) - 1:
+                    pause = PAUSE[piece.rstrip()[-1:]] if piece.rstrip()[-1:] in PAUSE else PAUSE[","]
+                elif si == len(sentences) - 1:
+                    pause = PARAGRAPH_PAUSE
+                else:
+                    pause = PAUSE.get(piece.rstrip()[-1:], PAUSE[""])
+                out.append((piece, pause))
     if out:
         out[-1] = (out[-1][0], 0.0)  # nothing after the last words
     return out
