@@ -47,6 +47,7 @@ public class MainActivity extends Activity {
         ws.setDomStorageEnabled(true);
         ws.setMediaPlaybackRequiresUserGesture(false);   // so a tapped reminder plays straight away
         ws.setUserAgentString(ws.getUserAgentString() + " JarvisPhone");
+        web.setDownloadListener((url, agent, disposition, mime, length) -> download(url, disposition, mime));
         web.addJavascriptInterface(new Bridge(), "JarvisPhone");   // the phone's switches in Settings
         web.setWebViewClient(new WebViewClient() {
             @Override
@@ -140,6 +141,23 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
         if (code == 2 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) ListenService.start(this);
+    }
+
+    /** The web view ignores download links by itself: save the file to Downloads, signed in. */
+    private void download(String url, String disposition, String mime) {
+        try {
+            String name = android.webkit.URLUtil.guessFileName(url, disposition, mime);
+            android.app.DownloadManager.Request req = new android.app.DownloadManager.Request(Uri.parse(url))
+                    .addRequestHeader("Cookie", CookieManager.getInstance().getCookie(url))
+                    .setMimeType(mime)
+                    .setTitle(name)
+                    .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                    .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, name);
+            getSystemService(android.app.DownloadManager.class).enqueue(req);
+            web.evaluateJavascript("toast(" + org.json.JSONObject.quote("Saving " + name + " to Downloads") + ")", null);
+        } catch (Exception e) {
+            web.evaluateJavascript("toast(" + org.json.JSONObject.quote("Couldn't download: " + e.getMessage()) + ")", null);
+        }
     }
 
     private String target(Intent intent) {
