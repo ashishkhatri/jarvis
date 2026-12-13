@@ -386,3 +386,19 @@ def test_phone_app_setup_and_next_up(tmp_path):
     c.post("/api/reminders", json={"text": "Call the vet", "when": later})
     nxt = c.get("/api/phone/next").json()
     assert nxt["what"] == "Call the vet" and nxt["kind"] == "reminder" and nxt["when"]
+
+
+def test_phone_downloads_the_rooms_wake_word_model(tmp_path, monkeypatch):
+    import jarvis.web as web
+    models = tmp_path / "models"
+    models.mkdir()
+    for name in ("melspectrogram.onnx", "embedding_model.onnx", "hey_jarvis_v0.1.onnx", "alexa_v0.1.onnx"):
+        (models / name).write_bytes(name.encode())
+    monkeypatch.setattr(web, "wake_model_folder", lambda: models)
+    j, c = signed_in(tmp_path)
+    info = c.get("/api/phone/wakeword").json()
+    assert info["files"] == {"mel": "melspectrogram.onnx", "embedding": "embedding_model.onnx",
+                             "wake": "hey_jarvis_v0.1.onnx"}
+    assert c.get("/api/phone/wakeword/hey_jarvis_v0.1.onnx").content == b"hey_jarvis_v0.1.onnx"
+    assert c.get("/api/phone/wakeword/alexa_v0.1.onnx").status_code == 404     # only the files it needs
+    assert c.get("/api/phone/wakeword/..%2F..%2Fjarvis.db").status_code == 404

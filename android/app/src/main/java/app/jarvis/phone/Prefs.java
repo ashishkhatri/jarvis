@@ -28,6 +28,14 @@ final class Prefs {
         }
         return r;
     }
+    boolean listening() { return p.getBoolean("listening", false); }
+    void listening(boolean on) { p.edit().putBoolean("listening", on).apply(); }
+    float wakeThreshold() { return p.getFloat("wake_threshold", 0.5f); }
+    String wakeFiles() { return p.getString("wake_files", ""); }   // "mel|embedding|wake" file names
+    void wake(String files, float threshold) {
+        p.edit().putString("wake_files", files).putFloat("wake_threshold", threshold).apply();
+    }
+
     boolean askedBattery() { return p.getBoolean("asked_battery", false); }
 
     boolean ready() { return !jarvisUrl().isEmpty() && !session().isEmpty(); }

@@ -66,6 +66,11 @@ final class Api {
         prefs.push(s.optString("ntfy_url"), s.optString("ntfy_topic"), s.optString("ntfy_token"), s.optString("name"));
     }
 
+    /** GET a file (signs in again if needed). */
+    byte[] bytes(String path) throws IOException {
+        return send(path, "GET", null, null, true);
+    }
+
     /** POST raw bytes (the mic) or JSON; returns the parsed reply, {} if empty. */
     JSONObject post(String path, String type, byte[] body) throws IOException {
         byte[] data = send(path, "POST", type, body, true);

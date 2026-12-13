@@ -664,6 +664,11 @@ async function loadMore() {
     <div class="card"><p>Hands-free mode keeps this tab listening for “Hey Jarvis” and speaks reminders aloud. Turn it on with the button at the top.</p>
       <p>Start fresh takes the conversation so far out of Jarvis's view (notes, lessons and calendar stay). You can also just say “start fresh”.</p>
       <div class="row"><button class="btn" id="fresh-start">Start fresh</button> <button class="btn" id="sign-out">Sign out</button></div></div>
+    ${window.JarvisPhone ? `<div class="card"><p>This phone</p>
+      <label class="row"><input type="checkbox" id="phone-listen" ${window.JarvisPhone.listening() ? "checked" : ""}> Listen for “Hey Jarvis”</label>
+      <p class="muted">Runs on the phone; nothing is sent until it hears his name. Uses some battery and shows the green mic dot. Steps aside for calls and other apps.</p>
+      <div class="row"><button class="btn" id="phone-assistant">Make Jarvis the default assistant</button></div>
+      <p class="muted">Then holding the power button opens Jarvis. Pick Jarvis under “Digital assistant app”.</p></div>` : ""}
     <div class="card"><p>Notification sound: Jarvis's voice saying this, for reminder pushes. Download it, then in the ntfy app open your Jarvis topic's settings, turn on custom notification settings, and pick this file as the sound.</p>
       <form id="ringtone"><input id="ringtone-text" value="Pardon me, sir." maxlength="120"></form>
       <div class="row"><button class="btn" id="ringtone-hear">▶ Hear it</button> <a class="btn" id="ringtone-get" href="#" download="jarvis-notification.wav">Download</a></div></div>
@@ -683,6 +688,10 @@ async function loadMore() {
   $$("[data-fact]", page).forEach((b) => (b.onclick = () => memorySheet("facts", mem.facts.find((f) => f.id === Number(b.dataset.fact)), refresh)));
   $$("[data-note]", page).forEach((b) => (b.onclick = () => memorySheet("notes", mem.notes.find((n) => n.id === Number(b.dataset.note)), refresh)));
   $("#note-search").onsubmit = (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); };
+  if (window.JarvisPhone) {
+    $("#phone-listen").onchange = (e) => window.JarvisPhone.setListening(e.target.checked);
+    $("#phone-assistant").onclick = () => window.JarvisPhone.chooseAssistant();
+  }
   const toneUrl = () => `/api/ringtone?text=${encodeURIComponent($("#ringtone-text").value.trim() || "Pardon me, sir.")}`;
   $("#ringtone").onsubmit = (e) => e.preventDefault();
   $("#ringtone-hear").onclick = () => new Audio(toneUrl()).play().catch(() => toast("Couldn't play it"));

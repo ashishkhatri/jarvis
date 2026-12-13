@@ -871,6 +871,15 @@ class WebService:
 
 
 # --- the web app ---------------------------------------------------------------------------
+def wake_model_folder():
+    """Where openWakeWord keeps its models (None if it isn't installed)."""
+    try:
+        import openwakeword
+    except ImportError:
+        return None
+    return Path(openwakeword.__file__).parent / "resources" / "models"
+
+
 def create_web_app(jarvis, stt=None, tts=None, hub=None):
     from starlette.applications import Starlette
     from starlette.requests import Request
@@ -936,6 +945,23 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
 
     async def phone_next(req, p):
         return svc.next_up()
+
+    # the phone's own "Hey Jarvis" listener uses the very model files the rooms use
+    def wake_files() -> dict:
+        folder = wake_model_folder()
+        need(folder is not None and folder.is_dir(), "The wake-word models aren't installed on the server.", 404)
+        model = sorted(folder.glob(f"{s.wake_model}*.onnx"))
+        need(bool(model), f"No {s.wake_model} model on the server.", 404)
+        return {"mel": folder / "melspectrogram.onnx", "embedding": folder / "embedding_model.onnx", "wake": model[-1]}
+
+    async def phone_wakeword(req, p):
+        files = wake_files()
+        return {"threshold": s.wake_threshold, "files": {k: v.name for k, v in files.items()}}
+
+    async def phone_wakeword_file(req, p):
+        path = next((f for f in wake_files().values() if f.name == p["name"]), None)
+        need(path is not None and path.is_file(), "No such model file.", 404)
+        return Response(path.read_bytes(), media_type="application/octet-stream")
 
     # calendar
     async def agenda(req, p):
@@ -1237,6 +1263,8 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         Route("/api/agenda", E(agenda)),
         Route("/api/phone", E(phone)),
         Route("/api/phone/next", E(phone_next)),
+        Route("/api/phone/wakeword", E(phone_wakeword)),
+        Route("/api/phone/wakeword/{name:str}", E(phone_wakeword_file)),
         Route("/api/events", E(event_create), methods=["POST"]),
         Route("/api/events/{id:int}", E(event_get), methods=["GET"]),
         Route("/api/events/{id:int}", E(event_update), methods=["PUT"]),

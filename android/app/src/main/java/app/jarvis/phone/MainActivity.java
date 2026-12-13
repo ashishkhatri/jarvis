@@ -9,6 +9,7 @@ import android.os.Bundle;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
@@ -46,6 +47,7 @@ public class MainActivity extends Activity {
         ws.setDomStorageEnabled(true);
         ws.setMediaPlaybackRequiresUserGesture(false);   // so a tapped reminder plays straight away
         ws.setUserAgentString(ws.getUserAgentString() + " JarvisPhone");
+        web.addJavascriptInterface(new Bridge(), "JarvisPhone");   // the phone's switches in Settings
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
@@ -81,13 +83,53 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (web != null) PushService.start(this);   // in case Android stopped it
+        if (web != null) {
+            PushService.start(this);     // in case Android stopped them
+            ListenService.start(this);   // (the mic can only be started while the app is open)
+        }
     }
 
     @Override
     public void onBackPressed() {
         if (web != null && web.canGoBack()) web.goBack();
         else super.onBackPressed();
+    }
+
+    /** Called from the web app's Settings page, which only shows these inside the Android app. */
+    final class Bridge {
+        @JavascriptInterface
+        public boolean listening() { return prefs.listening(); }
+
+        @JavascriptInterface
+        public void setListening(boolean on) {
+            prefs.listening(on);
+            runOnUiThread(() -> {
+                if (!on) {
+                    ListenService.stop(MainActivity.this);
+                } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
+                } else {
+                    ListenService.start(MainActivity.this);
+                }
+            });
+        }
+
+        /** Opens Android's "Digital assistant app" setting, where you pick Jarvis. */
+        @JavascriptInterface
+        public void chooseAssistant() {
+            runOnUiThread(() -> {
+                try {
+                    startActivity(new Intent(Settings.ACTION_VOICE_INPUT_SETTINGS));
+                } catch (Exception e) {
+                    startActivity(new Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS));
+                }
+            });
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int code, String[] perms, int[] results) {
+        if (code == 2 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) ListenService.start(this);
     }
 
     private String target(Intent intent) {
