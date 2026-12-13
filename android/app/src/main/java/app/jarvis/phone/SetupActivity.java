@@ -57,7 +57,7 @@ public class SetupActivity extends Activity {
         status.setPadding(0, pad / 2, 0, 0);
         root.addView(status);
 
-        setContentView(root);
+        Insets.fit(this, root);
     }
 
     private void connect() {

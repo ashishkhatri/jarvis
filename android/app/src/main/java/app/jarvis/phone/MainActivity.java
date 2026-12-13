@@ -69,7 +69,7 @@ public class MainActivity extends Activity {
                 });
             }
         });
-        setContentView(web);
+        Insets.fit(this, web);
         web.loadUrl(target(getIntent()));
     }
 
