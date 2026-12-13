@@ -37,6 +37,7 @@ public class PushService extends Service {
 
     private volatile boolean running;
     private volatile HttpURLConnection current;
+    private volatile String state = "Connecting…";   // what the notification says right now
     private Thread loop;
 
     static void start(Context c) {
@@ -71,7 +72,8 @@ public class PushService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
-        startForeground(ONGOING_ID, ongoing("Connecting…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        // Started again while already running (every time the app opens): keep showing the real state.
+        startForeground(ONGOING_ID, ongoing(state), ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
         if (!new Prefs(this).pushReady()) {
             stopSelf();
             return START_NOT_STICKY;
@@ -107,6 +109,7 @@ public class PushService extends Service {
     }
 
     private void status(String text) {
+        state = text;
         getSystemService(NotificationManager.class).notify(ONGOING_ID, ongoing(text));
     }
 
