@@ -86,6 +86,7 @@ public class MainActivity extends Activity {
         if (web != null) {
             PushService.start(this);     // in case Android stopped them
             ListenService.start(this);   // (the mic can only be started while the app is open)
+            Updater.check(this, false);
         }
     }
 
@@ -112,6 +113,15 @@ public class MainActivity extends Activity {
                     ListenService.start(MainActivity.this);
                 }
             });
+        }
+
+        @JavascriptInterface
+        public int build() { return Updater.installedBuild(MainActivity.this); }
+
+        @JavascriptInterface
+        public void checkUpdates() {
+            Updater.check(MainActivity.this, true, said -> runOnUiThread(() ->
+                    web.evaluateJavascript("toast(" + org.json.JSONObject.quote(said) + ")", null)));
         }
 
         /** Opens Android's "Digital assistant app" setting, where you pick Jarvis. */
