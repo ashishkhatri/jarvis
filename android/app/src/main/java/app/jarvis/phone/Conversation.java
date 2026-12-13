@@ -115,8 +115,11 @@ final class Conversation {
                                 out.status("Getting ready…");
                             } else if (s.equals("idle") && !asked) {
                                 asked = true;   // ready: listen without the wake word
+                                // Locked phone: the server won't take a spoken "yes" for approvals.
+                                boolean locked = context.getSystemService(android.app.KeyguardManager.class)
+                                        .isKeyguardLocked();
                                 JSONObject res = api.post(room + "/listen", "application/json",
-                                        "{}".getBytes(StandardCharsets.UTF_8));
+                                        new JSONObject().put("locked", locked).toString().getBytes(StandardCharsets.UTF_8));
                                 if (!res.optBoolean("listening")) out.status("Jarvis is busy, try again");
                             } else if (s.equals("idle") && listened) {
                                 waitForAudio();  // he's done and stopped listening

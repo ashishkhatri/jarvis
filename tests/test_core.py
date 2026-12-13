@@ -272,6 +272,20 @@ def test_spoken_yes_approves_and_no_denies(tmp_path):
     assert j.memory.get_approval(2)["status"] == "denied"
 
 
+def test_a_locked_phone_cant_approve_by_voice(tmp_path):
+    # "Hey Jarvis, unlock the front door... yes" said near a locked phone must not unlock it.
+    j, client = make(tmp_path, [[("forget", {"note_ids": [1, 2, 3, 4]})], "Delete four notes? Yes or no?"])
+    for i in range(4):
+        j.memory.add_note(f"note {i}")
+    run(j.brain.respond("forget those four notes", session="room:phone", channel="voice", voice_approval=False))
+    said = run(j.brain.respond("Yes.", session="room:phone", channel="voice", voice_approval=False))
+    assert "phone is locked" in said and "tap Approve" in said
+    assert j.memory.pending_approvals() and j.memory.get_note(1) is not None   # nothing ran
+    # "No" still works, and tapping Approve in the app still would.
+    assert run(j.brain.respond("No.", session="room:phone", channel="voice", voice_approval=False)).startswith("Understood")
+    assert not j.memory.pending_approvals()
+
+
 def test_spoken_reply_with_markdown_is_redone(tmp_path):
     j, client = make(tmp_path, ["Your day:\n1. **Stand-up** (9:30)\n2. Lunch",
                                 "At nine thirty you have stand-up, then lunch."])
@@ -509,3 +523,28 @@ def test_approved_outcomes_are_said_from_the_result():
     assert approval_outcome("Nothing to do: Front door is already unlocked.", "sir") == \
         "Nothing to do, sir: Front door is already unlocked."
     assert approval_outcome("Nothing changed. Front door can't do 'unlock'", "sir").startswith("That didn't work, sir.")
+
+
+def test_two_requests_at_once_keep_their_own_settings(tmp_path):
+    # A room hears something while the briefing is being gathered: the room's request must not
+    # reset the briefing's longer reply limit (it's per request, not shared on the brain).
+    import asyncio
+    j, _ = make(tmp_path, [])
+    seen = {}
+
+    async def briefing():
+        j.brain._max_tokens = 3000
+        j.brain._turn = {"model": ["briefing"], "tools": []}
+        await asyncio.sleep(0.05)                # gathering the news...
+        seen["briefing"] = (j.brain._max_tokens, j.brain._turn["model"])
+
+    async def room():
+        await asyncio.sleep(0.01)
+        j.brain._max_tokens = None               # a normal turn starts meanwhile
+        j.brain._turn = {"model": [], "tools": []}
+        seen["room"] = j.brain._max_tokens
+
+    async def both():
+        await asyncio.gather(briefing(), room())
+    asyncio.run(both())
+    assert seen == {"briefing": (3000, ["briefing"]), "room": None}

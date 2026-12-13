@@ -244,6 +244,52 @@ class Briefing:
             f"{self.render(material)}"
         )
 
+    # The briefing is written and spoken in parts, in this order: each part is a short model call
+    # with only its own material, so it's never cut off, nothing is skipped on a big news day,
+    # and the first part can be spoken while the next is being written.
+    PARTS = [
+        ("overnight", "home"),
+        ("local",),
+        ("national",),
+        ("international",),
+        ("weather", "world"),
+        ("sports", "interests"),
+        ("day",),
+    ]
+
+    def part_requests(self, material: dict, now: datetime | None = None) -> list[str]:
+        """One request per part that has material (the first always: it's the greeting)."""
+        now = (now or self.clock()).astimezone(self.tz)
+        sections = material["sections"]
+        keep = [p for i, p in enumerate(self.PARTS)
+                if i == 0 or any(l for k in p for l in sections.get(k, []) if l)]
+        out = []
+        for i, part in enumerate(keep):
+            first, last = i == 0, i == len(keep) - 1
+            titles = [self.TITLES[k] for k in part if any(sections.get(k, []))]
+            stories = sum(1 for k in part for l in sections.get(k, []) if l.strip().startswith("-"))
+            body = self.render({"sections": {k: sections.get(k, []) for k in part}})
+            if first:
+                start = (f"Start with a short good-morning greeting and the day and time "
+                         f"({now.strftime('%A')}, {now.strftime('%B')} {now.day}, {now.strftime('%I:%M %p').lstrip('0')}). "
+                         "Then what happened overnight and the house, if there's anything; if not, say so in a few words.")
+            else:
+                start = ("Start with a short spoken lead-in to this part, like \"In local news,\" or \"Turning to "
+                         "the weather,\" (vary it). Don't greet again.")
+            end = (" End by asking if they'd like more on anything." if last
+                   else " Don't wrap up or ask anything at the end: the briefing carries on after this part.")
+            out.append(
+                f"[Morning briefing, part {i + 1} of {len(keep)}" + (f": {', '.join(titles)}" if titles else "") + "]\n"
+                "You're giving the user their morning briefing out loud, one part at a time. This part covers "
+                "only the material below; other parts cover the rest. " + start + end + "\n"
+                "- Cover every item" + (f" (there are {stories})" if stories else "") + ", not a sample: one plain "
+                "spoken sentence each. Straight headlines, no opinions, no commentary, no filler. Merge duplicates.\n"
+                "- Write for the ear: short sentences, no lists, headings, markdown or web addresses.\n"
+                "- If a source couldn't be read, say so in a few words.\n\n"
+                + (body or "(Nothing overnight, and nothing to report on the house.)")
+            )
+        return out
+
     def recent_for_context(self) -> str | None:
         """The material, for a few hours after a briefing, so follow-ups can use it."""
         last = self.memory.get(LAST_KEY)

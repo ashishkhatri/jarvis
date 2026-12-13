@@ -100,13 +100,14 @@ def test_briefing_phrasings():
 
 
 def test_asking_for_the_briefing_gives_the_briefing(tmp_path):
-    j, client = make(tmp_path, ["Good afternoon, sir. Clear skies today..."])
+    # Without web sources (tests): the greeting part (night and house) and the day.
+    j, client = make(tmp_path, ["Good afternoon, sir. A quiet night.", "Today, call the vet back. Anything else?"])
     from jarvis import promises as pr
     pr.add(j.memory, "call the vet back", "", ZoneInfo("America/Chicago"))
     assert run(j.brain.respond("give me my briefing")).startswith("Good afternoon")
-    sent = client.requests[0]["messages"][-1]["content"]
-    assert sent.split("</context>")[1].strip().startswith("Give the user their full morning briefing")
-    assert "#1 call the vet back" in sent.split("</context>")[1]
+    asks = [r["messages"][-1]["content"] for r in client.requests]
+    assert len(asks) == 2 and asks[0].startswith("[Morning briefing, part 1 of 2")
+    assert "#1 call the vet back" in asks[1]
     assert j.memory.recent_messages("default", 5)[0]["content"] == "give me my briefing"  # history keeps your words
 
 

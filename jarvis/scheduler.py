@@ -238,10 +238,7 @@ class Scheduler:
         b = self.j.brain.briefing
         material = await b.material()
         b.given()
-        reply = await self.j.brain.respond(
-            "[Morning briefing, not said by the user] " + b.request(material),
-            session=self.session, channel="voice",
-        )
+        reply = await self.j.brain.scheduled_briefing(material, self.session)
         if reply:
             await self.announce(reply)
 

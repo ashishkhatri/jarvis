@@ -94,7 +94,8 @@ def test_followup_waits_for_quiet_hours_to_end(tmp_path):
 
 
 def test_morning_briefing_once_per_day(tmp_path, monkeypatch):
-    j, client, sch, said, clock = setup(tmp_path, ["Good morning, sir. Sunny and 60."], at(2026, 11, 26, 7, 29))
+    j, client, sch, said, clock = setup(tmp_path, ["Good morning, sir. Sunny and 60.", "Today, pay the plumber."],
+                                        at(2026, 11, 26, 7, 29))
     j.memory.update_routine(briefing_id(j), enabled=1, time="07:30", days="mon,tue,wed,thu,fri")  # Nov 26 2026 = Thu
     j.memory.hold("Missed reminder while I was offline: pay the plumber")
     run(sch.tick())
@@ -102,9 +103,9 @@ def test_morning_briefing_once_per_day(tmp_path, monkeypatch):
     clock.t = at(2026, 11, 26, 7, 31)
     run(sch.tick())
     run(sch.tick())
-    assert said == ["Good morning, sir. Sunny and 60."]
+    assert said == ["Good morning, sir. Sunny and 60.\n\nToday, pay the plumber."]   # every part, said as one
     prompt = client.requests[0]["messages"][-1]["content"]
-    assert "plumber" in prompt and "full morning briefing" in prompt
+    assert "plumber" in prompt and prompt.startswith("[Morning briefing, part 1 of")
     assert j.memory.peek_held() == []                                  # delivered, so cleared
 
 
@@ -152,7 +153,7 @@ def test_weather_tools(tmp_path, monkeypatch):
 
 def test_skip_and_extra_dates(tmp_path):
     from jarvis.routines import runs_on
-    j, client, sch, said, clock = setup(tmp_path, ["Morning, sir."] * 3, at(2030, 11, 29, 7, 31))  # Friday (far future: past dates are pruned)
+    j, client, sch, said, clock = setup(tmp_path, ["Morning, sir."] * 6, at(2030, 11, 29, 7, 31))  # Friday (far future: past dates are pruned)
     bid = briefing_id(j)
     j.memory.update_routine(bid, enabled=1, time="07:30", days="weekdays")
     ctx = j.context()
@@ -165,7 +166,7 @@ def test_skip_and_extra_dates(tmp_path):
     assert said == []                      # skipped Friday
     clock.t = at(2030, 11, 30, 7, 31)      # Saturday, added
     run(sch.tick())
-    assert said == ["Morning, sir."]
+    assert len(said) == 1 and said[0].startswith("Morning, sir.")
     # Clearing an exception restores the normal pattern.
     run(exc.run(ctx, {"routine_id": bid, "action": "clear", "dates": ["2030-11-30"]}))
     r = j.memory.get_routine(bid)

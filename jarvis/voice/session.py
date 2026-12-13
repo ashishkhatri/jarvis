@@ -178,12 +178,15 @@ class RoomSession:
             if hit:
                 await self.interrupt("the wake word")
 
-    def wake_now(self) -> bool:
-        """Start listening as if "Hey Jarvis" had been heard (a tap on the phone's mic button).
-        Takes effect on the next frame. False if he's already listening or busy."""
+    def wake_now(self, locked: bool = False) -> bool:
+        """Start listening as if "Hey Jarvis" had been heard (the phone: a tap, or its own wake
+        word). Takes effect on the next frame. False if he's already listening or busy.
+        locked: the phone is locked, so for this conversation a spoken "yes" can't approve
+        anything (someone near your pocket could otherwise unlock your door)."""
         if self.state != IDLE or getattr(self, "_busy", False):
             return False
         self._wake_requested = True
+        self.voice_approval = not locked
         return True
 
     async def interrupt(self, by: str = "a tap") -> bool:
@@ -239,6 +242,7 @@ class RoomSession:
 
     def _go_idle(self) -> None:
         self.state = IDLE
+        self.voice_approval = True   # the conversation's over
         self.buffer = []
         self.preroll.clear()
         self.wake.reset()
@@ -307,8 +311,9 @@ class RoomSession:
         async def turn() -> None:
             started = time.monotonic()
             try:
+                extra = {} if getattr(self, "voice_approval", True) else {"voice_approval": False}
                 reply = await self.brain.respond(heard, session=self.session_id, channel="voice",
-                                                 notify=self._say)
+                                                 notify=self._say, **extra)
             except Exception:
                 log.exception("brain failed")
                 reply = "Sorry, I can't reach my thinking at the moment."

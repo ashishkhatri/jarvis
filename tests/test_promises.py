@@ -93,23 +93,22 @@ def test_timed_promise_waits_for_quiet_hours_to_end(tmp_path):
 
 
 def test_briefing_asks_about_undated_and_due_promises_only(tmp_path):
-    j, client, sch, said, clock = setup(tmp_path, ["Good morning, sir. ..."], at(2026, 12, 1, 7, 0))
+    j, client, sch, said, clock = setup(tmp_path, ["Good morning, sir. ...", "Today..."], at(2026, 12, 1, 7, 0))
     pr.add(j.memory, "call the vet back", "", CHI)                       # no date: ask now
     pr.add(j.memory, "email Julie the quote", "2026-12-01", CHI)         # today: ask now
     pr.add(j.memory, "renew the car registration", "2026-12-04", CHI)    # Friday: not yet
     pr.add(j.memory, "pay the plumber", "2026-12-01T15:00", CHI)         # its own check-in later
     run(sch.briefing())
-    prompt = client.requests[0]["messages"][-1]["content"].split("</context>")[1]
+    prompt = client.requests[-1]["messages"][-1]["content"]   # the day: the briefing's last part
     assert "#1 call the vet back" in prompt and "#2 email Julie the quote" in prompt
     promised = prompt.split("Promises to ask about", 1)[1]
     assert "registration" not in promised and "plumber" not in promised
 
 
 def test_briefing_without_promises_is_unchanged(tmp_path):
-    j, client, sch, said, clock = setup(tmp_path, ["Good morning, sir."], at(2026, 12, 1, 7, 0))
+    j, client, sch, said, clock = setup(tmp_path, ["Good morning, sir.", "Today..."], at(2026, 12, 1, 7, 0))
     run(sch.briefing())
-    prompt = client.requests[0]["messages"][-1]["content"]
-    assert "Promises to ask about" not in prompt
+    assert not any("Promises to ask about" in r["messages"][-1]["content"] for r in client.requests)
 
 
 def test_tools_close_and_move(tmp_path):

@@ -6,6 +6,8 @@ memory, one tool list and one approval gate.
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import json
 import logging
 import re
@@ -212,7 +214,24 @@ def _tool_call_to_dict(tc) -> dict:
     }
 
 
+# Per-request state. Each request (a web call, a room, the phone) runs in its own asyncio task,
+# and each task sees its own copy of these, so two requests at once can't overwrite each
+# other's (e.g. a room hearing something while the briefing is being gathered used to reset
+# the briefing's longer reply limit).
+_TURN: contextvars.ContextVar[dict | None] = contextvars.ContextVar("turn", default=None)
+_MAX_TOKENS: contextvars.ContextVar[int | None] = contextvars.ContextVar("max_tokens", default=None)
+_LESSON_APPLIES: contextvars.ContextVar[bool] = contextvars.ContextVar("lesson_applies", default=False)
+
+
+def _per_request(var: contextvars.ContextVar):
+    return property(lambda self: var.get(), lambda self, value: var.set(value))
+
+
 class Brain:
+    _turn = _per_request(_TURN)                                        # timings for this request
+    _max_tokens = _per_request(_MAX_TOKENS)                            # a longer reply allowed this request
+    _lesson_applies = _per_request(_LESSON_APPLIES)                    # a taught lesson covers this message
+
     def __init__(self, settings, memory: Memory, registry: ToolRegistry, gate: ApprovalGate, client):
         """`client` is an openai.AsyncOpenAI pointed at LM Studio (or anything with the same API)."""
         self.settings = settings
@@ -227,12 +246,10 @@ class Brain:
         self.started = datetime.now(timezone.utc)
         self.last_prompt_tokens = 0
         self.awaiting: dict[str, tuple[int, datetime]] = {}  # session -> (approval id, when asked)
-        self._turn: dict = {"model": [], "tools": []}       # timings for the current request
         self.notebook = None                                 # long-term notes (set up in app.build)
         self.monitor = None                                  # server monitoring (set up in app.build)
         self.home = None                                     # Home Assistant (set up in app.build)
         self.briefing = None                                 # the morning briefing (set up in app.build)
-        self._max_tokens: int | None = None                  # a longer reply allowed this turn
 
     # --- prompt ------------------------------------------------------------
     def _persona(self) -> str:
@@ -480,7 +497,8 @@ class Brain:
         try:
             return await self._run_tool_inner(name, raw_args, ctx)
         finally:
-            getattr(self, "_turn", {"tools": []})["tools"].append((name, time.monotonic() - started))
+            if self._turn is not None:  # (tools also run outside a request, e.g. from the web app)
+                self._turn["tools"].append((name, time.monotonic() - started))
 
     async def _run_tool_inner(self, name: str, raw_args: str, ctx: ToolContext) -> str:
         tool = self.registry.get(name)
@@ -523,8 +541,10 @@ class Brain:
                 "for this model is too small and it is cutting Jarvis's instructions and memory. "
                 "Set Context Length to 32768 in LM Studio and reload the model.", read, int(expected))
 
-    async def _answer_approval(self, text: str, session: str, ctx: ToolContext) -> str | None:
-        """If we just asked for approval in this conversation, a plain yes/no answers it, in code."""
+    async def _answer_approval(self, text: str, session: str, ctx: ToolContext,
+                               by_voice_ok: bool = True) -> str | None:
+        """If we just asked for approval in this conversation, a plain yes/no answers it, in code.
+        by_voice_ok=False (a locked phone): a spoken "yes" doesn't approve; "no" still denies."""
         pending = self.awaiting.get(session)
         if not pending:
             return None
@@ -537,6 +557,10 @@ class Brain:
         answer = yes_or_no(text)
         if answer is None:
             return None  # talking about something else; the approval stays open for a moment
+        if answer == "yes" and not by_voice_ok:
+            log.info("Approval #%s: spoken yes from a locked phone, not taken", approval_id)
+            return (f"Your phone is locked, {self.settings.user_name}, so I can't take a yes for that by voice. "
+                    "Unlock it and tap Approve on the notification.")
         self.awaiting.pop(session, None)
         if answer == "yes":
             result = await self.gate.approve(approval_id, ctx)
@@ -551,12 +575,14 @@ class Brain:
         return f"Understood, {self.settings.user_name}. I've left it as it is."
 
     # --- main loop ---------------------------------------------------------
-    async def respond(self, text: str, session: str = "default", channel: str = "text", notify=None) -> str:
-        """notify(text) is an optional async callback for interim messages (\"one moment...\")."""
+    async def respond(self, text: str, session: str = "default", channel: str = "text", notify=None,
+                      voice_approval: bool = True) -> str:
+        """notify(text) is an optional async callback for interim messages (\"one moment...\").
+        voice_approval=False: a spoken "yes" can't approve anything (the phone is locked)."""
         self._turn = {"model": [], "tools": []}
         started = time.monotonic()
         try:
-            reply = await self._respond(text, session, channel, notify)
+            reply = await self._respond(text, session, channel, notify, voice_approval)
             if self.notebook and self._turn["model"]:  # skip fast-path and yes/no answers
                 self.notebook.after_turn(text, reply, session)
             return reply
@@ -568,6 +594,76 @@ class Brain:
                 log.info("Turn took %.1f s: model %.1f s over %d call(s) [%s]; tools: %s",
                          time.monotonic() - started, model, len(t["model"]),
                          ", ".join(f"{x:.1f} s" for x, _ in t["model"]), tools)
+
+    async def scheduled_briefing(self, material: dict, session: str) -> str:
+        """The briefing on its own schedule (nobody asked): every part, joined into one."""
+        self._turn = {"model": [], "tools": []}
+        system = {"role": "system", "content": self.build_system_prompt("voice")}
+        return await self._briefing_in_parts(system, material, session, None)
+
+    async def _briefing_in_parts(self, system: dict, material: dict, session: str, notify) -> str:
+        """The morning briefing, one part at a time (see Briefing.PARTS). The parts are written one
+        after another in the background; with notify (a room or the phone), each is spoken as soon
+        as it's ready while the next is written, and the last is returned to be spoken as the reply.
+        Without it (text chat), they're joined into one reply."""
+        requests = self.briefing.part_requests(material)
+        extra = {**self.settings.llm_extra_body, **self.profile.get("think_off", {})}
+        client = self.client
+        if hasattr(client, "with_options"):
+            client = client.with_options(timeout=max(self.settings.llm_timeout, self.settings.llm_think_timeout))
+        limit = self.settings.briefing_max_tokens
+
+        async def write(i: int, request: str) -> str:
+            messages = [system, {"role": "user", "content": request}]
+            started = time.monotonic()
+            resp = await client.chat.completions.create(
+                model=self.settings.llm_model, messages=messages, temperature=self.settings.llm_temperature,
+                max_tokens=limit, **({"extra_body": extra} if extra else {}))
+            secs = time.monotonic() - started
+            usage = getattr(resp, "usage", None)
+            self._turn["model"].append((secs, getattr(usage, "prompt_tokens", None)))
+            if self.settings.llm_trace:
+                from .trace import record
+
+                record(self.settings.data_dir / "llm-trace.jsonl", session, i + 1, messages, None, resp, secs,
+                       max_tokens=limit)
+            finish = getattr(resp.choices[0], "finish_reason", None)
+            log.info("Briefing part %d of %d: %.1f s, %s reply tokens%s", i + 1, len(requests), secs,
+                     getattr(usage, "completion_tokens", "?"),
+                     " (CUT OFF at the reply limit)" if finish == "length" else "")
+            return (resp.choices[0].message.content or "").strip()
+
+        written: asyncio.Queue = asyncio.Queue()
+
+        async def produce() -> None:
+            for i, request in enumerate(requests):
+                try:
+                    await written.put(await write(i, request))
+                except Exception:
+                    log.exception("Briefing part %d failed", i + 1)
+                    await written.put("")
+
+        producer = asyncio.create_task(produce())
+        parts: list[str] = []
+        unspoken = ""   # with notify: the last part, left for the caller to speak as the reply
+        try:
+            for i in range(len(requests)):
+                part = await written.get()
+                if not part:
+                    continue
+                parts.append(part)
+                if notify and i < len(requests) - 1:
+                    await notify(part)   # spoken now, while the next part is written
+                else:
+                    unspoken = part
+        finally:
+            producer.cancel()
+        if not parts:
+            return f"Sorry, {self.settings.user_name}, I couldn't put the briefing together just now."
+        self.memory.log(session, "assistant", "\n\n".join(parts))
+        if notify:
+            return unspoken or f"That's the briefing, {self.settings.user_name}."
+        return "\n\n".join(parts)
 
     async def prepare_messages(self, text: str, session: str, channel: str) -> list[dict]:
         """Everything sent to the model for this message: the system prompt, recent
@@ -614,7 +710,7 @@ class Brain:
             home = block + ("\n\n# " + home if home else "")
         return self.build_messages(text, session, channel, related, home)
 
-    async def _respond(self, text: str, session: str, channel: str, notify) -> str:
+    async def _respond(self, text: str, session: str, channel: str, notify, voice_approval: bool = True) -> str:
         self._max_tokens = self.settings.briefing_max_tokens if text.startswith("[Morning briefing") else None
         text = text.strip()
         if not text:
@@ -632,7 +728,7 @@ class Brain:
             text = shortcut["lesson"]
         messages = await self.prepare_messages(text, session, channel)
         self.memory.log(session, "user", said)
-        note = None if shortcut else await self._answer_approval(text, session, ctx)
+        note = None if shortcut else await self._answer_approval(text, session, ctx, voice_approval)
         if note:  # a yes or no to an action: the outcome is said straight from what happened
             self.memory.log(session, "assistant", note)
             return note
@@ -640,7 +736,7 @@ class Brain:
             from .intents import fast_reply, wants_briefing
 
             # A lesson about this kind of message means the model answers, so it can follow it.
-            taught = getattr(self, "_lesson_applies", False)
+            taught = self._lesson_applies
             quick = None if taught else fast_reply(text, self.settings, self.memory)
             if quick:  # exact commands (the time, list adds, tracker logs) are answered directly
                 log.info("Answered without the model: %r", quick)
@@ -667,8 +763,7 @@ class Brain:
                     await notify(f"Good morning, {self.settings.user_name}. One moment while I gather everything.")
                 material = await self.briefing.material()
                 self.briefing.given()
-                messages[-1]["content"] = messages[-1]["content"][: -len(text)] + self.briefing.request(material)
-                self._max_tokens = self.settings.briefing_max_tokens
+                return await self._briefing_in_parts(messages[0], material, session, notify)
 
         kwargs = {}
         extra = {**self.settings.llm_extra_body, **self.profile.get("think_off", {})}

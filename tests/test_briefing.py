@@ -224,36 +224,80 @@ def test_interests_are_learned_and_used(tmp_path, web):
 
 
 # --- the briefing itself ----------------------------------------------------------------------
-def test_good_morning_gives_the_full_briefing_once(tmp_path, web):
-    j, client = briefed(tmp_path, ["Good morning, sir. Here's the news...", "Good morning again, sir."])
+PART_REPLIES = ["Good morning, sir. It's Sunday.", "In local news, the council meets.", "Nationally, a bill passed.",
+                "Around the world, talks in Geneva.", "Turning to the weather, cold tonight.",
+                "In sports, the Chiefs won.", "On your day, call the vet. Anything you'd like more on?"]
+
+
+def test_good_morning_gives_the_full_briefing_in_parts(tmp_path, web):
+    j, client = briefed(tmp_path, PART_REPLIES + ["Good morning again, sir."])
     from jarvis import promises as pr
     pr.add(j.memory, "call the vet back", "", CHI)
     j.memory.hold("Server problem overnight: immich has stopped.")
     reply = run(j.brain.respond("Good morning, Jarvis"))
-    assert reply.startswith("Good morning, sir.")
-    sent = client.requests[0]
-    body = sent["messages"][-1]["content"].split("</context>")[1]
-    assert sent["max_tokens"] == 3000
-    for bit in ["## While you slept", "Held overnight: Server problem overnight: immich has stopped.",
-                "## Local news (Houston area)", "Pearland City Council to consider 315-unit",
-                "## National news", "Senate passes spending bill", "- Tariff Fight Escalates, AI Jobs Report, Fed Decision (Breaking Points)",
-                "## International news", "Leaders meet in Geneva", "## Weather", "Pearland, Texas, United States: now 52°F", "high 61°F",
-                "ALERT: Freeze Warning tonight for Brazoria County", "## Major world events",
-                "Earthquake, magnitude 7.1, 120 km S of Tokyo, Japan (tsunami possible)", "Hurricane Rafael, winds 98 mph",
-                "Red alert for flood in Indonesia", "## Sports", "Chiefs clinch the AFC West",
-                "## The user's day", "#1 call the vet back", "Straight headlines",
-                "Cover every story in every section", "the usual length rule doesn't apply"]:
-        assert bit in body, bit
+    # One short model call per part, each with only its own material and the briefing's limit.
+    parts = client.requests[:7]
+    assert all(r["max_tokens"] == 3000 and "tools" not in r for r in parts)
+    asks = [r["messages"][-1]["content"] for r in parts]
+    assert [a.split("]")[0] for a in asks] == [
+        "[Morning briefing, part 1 of 7: While you slept",
+        "[Morning briefing, part 2 of 7: Local news (Houston area)",
+        "[Morning briefing, part 3 of 7: National news",
+        "[Morning briefing, part 4 of 7: International news",
+        "[Morning briefing, part 5 of 7: Weather, Major world events (disasters, big earthquakes, storms)",
+        "[Morning briefing, part 6 of 7: Sports (the user's teams, then headlines)",
+        "[Morning briefing, part 7 of 7: The user's day"]
+    assert "good-morning greeting" in asks[0] and "Held overnight: Server problem overnight: immich has stopped." in asks[0]
+    assert "Senate passes spending bill" not in asks[1]            # local only sees local news
+    for i, bits in {1: ["Pearland City Council to consider 315-unit"],
+                    2: ["Senate passes spending bill", "Tariff Fight Escalates, AI Jobs Report, Fed Decision (Breaking Points)"],
+                    3: ["Leaders meet in Geneva"],
+                    4: ["Pearland, Texas, United States: now 52°F", "ALERT: Freeze Warning tonight for Brazoria County",
+                        "Earthquake, magnitude 7.1, 120 km S of Tokyo, Japan (tsunami possible)", "Red alert for flood in Indonesia"],
+                    5: ["Chiefs clinch the AFC West"],
+                    6: ["#1 call the vet back", "asking if they'd like more"]}.items():
+        for bit in bits:
+            assert bit in asks[i], (i, bit)
+    assert "Don't greet again" in asks[3] and "Don't wrap up" in asks[3]
+    # Text chat: one reply with every part, in order; history keeps the whole briefing.
+    assert reply == "\n\n".join(PART_REPLIES)
+    assert j.memory.recent_messages("default", 5)[-1]["content"] == reply
     assert j.memory.peek_held() == []                     # delivered
     run(j.brain.respond("good morning"))                  # second time within 3 hours: just a greeting
-    assert "full morning briefing" not in client.requests[1]["messages"][-1]["content"]
+    assert "[Morning briefing, part" not in client.requests[7]["messages"][-1]["content"] and len(client.requests) == 8
+
+
+def test_in_a_room_each_part_is_spoken_as_soon_as_it_is_ready(tmp_path, web):
+    j, client = briefed(tmp_path, PART_REPLIES)
+    spoken = []
+
+    async def notify(text):
+        spoken.append(text)
+    reply = run(j.brain.respond("give me my briefing", channel="voice", notify=notify))
+    starts = [t for t in spoken if not t.startswith("Good morning, sir. One moment")]
+    assert starts == PART_REPLIES[:-1] and reply == PART_REPLIES[-1]   # the last is said as the reply
+
+
+def test_a_failed_part_is_skipped_not_fatal(tmp_path, web):
+    j, client = briefed(tmp_path, PART_REPLIES[:2] + [RuntimeError("model went away")] + PART_REPLIES[3:])
+
+    real = client._create
+
+    async def create(**kw):
+        if isinstance(client.script[0], Exception):
+            client.requests.append(kw)
+            raise client.script.pop(0)
+        return await real(**kw)
+    client.chat.completions.create = create
+    reply = run(j.brain.respond("give me my briefing"))
+    assert "Nationally" not in reply and "In local news" in reply and "Around the world" in reply
 
 
 def test_follow_ups_can_use_the_morning_material(tmp_path, web):
-    j, client = briefed(tmp_path, ["Morning, sir...", "The council is voting on 315 units, sir."])
+    j, client = briefed(tmp_path, PART_REPLIES + ["The council is voting on 315 units, sir."])
     run(j.brain.respond("give me my briefing"))
     run(j.brain.respond("tell me more about the pearland council story"))
-    sent = client.requests[1]["messages"][-1]["content"]
+    sent = client.requests[-1]["messages"][-1]["content"]
     assert "This morning's briefing material" in sent and "communityimpact.com/pearland-friendswood-manvel" in sent
 
 
@@ -331,7 +375,10 @@ def test_asking_again_reuses_the_news_but_refreshes_the_house_and_day(tmp_path, 
 
 
 def test_the_briefing_is_not_re_asked_for_format_or_promises(tmp_path, web):
-    j, client = briefed(tmp_path, ["Good morning, sir.\n- The Galleria store is closing.\n- I'll note the rain.",
-                                   "should not be needed"])
-    reply = run(j.brain.respond("give me my briefing", channel="voice"))
-    assert len(client.requests) == 1 and "Galleria" in reply
+    replies = list(PART_REPLIES)
+    replies[1] = "In local news, the Galleria store is closing. I'll note the rain."
+    j, client = briefed(tmp_path, replies + ["should not be needed"])
+    reply = run(j.brain.respond("give me my briefing"))
+    assert len(client.requests) == 7 and "Galleria" in reply   # no re-asks over "closing" or "I'll"
+
+

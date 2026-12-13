@@ -1227,7 +1227,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
 
     async def room_listen(req, p):
         need(hub is not None, "Hands-free mode isn't available.", 404)
-        return {"listening": hub.listen(p["rid"])}
+        return {"listening": hub.listen(p["rid"], locked=bool((await body(req)).get("locked")))}
 
     async def room_interrupt(req, p):
         need(hub is not None, "Hands-free mode isn't available.", 404)

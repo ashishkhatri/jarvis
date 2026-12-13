@@ -353,3 +353,18 @@ def test_tap_to_talk_listens_without_the_wake_word():
     asyncio.run(s.run())
     assert brain.heard == ["What's the weather?"] and tts.spoken == ["Sunny, sir."]
     assert "listening" in ep.states and s.state == IDLE
+
+
+def test_a_locked_phone_conversation_tells_the_brain_no_spoken_approvals():
+    class Brain(FakeBrain):
+        async def respond(self, text, session, channel, notify=None, voice_approval=True):
+            self.approval = voice_approval
+            return await super().respond(text, session, channel, notify)
+    frames = quiet(5) + loud(15) + quiet(12) + quiet(30)
+    ep = FakeEndpoint(frames)
+    brain = Brain(["Done."])
+    s = RoomSession(ep, brain, FakeWake(), FakeSTT(["unlock the front door"]), FakeTTS(),
+                    listen_timeout=3.0, followup_seconds=2.0)
+    assert s.wake_now(locked=True)
+    asyncio.run(s.run())
+    assert brain.approval is False and s.voice_approval is True   # back to normal once it's over
