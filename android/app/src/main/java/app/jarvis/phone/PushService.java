@@ -129,7 +129,6 @@ public class PushService extends Service {
                 status("Connected for reminders");
                 backoff = 2000;
                 NextWidget.refresh(this);
-                Updater.check(this, false);   // at most every 6 hours
                 try (InputStream in = c.getInputStream();
                      BufferedReader r = new BufferedReader(new InputStreamReader(in, StandardCharsets.UTF_8))) {
                     String line;

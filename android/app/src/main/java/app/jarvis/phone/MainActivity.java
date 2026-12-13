@@ -87,7 +87,7 @@ public class MainActivity extends Activity {
         if (web != null) {
             PushService.start(this);     // in case Android stopped them
             ListenService.start(this);   // (the mic can only be started while the app is open)
-            Updater.check(this, false);
+            offerUpdate(false);          // every time the app is opened
         }
     }
 
@@ -120,10 +120,7 @@ public class MainActivity extends Activity {
         public int build() { return Updater.installedBuild(MainActivity.this); }
 
         @JavascriptInterface
-        public void checkUpdates() {
-            Updater.check(MainActivity.this, true, said -> runOnUiThread(() ->
-                    web.evaluateJavascript("toast(" + org.json.JSONObject.quote(said) + ")", null)));
-        }
+        public void checkUpdates() { offerUpdate(true); }
 
         /** Opens Android's "Digital assistant app" setting, where you pick Jarvis. */
         @JavascriptInterface
@@ -143,6 +140,44 @@ public class MainActivity extends Activity {
         if (code == 2 && results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) ListenService.start(this);
     }
 
+    private volatile boolean offering;
+
+    /** Is there a newer build? Then a small box asks before anything is installed. */
+    private void offerUpdate(boolean asked) {
+        if (offering) return;
+        offering = true;
+        new Thread(() -> {
+            try {
+                Updater.Release r = Updater.latest();
+                int have = Updater.installedBuild(this);
+                if (r != null && r.build > have) {
+                    runOnUiThread(() -> {
+                        if (isFinishing()) { offering = false; return; }
+                        new android.app.AlertDialog.Builder(this)
+                                .setTitle("Update Jarvis?")
+                                .setMessage("Build " + r.build + " is available. You have build " + have + ".")
+                                .setPositiveButton("Update", (d, w) -> {
+                                    toast("Downloading build " + r.build + "…");
+                                    Updater.install(this, r, said -> runOnUiThread(() -> toast(said)));
+                                })
+                                .setNegativeButton("Later", null)
+                                .setOnDismissListener(d -> offering = false)
+                                .show();
+                    });
+                    return;
+                }
+                if (asked) runOnUiThread(() -> toast("Up to date (build " + have + ")"));
+            } catch (Exception e) {
+                if (asked) runOnUiThread(() -> toast("Couldn't check for updates"));
+            }
+            offering = false;
+        }, "jarvis-update-check").start();
+    }
+
+    private void toast(String text) {
+        if (web != null) web.evaluateJavascript("toast(" + org.json.JSONObject.quote(text) + ")", null);
+    }
+
     /** The web view ignores download links by itself: save the file to Downloads, signed in. */
     private void download(String url, String disposition, String mime) {
         try {
@@ -154,9 +189,9 @@ public class MainActivity extends Activity {
                     .setNotificationVisibility(android.app.DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                     .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, name);
             getSystemService(android.app.DownloadManager.class).enqueue(req);
-            web.evaluateJavascript("toast(" + org.json.JSONObject.quote("Saving " + name + " to Downloads") + ")", null);
+            toast("Saving " + name + " to Downloads");
         } catch (Exception e) {
-            web.evaluateJavascript("toast(" + org.json.JSONObject.quote("Couldn't download: " + e.getMessage()) + ")", null);
+            toast("Couldn't download: " + e.getMessage());
         }
     }
 

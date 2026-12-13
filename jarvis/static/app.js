@@ -670,13 +670,13 @@ async function loadMore() {
       <div class="row"><button class="btn" id="phone-assistant">Make Jarvis the default assistant</button></div>
       <p class="muted">Then holding the power button opens Jarvis. Pick Jarvis under “Digital assistant app”.</p>
       <div class="row"><button class="btn" id="phone-update">Check for updates</button> <span class="muted">App build ${window.JarvisPhone.build ? window.JarvisPhone.build() : "?"}</span></div>
-      <p class="muted">The app updates itself a few times a day. The first update asks you to confirm.</p></div>` : ""}
+      <p class="muted">Each time you open the app it checks, and asks before updating.</p></div>` : ""}
     <div class="card"><p>Notification sound: Jarvis's voice saying this. ${window.JarvisPhone
       ? "The Jarvis app speaks reminders itself, so you only need this for another app or phone sound. Download saves it to your Downloads folder."
       : "Download it, then in the ntfy app open your Jarvis topic's settings, turn on custom notification settings, and pick this file as the sound."}</p>
       <form id="ringtone"><input id="ringtone-text" value="Pardon me, sir." maxlength="120"></form>
       <div class="row"><button class="btn" id="ringtone-hear">▶ Hear it</button> <a class="btn" id="ringtone-get" href="#" download="jarvis-notification.wav">Download</a></div></div>
-    <div class="version">Jarvis ${esc(loadedVersion || "")}</div>`;
+    <div class="version">Jarvis ${esc(loadedVersion || "")}${window.JarvisPhone && window.JarvisPhone.build ? ` · app build ${window.JarvisPhone.build()}` : ""}</div>`;
   const refresh = () => loadMore();
   $$("[data-approval]", page).forEach((c) => {
     const id = c.dataset.approval;
