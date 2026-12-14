@@ -80,3 +80,42 @@ def test_unknown_tracker_lists_the_real_ones(tmp_path):
     _, call = setup(tmp_path)
     call("setup_tracker", name="AC filter", every="90 days")
     assert "trackers: AC filter" in call("log_event", tracker="dishwasher")
+
+
+def test_tiger_tonight_times_are_spelled_out_and_correctable(tmp_path, monkeypatch):
+    # Dec 13: Tiger's thyroid medicine (every 12 hours, at most 2 a day) given at 1:30 PM, then
+    # again at 10:54 PM. Jarvis reworded "1:30 AM tomorrow" as "this morning", and a correction
+    # to 10:55 AM went to the wrong place. Times now come worked out; corrections have a tool.
+    now = datetime(2026, 12, 13, 22, 54, tzinfo=CHI).astimezone(UTC)
+    monkeypatch.setattr(tr, "_now", lambda: now)
+    m, call = setup(tmp_path)
+    call("setup_tracker", name="Tiger's thyroid medicine", every="12 hours", max=2, not_before=True)
+    call("log_event", tracker="tiger", when="2026-12-13T13:30")
+    out = call("log_event", tracker="tiger")
+    assert "last 10:54 PM (less than a minute ago)" in out
+    assert "next allowed 1:30 PM tomorrow (in 14 hours 36 minutes)" in out
+    assert "that's the at-most-2-per-day limit; every 12 hours alone would make it 10:54 AM tomorrow" in out
+    assert "it wasn't allowed until 1:30 AM tomorrow, 2 hours 36 minutes after when it was given" in out
+    # "Tiger should be due at 10:55 AM tomorrow": the tracker itself changes, and its reminder.
+    out = call("set_next_due", tracker="tiger", when="2026-12-14T10:55")
+    assert "next allowed 10:55 AM tomorrow (in 12 hours 1 minute); a time the user set" in out
+    assert "limit" not in out
+    reminders = m.pending_reminders()
+    assert len(reminders) == 1 and reminders[0]["text"] == "Tiger's thyroid medicine: the next one is allowed now"
+    assert datetime.fromisoformat(reminders[0]["due_utc"]).astimezone(CHI).strftime("%H:%M") == "10:55"
+    # Given at 10:55 the next day: the rules apply again from there.
+    monkeypatch.setattr(tr, "_now", lambda: now + timedelta(hours=12, minutes=1))
+    out = call("log_event", tracker="tiger")
+    assert "WARNING" not in out and "a time the user set" not in out
+
+
+def test_eye_drops_9_hours_on_are_not_allowed_yet(tmp_path, monkeypatch):
+    # "Nela's next eye drops are allowed now, the 12-hour mark has passed" at 10:55 PM after
+    # 1:30 PM. The line he's given now says how long ago and how long to go.
+    now = datetime(2026, 12, 13, 22, 55, tzinfo=CHI).astimezone(UTC)
+    monkeypatch.setattr(tr, "_now", lambda: now)
+    m, call = setup(tmp_path)
+    call("setup_tracker", name="Nela's eye drops", every="12 hours", not_before=True)
+    call("log_event", tracker="eye drops", when="2026-12-13T13:30")
+    out = call("tracker_status", tracker="eye drops")
+    assert "last 1:30 PM (9 hours 25 minutes ago)" in out and "next allowed 1:30 AM tomorrow (in 2 hours 35 minutes)" in out

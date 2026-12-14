@@ -67,7 +67,7 @@ _DONE_CLAIM = re.compile(
 # Asking for a yes in words, when no approval was actually requested (the tool asks for it).
 _FAKE_CONFIRM = re.compile(r"\b(?:confirm with a yes|just (?:say|confirm)(?: with)? yes|say yes|"
                            r"(?:just )?confirm and i'll|give me a yes)\b", re.IGNORECASE)
-_FAILED = re.compile(r"^\s*(?:error|failed)|\b(?:can't|cannot|couldn't|could not|failed|no device|not found|"
+_FAILED = re.compile(r"^\s*(?:error|failed)|^\s*no [a-z ]{1,20} (?:#\d+|matches)\b|\b(?:can't|cannot|couldn't|could not|failed|no device|not found|"
                      r"isn't available|unavailable|nothing (?:to|was))\b", re.IGNORECASE)
 # Tools that only look things up: running one doesn't make an action claim true.
 READ_ONLY = {"home_status", "get_time", "get_weather", "get_agenda", "get_event", "find_events", "recall",
@@ -102,6 +102,9 @@ CONFIRM_NUDGE = (
     "words, but no approval is waiting, so their 'yes' would do nothing. Call the tool now instead: it "
     "asks the user for approval itself when the action needs it. Don't mention this check."
 )
+
+# "I've already set it": about an earlier turn, true if something really was done lately.
+_ALREADY = re.compile(r"\b(?:already|earlier|a moment ago|just now)\b", re.IGNORECASE)
 
 PROMISE_NUDGE = (
     "[Internal draft check. The user has NOT seen your draft above.] It describes an action "
@@ -541,6 +544,20 @@ class Brain:
                 "for this model is too small and it is cutting Jarvis's instructions and memory. "
                 "Set Context Length to 32768 in LM Studio and reload the model.", read, int(expected))
 
+    def _acted_recently(self, session: str, minutes: int = 15) -> bool:
+        """Did an action (not a lookup) succeed in this conversation in the last few minutes?"""
+        since = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
+        for r in self.memory._query("SELECT content FROM messages WHERE session=? AND role='tool' AND created>=?",
+                                    (session, since)):
+            line = r["content"]
+            name = line.split("(", 1)[0].strip()
+            if line.startswith("[") or name in READ_ONLY:
+                continue
+            result = line.split(" -> ", 1)[1] if " -> " in line else ""
+            if result and not _FAILED.search(result[:300]):
+                return True
+        return False
+
     async def _answer_approval(self, text: str, session: str, ctx: ToolContext,
                                by_voice_ok: bool = True) -> str | None:
         """If we just asked for approval in this conversation, a plain yes/no answers it, in code.
@@ -875,7 +892,8 @@ class Brain:
                              "Say the word and I'll try it properly.")
                     break
                 if reply and not tools_used and not nudged and _PROMISE.search(reply) \
-                        and _round < self.settings.max_tool_rounds:
+                        and _round < self.settings.max_tool_rounds \
+                        and not (_ALREADY.search(reply) and self._acted_recently(session)):
                     log.info("Reply promised an action without a tool call; asking the model to follow through")
                     nudged = True
                     messages.append({"role": "assistant", "content": reply})

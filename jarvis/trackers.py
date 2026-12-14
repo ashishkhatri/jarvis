@@ -71,6 +71,9 @@ def _fmt_hours(h: float) -> str:
 def ensure_schema(memory) -> None:
     with memory._lock:
         memory._db.executescript(SCHEMA)
+        cols = [r[1] for r in memory._db.execute("PRAGMA table_info(trackers)")]
+        if "next_override" not in cols:  # set_next_due: the user's own "next one is at..." (UTC)
+            memory._db.execute("ALTER TABLE trackers ADD COLUMN next_override TEXT")
         memory._db.commit()
     _migrate_medications(memory)
 
@@ -127,9 +130,19 @@ def last_event(memory, tracker) -> datetime | None:
     return datetime.fromisoformat(rows[0]["at_utc"]) if rows else None
 
 
+def _override(tracker) -> datetime | None:
+    if "next_override" in tracker.keys() and tracker["next_override"]:
+        return datetime.fromisoformat(tracker["next_override"])
+    return None
+
+
 def next_due(tracker, times: list[datetime], last: datetime | None = None) -> datetime | None:
-    """When it's next due/allowed, from past times (UTC, sorted)."""
+    """When it's next due/allowed, from past times (UTC, sorted). A time the user set with
+    set_next_due wins until the next one is logged."""
     last = times[-1] if times else last
+    override = _override(tracker)
+    if override and (last is None or override > last):
+        return override
     if last is None:
         return None
     nxt = last + timedelta(hours=tracker["every_hours"])
@@ -155,6 +168,34 @@ def _clock(dt: datetime, tz: ZoneInfo) -> str:
     return local.strftime("%a %d %b ") + time if abs(days) < 300 else local.strftime("%d %b %Y")
 
 
+def _span(delta: timedelta) -> str:
+    """'2 hours 35 minutes', '9 hours', '40 minutes': worked out here so nobody does the sums."""
+    mins = max(0, round(abs(delta.total_seconds()) / 60))
+    days, rest = divmod(mins, 1440)
+    hours, mins = divmod(rest, 60)
+    parts = [f"{n} {unit}{'s' if n != 1 else ''}" for n, unit in ((days, "day"), (hours, "hour"), (mins, "minute")) if n]
+    return " ".join(parts[:2]) or "less than a minute"
+
+
+def _when(dt: datetime, tz: ZoneInfo) -> str:
+    """'1:30 PM tomorrow (in 14 hours 34 minutes)' or '1:30 PM (9 hours 24 minutes ago)'."""
+    delta = dt - _now()
+    rel = f"in {_span(delta)}" if delta.total_seconds() > 0 else f"{_span(delta)} ago"
+    return f"{_clock(dt, tz)} ({rel})"
+
+
+def _capped(tracker, times: list[datetime], last: datetime | None) -> datetime | None:
+    """If the 'at most N per window' limit pushes the next one later than 'every' alone would,
+    the time 'every' alone gives (so the reply can say why)."""
+    if _override(tracker) or not (tracker["max_count"] and tracker["per_hours"]):
+        return None
+    last = times[-1] if times else last
+    if last is None:
+        return None
+    plain = last + timedelta(hours=tracker["every_hours"])
+    return plain if next_due(tracker, times, last) > plain + timedelta(minutes=1) else None
+
+
 def _per(h: float) -> str:
     text = _fmt_hours(h)
     return text[2:] if text.startswith("1 ") else text  # "per day", not "per 1 day"
@@ -175,16 +216,22 @@ def status_text(memory, t, tz: ZoneInfo) -> str:
     head = f"{t['name']} ({rule_text(t)})"
     if last is None:
         return f"{head}: never logged"
-    parts = [f"last {_clock(last, tz)}"]
+    parts = [f"last {_when(last, tz)}"]
     if t["max_count"] and t["per_hours"]:
         n = len([x for x in times if x > _now() - timedelta(hours=t["per_hours"])])
         parts.append(f"{n} in the last {_fmt_hours(t['per_hours']).replace('1 day', '24 hours')}")
     nxt = next_due(t, times, last)
     word = "allowed" if t["not_before"] else "due"
     if nxt <= _now():
-        parts.append(f"next {word} now" if t["not_before"] else f"overdue since {_clock(nxt, tz)}")
+        parts.append(f"next {word} now" if t["not_before"] else f"overdue since {_when(nxt, tz)}")
     else:
-        parts.append(f"next {word} {_clock(nxt, tz)}")
+        parts.append(f"next {word} {_when(nxt, tz)}")
+        if _override(t):
+            parts.append("a time the user set")
+        plain = _capped(t, times, last)
+        if plain:
+            parts.append(f"that's the at-most-{t['max_count']}-per-{_per(t['per_hours'])} limit; "
+                         f"every {_fmt_hours(t['every_hours'])} alone would make it {_clock(plain, tz)}")
     return f"{head}: " + "; ".join(parts)
 
 
@@ -210,6 +257,8 @@ def record(memory, t, at: datetime | None = None, note: str = "") -> datetime | 
     allowed = next_due(t, [x for x in events(memory, t) if x < at])
     memory._exec("INSERT INTO tracker_events(tracker_id, at_utc, note) VALUES (?, ?, ?)",
                  (t["id"], at.isoformat(timespec="seconds"), note or ""))
+    memory._exec("UPDATE trackers SET next_override=NULL WHERE id=?", (t["id"],))   # logged: rules apply again
+    t = memory._query("SELECT * FROM trackers WHERE id=?", (t["id"],))[0]
     _reschedule(memory, t)
     early = t["not_before"] and allowed and at < allowed - timedelta(minutes=5)
     return allowed if early else None
@@ -300,8 +349,31 @@ def register_tracker_tools(registry, memory) -> None:
         allowed = record(memory, t, at, note)
         out = "Logged. " + status_text(memory, reload(t), tz)
         if allowed:
-            out += f". WARNING: that was early; the next one wasn't allowed until {_clock(allowed, tz)}. Tell the user."
+            out += (f". WARNING: that was early: it wasn't allowed until {_clock(allowed, tz)}, "
+                    f"{_span(allowed - at)} after when it was given. Tell the user, using these times as written.")
         return out
+
+    @registry.register(
+        "set_next_due",
+        "Set when a tracked thing is next due or allowed, when the user says so (\"Tiger's next dose "
+        "should be at 10:55 AM\"). Holds until it's next logged, then the tracker's rules apply again. "
+        "Use this for corrections; don't set a separate reminder or change routines for a tracker.",
+        {"type": "object", "properties": {
+            "tracker": {"type": "string"},
+            "when": {"type": "string", "description": "Local time YYYY-MM-DDTHH:MM"},
+        }, "required": ["tracker", "when"]},
+    )
+    def set_next_due(ctx, tracker: str, when: str) -> str:
+        t = find_tracker(memory, tracker)
+        if t is None:
+            names = ", ".join(r["name"] for r in all_trackers(memory)) or "none yet"
+            return f"No tracker matches {tracker!r} (trackers: {names})."
+        tz = tz_of(ctx)
+        local = datetime.fromisoformat(when.strip().replace(" ", "T"))
+        at = (local if local.tzinfo else local.replace(tzinfo=tz)).astimezone(UTC)
+        memory._exec("UPDATE trackers SET next_override=? WHERE id=?", (at.isoformat(timespec="seconds"), t["id"]))
+        _reschedule(memory, reload(t))
+        return "Set. " + status_text(memory, reload(t), tz)
 
     @registry.register(
         "tracker_status",
@@ -330,7 +402,7 @@ def register_tracker_tools(registry, memory) -> None:
         if not rows:
             return "Nothing to undo."
         memory._exec("DELETE FROM tracker_events WHERE id=?", (rows[0]["id"],))
-        _reschedule(memory, t)
+        _reschedule(memory, reload(t))
         return "Removed the last entry. " + status_text(memory, reload(t), tz_of(ctx))
 
     @registry.register(

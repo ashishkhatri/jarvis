@@ -47,7 +47,8 @@ PHONE_SESSION = "phone"
 
 
 _ACTION_LABELS = {
-    "log_event": "Logged", "undo_last_event": "Undid the last log", "setup_tracker": "Set up a tracker",
+    "log_event": "Logged", "undo_last_event": "Undid the last log", "set_next_due": "Changed when it's next due",
+    "setup_tracker": "Set up a tracker",
     "delete_tracker": "Deleted a tracker", "tracker_status": "Checked a tracker",
     "add_to_list": "Added to a list", "check_off": "Ticked off", "remove_from_list": "Removed from a list",
     "show_lists": "Checked lists", "delete_list": "Deleted a list",
@@ -138,7 +139,7 @@ def _action(line: str) -> dict | None:
     return {"label": label, "detail": f"{name}({args})\n→ {result}"}
 
 
-_FAILED_RESULT = re.compile(r"^\s*(?:error|failed)|\b(?:can't|cannot|couldn't|could not|failed|no device|"
+_FAILED_RESULT = re.compile(r"^\s*(?:error|failed)|^\s*no [a-z ]{1,20} (?:#\d+|matches)\b|\b(?:can't|cannot|couldn't|could not|failed|no device|"
                             r"not found|isn't available|unavailable)\b", re.IGNORECASE)
 
 

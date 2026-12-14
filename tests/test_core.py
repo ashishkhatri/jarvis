@@ -548,3 +548,27 @@ def test_two_requests_at_once_keep_their_own_settings(tmp_path):
         await asyncio.gather(briefing(), room())
     asyncio.run(both())
     assert seen == {"briefing": (3000, ["briefing"]), "room": None}
+
+
+def test_already_done_is_believed_only_after_a_real_action(tmp_path):
+    # Dec 13: "1:30pm was not 12 hours ago" got a good answer ("I've already set Tiger's next dose
+    # for 10:55 AM tomorrow...") that the promise check threw away, though it had been set a
+    # minute before. With a real action in the last few minutes, "already" is believed.
+    said = ("You're right, sir. 1:30 PM was only about 9 and a half hours ago. I've already set Tiger's next "
+            "dose for 10:55 AM tomorrow. Is that the timing you want?")
+    j, client = make(tmp_path, [said])
+    j.memory.log("room:web", "tool", "set_reminder({\"when\": \"2026-12-14T10:55\"}) -> Reminder #39 set for Monday 10:55 AM.")
+    assert run(j.brain.respond("1:30pm was not 12 hours ago.", session="room:web")) == said
+    assert len(client.requests) == 1
+    # Nothing done lately (or only a failed attempt): still checked.
+    client.script = [said, "Tiger's next dose is still at 1:30 PM tomorrow, sir."]
+    j.memory.log("room:pc", "tool", "change_routine({\"routine_id\": 37}) -> No routine #37.")
+    run(j.brain.respond("1:30pm was not 12 hours ago.", session="room:pc"))
+    assert len(client.requests) == 3
+
+
+def test_a_failed_tool_isnt_tagged_as_done():
+    # The chat showed "Changed a repeating reminder" for a change that answered "No routine #37."
+    from jarvis.web import _action
+    assert _action('change_routine({"routine_id": 37, "time": "10:55"}) -> No routine #37.')["label"].endswith("(failed)")
+    assert "(failed)" not in _action('cancel_reminder({"reminder_id": 37}) -> Reminder #37 cancelled.')["label"]
