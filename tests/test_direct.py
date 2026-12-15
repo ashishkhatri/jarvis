@@ -137,3 +137,26 @@ def test_security_phrasings_from_lessons(tmp_path):
     from jarvis.direct import SECURE
     for said in ["tell me if the home is secure", "check whether the house is locked up", "check the house security"]:
         assert SECURE.match(said), said
+
+
+def test_tiger_due_however_its_asked(tmp_path):
+    # Dec 14: "When's Tiger's medicine due?" missed the instant answer (only "when is" was known)
+    # and went to the model, which wasn't reachable.
+    import asyncio
+    from jarvis import trackers as tr
+    from jarvis.direct import direct_reply
+    from jarvis.tools import ToolContext, ToolRegistry
+    from test_core import make
+    j, _ = make(tmp_path, [])
+    reg = ToolRegistry()
+    tr.register_tracker_tools(reg, j.memory)
+    ctx = ToolContext(memory=j.memory, settings=j.settings)
+    for name in ("Tiger's thyroid medicine", "Nela's eye drops", "Nela's probiotics"):
+        asyncio.run(reg.get("setup_tracker").run(ctx, {"name": name, "every": "12 hours", "not_before": True}))
+    asyncio.run(reg.get("log_event").run(ctx, {"tracker": "tiger"}))
+    for q in ("When's Tiger's medicine due?", "When does Tiger get his medicine next?",
+              "When's Tiger's next medicine?", "when should Tiger have his medicine again"):
+        assert asyncio.run(direct_reply(j.brain, q, "default")).startswith("Tiger's thyroid medicine was last logged"), q
+    assert asyncio.run(direct_reply(j.brain, "When's Nela's next eye drop?", "default")).startswith("Nela's eye drops")
+    for q in ("When's Nela due?", "When's dinner?", "when's my next appointment"):   # ambiguous or not a tracker
+        assert asyncio.run(direct_reply(j.brain, q, "default")) is None, q

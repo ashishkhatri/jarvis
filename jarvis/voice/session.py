@@ -421,11 +421,16 @@ class RoomSession:
                 self._wake_requested = False
                 log.info("[%s] %s", self.endpoint.name, "tapped to talk" if tapped else "wake word")
                 self.state = LISTENING
-                # keep words said in the same breath as the wake word; a tap starts clean
-                self.buffer = [] if tapped else list(self.preroll)
+                # Keep the moment before: words said in the same breath as the wake word, or
+                # straight after tapping the phone's mic, before the server had started listening.
+                self.buffer = list(self.preroll)
                 self.endpointer.reset(no_speech_timeout=self.listen_timeout)
                 await self.endpoint.set_state("listening")
-                await self._chime()
+                if not tapped:
+                    # A tap gets no chime: the phone holds its mic back while his audio plays (so it
+                    # doesn't send his voice back to him), which swallowed "when is" when people
+                    # started talking straight away. The phone buzzes itself instead.
+                    await self._chime()
             return
 
         # LISTENING or FOLLOWUP

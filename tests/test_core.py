@@ -572,3 +572,18 @@ def test_a_failed_tool_isnt_tagged_as_done():
     from jarvis.web import _action
     assert _action('change_routine({"routine_id": 37, "time": "10:55"}) -> No routine #37.')["label"].endswith("(failed)")
     assert "(failed)" not in _action('cancel_reminder({"reminder_id": 37}) -> Reminder #37 cancelled.')["label"]
+
+
+def test_without_the_model_quick_things_still_work_and_he_says_so(tmp_path):
+    # LM Studio's PC off or unreachable: instant answers come straight away (no waiting on
+    # embeddings or timeouts), and anything that needs the model gets a plain answer at once.
+    import time
+    j, client = make(tmp_path, [])
+    client.with_options = lambda **kw: client          # looks like the real client
+    j.brain.settings.llm_base_url = "http://127.0.0.1:9/v1"   # nothing listens there
+    started = time.monotonic()
+    assert "milk" in run(j.brain.respond("add milk to my shopping list")).lower()
+    assert "milk" in run(j.brain.respond("what's on my shopping list")).lower()
+    said = run(j.brain.respond("what's the capital of France?"))
+    assert "can't reach my thinking model" in said and "log trackers" in said
+    assert client.requests == [] and time.monotonic() - started < 5

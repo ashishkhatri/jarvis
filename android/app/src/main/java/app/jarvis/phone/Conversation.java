@@ -126,6 +126,7 @@ final class Conversation {
                                 out.status(heardSomething ? "Jarvis" : "I didn't hear anything");
                                 stop();
                             } else if (s.equals("listening")) {
+                                if (!listened) buzz();   // "go ahead": silent, so the mic hears only you
                                 listened = true;
                                 out.status("Listening…");
                             } else if (s.equals("thinking")) {
@@ -163,6 +164,15 @@ final class Conversation {
             if (active) out.status("Couldn't reach Jarvis: " + (e.getMessage() == null ? e.toString() : e.getMessage()));
         } finally {
             stop();
+        }
+    }
+
+    private void buzz() {
+        try {
+            context.getSystemService(android.os.VibratorManager.class).getDefaultVibrator()
+                    .vibrate(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_CLICK));
+        } catch (Exception ignored) {
+            // no buzz is fine
         }
     }
 

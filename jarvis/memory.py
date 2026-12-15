@@ -210,7 +210,14 @@ class Memory:
         """Names Jarvis knows (people, pets, places), to help speech recognition spell them right."""
         import re
 
-        text = " ".join(r["text"] for r in self.list_facts())
+        # Trackers and lists first: they're what people name out loud most ("Tiger's medicine").
+        text = ""
+        for table in ("trackers", "lists"):
+            try:
+                text += " " + " ".join(r["name"] for r in self._query(f"SELECT name FROM {table}"))
+            except sqlite3.OperationalError:  # not set up yet
+                pass
+        text += " " + " ".join(r["text"] for r in self.list_facts())
         text += " " + " ".join(r["text"] for r in self._query("SELECT text FROM notes ORDER BY id DESC LIMIT 200"))
         seen: dict[str, None] = {}
         for word in re.findall(r"\b[A-Z][a-zA-Z'-]{2,}\b", text):

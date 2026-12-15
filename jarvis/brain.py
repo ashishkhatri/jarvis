@@ -544,6 +544,31 @@ class Brain:
                 "for this model is too small and it is cutting Jarvis's instructions and memory. "
                 "Set Context Length to 32768 in LM Studio and reload the model.", read, int(expected))
 
+    async def model_reachable(self) -> bool:
+        """Is the model server answering at all? A plain connection, at most ~1.5 s, remembered for
+        20 s. A PC that's off or asleep doesn't refuse connections, it just never answers, so
+        without this every request would wait out the full timeout (and retries) first."""
+        from urllib.parse import urlparse
+
+        now = time.monotonic()
+        cached = getattr(self, "_reachable", None)
+        if cached and now - cached[1] < 20:
+            return cached[0]
+        if not hasattr(self.client, "with_options"):   # tests' fake model: always there
+            return True
+        url = urlparse(self.settings.llm_base_url)
+        port = url.port or (443 if url.scheme == "https" else 80)
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(url.hostname, port), timeout=1.5)
+            writer.close()
+            ok = True
+        except (OSError, asyncio.TimeoutError):
+            ok = False
+        if not ok and (not cached or cached[0]):
+            log.warning("Can't reach the model at %s:%s", url.hostname, port)
+        self._reachable = (ok, now)
+        return ok
+
     def _acted_recently(self, session: str, minutes: int = 15) -> bool:
         """Did an action (not a lookup) succeed in this conversation in the last few minutes?"""
         since = (datetime.now(timezone.utc) - timedelta(minutes=minutes)).isoformat(timespec="seconds")
@@ -743,6 +768,10 @@ class Brain:
         if shortcut:  # a phrase they taught: it means what they said it means
             log.info("Spoken shortcut (lesson #%s): handling it as %r", shortcut["id"], shortcut["lesson"])
             text = shortcut["lesson"]
+        online = await self.model_reachable()
+        if not online and self.notebook:
+            # Don't wait on embeddings from a PC that isn't there: keyword search for a minute.
+            self.notebook._embed_off_until = max(self.notebook._embed_off_until, time.monotonic() + 60)
         messages = await self.prepare_messages(text, session, channel)
         self.memory.log(session, "user", said)
         note = None if shortcut else await self._answer_approval(text, session, ctx, voice_approval)
@@ -768,6 +797,13 @@ class Brain:
                 self.memory.log(session, "tool", f"quick_command() -> {quick}")
                 self.memory.log(session, "assistant", quick)
                 return quick
+            if not online:  # it needs the model, and the model isn't there: say so now, not after a timeout
+                reply = (f"I can't reach my thinking model on your PC right now, {self.settings.user_name}. "
+                         "I can still log trackers and tell you when they're due, read and add to your lists, "
+                         "and give you the time, the weather, your schedule and a security check.")
+                log.warning("Model at %s isn't reachable; answered without it", self.settings.llm_base_url)
+                self.memory.log(session, "assistant", reply)
+                return reply
             from .intents import is_good_morning
 
             # "Give me my briefing" any time; "good morning" once a morning.

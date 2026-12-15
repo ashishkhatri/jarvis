@@ -55,6 +55,9 @@ SECURE = _c(r"(?:are we |is (?:the |my )?(?:house|home) (?:all )?)(?:secure|lock
             r"(?:run|do|give me) (?:a |the )?(?:quick )?(?:security|safety) check(?: (?:and|then) (?:tell|let) me(?: know)?)?")
 TRACKER_DUE = _c(r"when (?:is|are|can i give|can (?:she|he|they) (?:have|get)|should i give|do i give|"
                  r"is the next|'s the next) (?P<what>.+?)(?:'s)?(?: next)?(?: (?:dose|one))?(?: due| next| again)?")
+# "When does Tiger get his medicine next?": the tracker is named by who plus what.
+TRACKER_DUE_WHO = _c(r"when (?:does|do|should|can|will) (?P<who>[\w' ]+?) (?:get|have|take|need|be given|be due for) "
+                     r"(?:his |her |their |its |the |a |another )?(?P<what>[\w' ]+?)(?: next| again| dose)?")
 TRACKER_LAST = _c(r"when did (?:i|we) last (?:give|do|change|feed|water) (?P<what>.+)|"
                   r"when was (?P<what2>.+?) last (?:given|done|changed|fed|watered|logged)")
 FRESH = _c(r"(?:let's |can we |please )?(?:start (?:fresh|over|again|a new conversation)|new conversation|"
@@ -66,6 +69,7 @@ LIST_READ = _c(r"what(?:'s| is| do i have) on (?:my |the |our )?(?P<list>[\w' -]
 async def direct_reply(brain, text: str, session: str) -> str | None:
     """A ready answer for a common question, or None to let the model handle it."""
     core = re.sub(r"\s*[?.!,]+\s*", " ", _core(text)).strip()  # "are we secure or not? Quick." in one piece
+    core = re.sub(r"^(when|what|where|how)'s\b", r"\1 is", core, flags=re.IGNORECASE)  # "When's...": speech writes it so
     s = brain.settings
     tz = ZoneInfo(s.timezone)
     now = datetime.now(tz)
@@ -98,6 +102,9 @@ async def direct_reply(brain, text: str, session: str) -> str | None:
         m = TRACKER_DUE.match(core)
         if m:
             return _tracker(brain, tz, m["what"], last=False)
+        m = TRACKER_DUE_WHO.match(core)
+        if m:
+            return _tracker(brain, tz, f"{m['who']} {m['what']}", last=False)
         m = TRACKER_LAST.match(core)
         if m:
             return _tracker(brain, tz, m["what"] or m["what2"], last=True)

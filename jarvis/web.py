@@ -848,7 +848,9 @@ class WebService:
             from .voice.engines import Transcriber, make_speaker
 
             s = self.j.settings
-            self.stt = self.stt or Transcriber(s.stt_model, s.stt_device, s.stt_compute)
+            if self.stt is None:
+                self.stt = Transcriber(s.stt_model, s.stt_device, s.stt_compute)
+                self.stt.vocabulary = self.j.memory.vocabulary  # spell known names right
             self.tts = self.tts or make_speaker(s)
         return self.stt, self.tts
 

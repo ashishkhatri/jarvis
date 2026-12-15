@@ -368,3 +368,19 @@ def test_a_locked_phone_conversation_tells_the_brain_no_spoken_approvals():
     assert s.wake_now(locked=True)
     asyncio.run(s.run())
     assert brain.approval is False and s.voice_approval is True   # back to normal once it's over
+
+
+def test_a_tap_keeps_the_first_words_and_plays_no_chime():
+    # Dec 14: "when is Tiger's medicine due" was heard as "Tiger's medicine Dew". The phone held
+    # its mic back while the chime played, and the tap threw away the moment before listening.
+    from jarvis.voice.session import FRAME_SAMPLES
+    frames = loud(10) + loud(10) + quiet(12) + quiet(30)   # talking from the moment of the tap
+    ep = FakeEndpoint(frames)
+    stt = FakeSTT(["when is Tiger's medicine due"])
+    s = RoomSession(ep, FakeBrain(["8:29 AM, sir."]), FakeWake(), stt, FakeTTS(),
+                    listen_timeout=3.0, followup_seconds=2.0)
+    assert s.wake_now()
+    asyncio.run(s.run())
+    assert stt.lengths[0] >= 20 * FRAME_SAMPLES      # the first frame and everything after it
+    from jarvis.voice.engines import chime
+    assert (len(chime()), 16_000) not in ep.played                    # no chime

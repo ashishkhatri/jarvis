@@ -256,6 +256,8 @@ class RoomHub:
                     s = self.j.settings
                     stt, tts = await asyncio.to_thread(
                         lambda: (Transcriber(s.stt_model, s.stt_device, s.stt_compute), make_speaker(s)))
+                if hasattr(stt, "vocabulary"):
+                    stt.vocabulary = self.j.memory.vocabulary  # spell known names right ("Nela", "Tiger's")
                 self._stt, self._tts = LockedEngine(stt), LockedEngine(tts)
         return self._stt, self._tts
 
