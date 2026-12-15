@@ -544,6 +544,48 @@ class Brain:
                 "for this model is too small and it is cutting Jarvis's instructions and memory. "
                 "Set Context Length to 32768 in LM Studio and reload the model.", read, int(expected))
 
+    # --- while the model is unreachable ------------------------------------------
+    HELD_KEY = "held_for_model"
+
+    def hold_for_model(self, text: str, session: str) -> None:
+        """Keep a message that needs the model until it can be reached (see catch_up)."""
+        held = json.loads(self.memory.get(self.HELD_KEY) or "[]")
+        held.append({"text": text, "session": session, "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+        self.memory.put(self.HELD_KEY, json.dumps(held[-30:]))
+
+    def held_for_model(self) -> list[dict]:
+        return json.loads(self.memory.get(self.HELD_KEY) or "[]")
+
+    async def catch_up(self) -> list[str]:
+        """Once the model answers again, handle what was kept while it couldn't be reached: per
+        conversation, everything said, in one request (people repeat themselves when they're not
+        understood). Returns the replies."""
+        held = self.held_for_model()
+        if not held or not await self.model_reachable():
+            return []
+        self.memory.put(self.HELD_KEY, "[]")
+        tz = ZoneInfo(self.settings.timezone)
+        replies = []
+        for session in dict.fromkeys(h["session"] for h in held):
+            lines = []
+            for h in (h for h in held if h["session"] == session):
+                at = datetime.fromisoformat(h["at"]).astimezone(tz).strftime("%I:%M %p").lstrip("0")
+                lines.append(f"- At {at}: {h['text']}")
+            now = datetime.now(tz).strftime("%I:%M %p").lstrip("0")
+            request = (f"[While my thinking model couldn't be reached, the user said this; I told them I'd take care "
+                       f"of it when it was back. It's now {now}. Handle it now, using the times it was said (a dose "
+                       f"\"at 12:50\" happened at 12:50). If they said the same thing more than once, do it once. "
+                       f"If something was due at a time that has now passed, say so rather than doing it late. Then "
+                       f"tell them briefly what you did.]\n" + "\n".join(lines))
+            try:
+                replies.append(await self.respond(request, session=session, log_user=False))
+            except Exception:
+                log.exception("Catching up on kept messages failed")
+                for h in held:
+                    if h["session"] == session:
+                        self.hold_for_model(h["text"], session)   # keep them for the next try
+        return replies
+
     async def model_reachable(self) -> bool:
         """Is the model server answering at all? A plain connection, at most ~1.5 s, remembered for
         20 s. A PC that's off or asleep doesn't refuse connections, it just never answers, so
@@ -618,13 +660,13 @@ class Brain:
 
     # --- main loop ---------------------------------------------------------
     async def respond(self, text: str, session: str = "default", channel: str = "text", notify=None,
-                      voice_approval: bool = True) -> str:
+                      voice_approval: bool = True, log_user: bool = True) -> str:
         """notify(text) is an optional async callback for interim messages (\"one moment...\").
         voice_approval=False: a spoken "yes" can't approve anything (the phone is locked)."""
         self._turn = {"model": [], "tools": []}
         started = time.monotonic()
         try:
-            reply = await self._respond(text, session, channel, notify, voice_approval)
+            reply = await self._respond(text, session, channel, notify, voice_approval, log_user)
             if self.notebook and self._turn["model"]:  # skip fast-path and yes/no answers
                 self.notebook.after_turn(text, reply, session)
             return reply
@@ -752,7 +794,8 @@ class Brain:
             home = block + ("\n\n# " + home if home else "")
         return self.build_messages(text, session, channel, related, home)
 
-    async def _respond(self, text: str, session: str, channel: str, notify, voice_approval: bool = True) -> str:
+    async def _respond(self, text: str, session: str, channel: str, notify, voice_approval: bool = True,
+                       log_user: bool = True) -> str:
         self._max_tokens = self.settings.briefing_max_tokens if text.startswith("[Morning briefing") else None
         text = text.strip()
         if not text:
@@ -773,7 +816,8 @@ class Brain:
             # Don't wait on embeddings from a PC that isn't there: keyword search for a minute.
             self.notebook._embed_off_until = max(self.notebook._embed_off_until, time.monotonic() + 60)
         messages = await self.prepare_messages(text, session, channel)
-        self.memory.log(session, "user", said)
+        if log_user:  # (catching up on kept messages: they're already in the conversation)
+            self.memory.log(session, "user", said)
         note = None if shortcut else await self._answer_approval(text, session, ctx, voice_approval)
         if note:  # a yes or no to an action: the outcome is said straight from what happened
             self.memory.log(session, "assistant", note)
@@ -797,11 +841,11 @@ class Brain:
                 self.memory.log(session, "tool", f"quick_command() -> {quick}")
                 self.memory.log(session, "assistant", quick)
                 return quick
-            if not online:  # it needs the model, and the model isn't there: say so now, not after a timeout
-                reply = (f"I can't reach my thinking model on your PC right now, {self.settings.user_name}. "
-                         "I can still log trackers and tell you when they're due, read and add to your lists, "
-                         "and give you the time, the weather, your schedule and a security check.")
-                log.warning("Model at %s isn't reachable; answered without it", self.settings.llm_base_url)
+            if not online:  # it needs the model, and the model isn't there: keep it for when it's back
+                self.hold_for_model(said, session)
+                reply = (f"I can't reach my thinking model on your PC right now, {self.settings.user_name}, so I've "
+                         "kept that and I'll take care of it as soon as it's back.")
+                log.warning("Model at %s isn't reachable; kept the message for later", self.settings.llm_base_url)
                 self.memory.log(session, "assistant", reply)
                 return reply
             from .intents import is_good_morning

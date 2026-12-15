@@ -117,6 +117,10 @@ class Scheduler:
             else:
                 await self._say(f"Pardon the interruption, {name}. A reminder: {r['text']}.")
         await self._promise_checkins(now)
+        if self.j.brain.held_for_model():   # the model's back? handle what was kept meanwhile
+            for reply in await self.j.brain.catch_up():
+                if reply:
+                    await self.announce(reply)   # (already in the conversation; this tells you)
         self._prefetch_briefing()
         await self._run_routines()
         monitor = getattr(self.j.brain, "monitor", None)

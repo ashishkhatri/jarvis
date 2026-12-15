@@ -297,6 +297,74 @@ def _tracker_log(memory, settings, core: str, tz, now: datetime) -> str | None:
 
 
 # --- entry point ----------------------------------------------------------------
+# "Take this down: L-4732", "make a note that the plumber comes Friday"
+NOTE = _c(r"(?:take (?:this|that) down|take (?:a |this )?note(?: of (?:this|that))?|make a note(?: of (?:this|that))?|note to self|"
+          r"note (?:this|that)(?: down)?|write (?:this|that) down|jot (?:this|that) down|note)"
+          r"(?:\s*[:,.]\s*|\s+that\s+|\s+)(?P<text>\S.*)")
+
+# "Remind me in 20 minutes to eat", "remind me to call mom at 5:30 PM", "remind me at 3 PM to..."
+_N = r"(?P<n>\d+|a|an|one|two|three|four|five|ten|fifteen|twenty|thirty|forty five|forty-five|half an?)"
+_UNIT = r"(?P<unit>minutes?|mins?|hours?|hrs?)"
+_CLOCK = (r"(?P<h>\d{1,2})(?:[:.](?P<m>\d{2}))?\s*(?P<half>[ap]\.?\s?m\.?)?"
+          r"(?:\s+(?P<part>tonight|this evening|this afternoon|this morning|tomorrow(?: morning| afternoon| evening| night)?))?")
+REMIND_IN = [_c(rf"remind me in {_N} {_UNIT} to (?P<what>.+)"), _c(rf"remind me to (?P<what>.+?) in {_N} {_UNIT}")]
+REMIND_AT = [_c(rf"remind me at {_CLOCK} to (?P<what>.+)"), _c(rf"remind me to (?P<what>.+?) at {_CLOCK}")]
+_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10, "fifteen": 15,
+          "twenty": 20, "thirty": 30, "forty five": 45, "forty-five": 45}
+
+
+def _in_minutes(m: re.Match) -> float | None:
+    n = m["n"].lower()
+    if n.startswith("half"):
+        amount = 0.5
+    else:
+        amount = int(n) if n.isdigit() else _WORDS.get(n)
+    if not amount:
+        return None
+    return amount * (60 if m["unit"].lower().startswith("h") else 1)
+
+
+def _at_time(m: re.Match, now: datetime) -> datetime | None:
+    """The next time it's h:mm, from "at 5:30 PM", "at 7 tomorrow morning". A bare "at 3"
+    (morning or afternoon?) is left to the model."""
+    h, mins = int(m["h"]), int(m["m"] or 0)
+    half = (m["half"] or "").lower().replace(".", "").replace(" ", "")
+    part = (m["part"] or "").lower()
+    if h > 23 or mins > 59 or (half and h > 12):
+        return None
+    if half:
+        h = h % 12 + (12 if half == "pm" else 0)
+    elif any(w in part for w in ("tonight", "evening", "afternoon", "night")):
+        h = h % 12 + 12
+    elif "morning" in part:
+        h = h % 12
+    elif h <= 12 and not m["m"]:
+        return None
+    elif h < 12 and m["m"]:  # "at 5:30": the next 5:30, morning or evening
+        options = [now.replace(hour=hh, minute=mins, second=0, microsecond=0) for hh in (h, h + 12)]
+        future = [o for o in options if o > now]
+        return min(future) if future else options[0] + timedelta(days=1)
+    when = now.replace(hour=h, minute=mins, second=0, microsecond=0)
+    if part.startswith("tomorrow") or when <= now:
+        when += timedelta(days=1)
+    return when
+
+
+_REPEATS = re.compile(r"\b(?:every|each|daily|weekly|monthly|weekdays?|weekends?|repeat|always|other day)\b", re.I)
+
+
+def _remind(memory, settings, what: str, when: datetime, tz, now: datetime) -> str | None:
+    from datetime import timezone as _tz
+
+    from .trackers import _clock
+
+    what = re.sub(r"^(?:that i (?:need|have) to|that i should|that|about) ", "", what.strip(), flags=re.I)
+    if not what or when <= now or _REPEATS.search(what):   # repeating ones are routines: the model
+        return None
+    memory.add_reminder(when.astimezone(_tz.utc).isoformat(timespec="seconds"), what)
+    return f"I'll remind you at {_clock(when.astimezone(_tz.utc), tz)} to {what}, {settings.user_name}."
+
+
 def fast_reply(text: str, settings, memory=None, now: datetime | None = None) -> str | None:
     """The answer to an exact command, or None if the model should handle it."""
     core = _core(text)
@@ -331,4 +399,20 @@ def fast_reply(text: str, settings, memory=None, now: datetime | None = None) ->
         reply = _list_change(memory, settings, m["items"], m["list"], remove=True)
         if reply:
             return reply
+    m = NOTE.match(core)
+    if m and len(m["text"]) <= 300:
+        memory.add_note(m["text"].strip())
+        return f"Noted, {name}: {m['text'].strip().rstrip('.')}."
+    for pat in REMIND_IN:
+        m = pat.match(core)
+        if m and (minutes := _in_minutes(m)):
+            reply = _remind(memory, settings, m["what"], now + timedelta(minutes=minutes), tz, now)
+            if reply:
+                return reply
+    for pat in REMIND_AT:
+        m = pat.match(core)
+        if m and (when := _at_time(m, now)):
+            reply = _remind(memory, settings, m["what"], when, tz, now)
+            if reply:
+                return reply
     return _tracker_log(memory, settings, core, tz, now)

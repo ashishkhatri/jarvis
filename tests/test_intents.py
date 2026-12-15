@@ -128,3 +128,27 @@ def test_adding_without_a_list_uses_the_only_list(tmp_path):
     j, _ = make(tmp_path, [])
     run(j.registry.get("add_to_list").run(j.context(), {"list": "Groceries", "items": ["rice"]}))
     assert fast_reply("add milk", j.settings, j.memory) == "Added milk to your groceries list, sir."
+
+
+def test_notes_and_reminders_without_the_model(tmp_path):
+    # With LM Studio unreachable, "take this down. L-4732." was lost. Plain notes and one-off
+    # reminders are now done straight from the words.
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from jarvis.intents import fast_reply
+    j, _ = make(tmp_path, [])
+    tz = ZoneInfo(j.settings.timezone)
+    now = datetime.now(tz).replace(second=0, microsecond=0)
+    assert fast_reply("take this down. L-4732.", j.settings, j.memory, now) == "Noted, sir: L-4732."
+    assert fast_reply("note to self: buy filters", j.settings, j.memory, now) == "Noted, sir: buy filters."
+    assert [n["text"] for n in j.memory.list_notes()] == ["buy filters", "L-4732"]
+    assert fast_reply("Remind me in 20 minutes to eat", j.settings, j.memory, now).startswith("I'll remind you at")
+    assert fast_reply("remind me to call the vet back in half an hour", j.settings, j.memory, now)
+    assert fast_reply("remind me at 7 tomorrow morning to take the bins out", j.settings, j.memory, now) \
+        == "I'll remind you at 7:00 AM tomorrow to take the bins out, sir."
+    due = sorted(datetime.fromisoformat(r["due_utc"]).astimezone(tz) for r in j.memory.pending_reminders())
+    assert due[0] == now + timedelta(minutes=20) and due[1] == now + timedelta(minutes=30)
+    # Left to the model: a bare "at 3" (morning or afternoon?), repeating reminders, and anything longer.
+    for q in ("remind me at 3 to call", "remind me to take my pills every day at 8:00 AM",
+              "I took my medicine at 12.50, and remind me to eat 30 minutes after"):
+        assert fast_reply(q, j.settings, j.memory, now) is None, q

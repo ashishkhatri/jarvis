@@ -585,5 +585,30 @@ def test_without_the_model_quick_things_still_work_and_he_says_so(tmp_path):
     assert "milk" in run(j.brain.respond("add milk to my shopping list")).lower()
     assert "milk" in run(j.brain.respond("what's on my shopping list")).lower()
     said = run(j.brain.respond("what's the capital of France?"))
-    assert "can't reach my thinking model" in said and "log trackers" in said
+    assert "can't reach my thinking model" in said and "kept that" in said
     assert client.requests == [] and time.monotonic() - started < 5
+
+
+def test_what_he_cant_do_without_the_model_is_kept_and_done_when_its_back(tmp_path):
+    # Dec 15: with LM Studio unreachable, a new Prilosec tracker, a 12:50 dose and a note were
+    # all answered "can't reach my thinking model" and lost. Now they're kept, and handled in one
+    # go (said twice: done once) as soon as the model answers again.
+    j, client = make(tmp_path, [[("setup_tracker", {"name": "Prilosec", "every": "2 days"})],
+                                "Set up the Prilosec tracker, every other day, sir."])
+    client.with_options = lambda **kw: client
+    j.brain.settings.llm_base_url = "http://127.0.0.1:9/v1"   # unreachable
+    first = "I took my Prilosec at 12:50. I take it every other day; remind me to eat 30 minutes after."
+    said = run(j.brain.respond(first))
+    assert "I've kept that" in said and client.requests == []
+    run(j.brain.respond("Yes, I'm aware. I'm telling you about a new tracker: Prilosec, every other day."))
+    assert len(j.brain.held_for_model()) == 2
+    assert run(j.brain.catch_up()) == []                      # still unreachable: nothing yet
+    import time as _time
+    j.brain._reachable = (True, _time.monotonic())            # LM Studio's back
+    assert run(j.brain.catch_up()) == ["Set up the Prilosec tracker, every other day, sir."]
+    sent = next(m["content"] for m in client.requests[0]["messages"] if m["role"] == "user"
+                and "[While my thinking model couldn't be reached" in (m["content"] or ""))
+    assert first in sent and "do it once" in sent
+    assert j.brain.held_for_model() == []
+    users = [m["content"] for m in j.memory.recent_messages("default", 20) if m["role"] == "user"]
+    assert len(users) == 2 and not any(u.startswith("[While") for u in users)   # your words, not the catch-up note
