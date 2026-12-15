@@ -284,8 +284,11 @@ class RoomSession:
         await self.endpoint.set_state("thinking")
         started = time.monotonic()
         heard = strip_wake_phrase(await asyncio.to_thread(self.stt.transcribe, audio))
-        log.info("[%s] speech-to-text: %.1f s of audio in %.1f s", self.endpoint.name,
-                 len(audio) / SAMPLE_RATE, time.monotonic() - started)
+        ended = getattr(self.endpointer, "ended_by", "")
+        log.info("[%s] speech-to-text: %.1f s of audio in %.1f s%s", self.endpoint.name,
+                 len(audio) / SAMPLE_RATE, time.monotonic() - started, f" (turn ended by {ended})" if ended else "")
+        if hasattr(self.endpointer, "ended_by"):
+            self.endpointer.ended_by = ""
         if heard and is_hallucination(heard) and len(audio) < 4 * SAMPLE_RATE:
             log.info("[%s] ignoring %r (likely a mis-hearing of background noise)", self.endpoint.name, heard)
             heard = ""

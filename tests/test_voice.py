@@ -156,6 +156,30 @@ def test_endpointer_events():
     assert events.count("speech_start") == 1 and events[-1] == "end"
 
 
+def test_a_long_request_isnt_cut_off():
+    # Dec 15: a long spoken request was cut off mid-sentence. Turns ran at most 20 s, and any
+    # 0.8 s pause ended them. Now: up to 60 s, and once you've talked a while a pause to think
+    # (up to 1.6 s) doesn't end it. A short command still ends at 0.8 s.
+    from jarvis.voice.session import FRAME_SECONDS
+    def turn(frames):
+        e = Endpointer()
+        for f in quiet(30):
+            e.track_background(f)
+        e.reset(no_speech_timeout=5.0)
+        for i, f in enumerate(frames):
+            if e.update(f) == "end":
+                return i, e.ended_by
+        return None, ""
+    sec = lambda s: round(s / FRAME_SECONDS)
+    # A 30-second request with a few thinking pauses of ~1.2 s: all of it is one turn.
+    talk = (loud(sec(8)) + quiet(sec(1.2))) * 3 + loud(sec(6)) + quiet(sec(2))
+    at, why = turn(talk)
+    assert at is not None and at >= sec(30) and "1.6 s pause" in why
+    assert turn(loud(sec(70)))[1] == "the 60 s length limit"
+    at, why = turn(loud(sec(1.5)) + quiet(sec(2)))                 # "what time is it": quick
+    assert at < sec(2.4) and "0.8 s pause" in why
+
+
 def test_levels_and_helpers():
     assert frame_dbfs(loud(1)[0]) > -30 > frame_dbfs(quiet(1)[0])
     assert strip_wake_phrase("Hey Jarvis, lights off") == "lights off"

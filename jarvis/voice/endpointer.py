@@ -28,13 +28,18 @@ class Endpointer:
         min_speech_db: float = -50.0,  # and never quieter than this
         start_frames: int = 2,         # consecutive loud frames to start speech
         min_speech_seconds: float = 0.32,  # less loud audio than this in a turn = just a noise
-        silence_seconds: float = 0.8,  # quiet after speech that ends the turn
-        max_seconds: float = 20.0,     # hard cap on one utterance
+        silence_seconds: float = 0.8,  # quiet after speech that ends a short turn
+        long_silence_seconds: float = 1.6,  # ...and once you've been talking a while (a pause to think)
+        long_after_seconds: float = 4.0,    # speech before a turn counts as long
+        max_seconds: float = 60.0,     # hard cap on one utterance (20 s cut off long requests)
     ):
         self.margin_db = margin_db
         self.min_speech_db = min_speech_db
         self.start_frames = start_frames
         self.silence_frames = max(1, round(silence_seconds / FRAME_SECONDS))
+        self.long_silence_frames = max(self.silence_frames, round(long_silence_seconds / FRAME_SECONDS))
+        self.long_after_frames = round(long_after_seconds / FRAME_SECONDS)
+        self.ended_by = ""   # why the last turn ended: "a pause" or "the length limit" (for the log)
         self.max_frames = round(max_seconds / FRAME_SECONDS)
         self.min_speech_frames = max(1, round(min_speech_seconds / FRAME_SECONDS))
         self.floor_db = -60.0
@@ -83,13 +88,17 @@ class Endpointer:
         else:
             self._quiet_run += 1
         if self._frames >= self.max_frames:
+            self.ended_by = f"the {self.max_frames * FRAME_SECONDS:.0f} s length limit"
             return "end"
-        if self._quiet_run >= self.silence_frames:
+        # A short command ends at a short pause; a long request gets a longer one, to think.
+        needed = self.long_silence_frames if self._speech_frames >= self.long_after_frames else self.silence_frames
+        if self._quiet_run >= needed:
             if self._speech_frames < self.min_speech_frames:
                 # Just a click or a breath: back to waiting for real speech.
                 self.started = False
                 self._loud_run = 0
                 self._speech_frames = 0
                 return "noise" if self._frames < self._timeout_frames else "timeout"
+            self.ended_by = f"a {needed * FRAME_SECONDS:.1f} s pause"
             return "end"
         return None
