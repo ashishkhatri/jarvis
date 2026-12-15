@@ -100,6 +100,9 @@ public class TalkActivity extends Activity implements Conversation.Listener {
         heard.setText("");
         reply.setText("");
         action.setText("Interrupt");
+        // A long answer (the briefing) outlasts the screen timeout, and a screen going dark used
+        // to end the conversation mid-sentence. Keep it on while he's talking or listening.
+        getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         ListenService.holdOff(true);   // the always-on listener lets go of the mic meanwhile
         talk.start();
     }
@@ -123,7 +126,10 @@ public class TalkActivity extends Activity implements Conversation.Listener {
     @Override public void heard(String text) { runOnUiThread(() -> { heard.setText("You: " + text); reply.setText(""); }); }
     @Override public void reply(String text) { runOnUiThread(() -> reply.setText(text)); }
     @Override public void finished() {
-        runOnUiThread(() -> action.setText("Talk again"));
+        runOnUiThread(() -> {
+            action.setText("Talk again");
+            getWindow().clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        });
         ListenService.holdOff(false);
     }
 }
