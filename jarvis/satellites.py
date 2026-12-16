@@ -1,0 +1,395 @@
+"""Room units: ESPHome voice satellites (e.g. a reSpeaker XVF3800 with a XIAO ESP32S3).
+
+The board listens for its wake word itself and streams what you say after it. Jarvis connects to
+it directly over ESPHome's native API (the job Home Assistant normally does; HA isn't involved),
+finds where you stopped talking, transcribes it, asks the brain, and streams his answer back as
+one WAV the board plays while the rest is still being spoken, sentence by sentence.
+
+Set in .env:  SATELLITES=office@192.168.1.50   (more: comma-separated)
+              SATELLITE_KEY=<the api_key from the board's ESPHome secrets>
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+import socket
+import struct
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+
+log = logging.getLogger(__name__)
+
+SAMPLE_RATE = 16_000
+FRAME = 1280                      # 80 ms, what the endpointer works in
+STREAM_TTL = 600                  # seconds a finished stream can still be fetched
+
+
+def parse_satellites(spec: str) -> list[tuple[str, str]]:
+    """"office@192.168.1.50, bedroom@192.168.1.51" -> [("office", "192.168.1.50"), ...]."""
+    out = []
+    for part in (spec or "").split(","):
+        part = part.strip()
+        if "@" in part:
+            name, host = part.split("@", 1)
+            if name.strip() and host.strip():
+                out.append((name.strip().lower(), host.strip()))
+    return out
+
+
+def _event(name: str):
+    """aioesphomeapi's VoiceAssistantEventType.VOICE_ASSISTANT_<name> (the bare name in tests)."""
+    try:
+        from aioesphomeapi import VoiceAssistantEventType
+    except ImportError:
+        return name
+    return VoiceAssistantEventType[f"VOICE_ASSISTANT_{name}"]
+
+
+# --- his answer, streamed as one WAV the board plays while it's still being made ---------------
+@dataclass
+class AudioStream:
+    """His answer as it's being made. Any number of readers (several rooms, a retried download)
+    each get all of it, from the start."""
+    rate: int = 0
+    chunks: list = field(default_factory=list)
+    changed: asyncio.Event = field(default_factory=asyncio.Event)
+    created: float = field(default_factory=time.monotonic)
+    closed: bool = False
+
+    def _wake(self) -> None:
+        self.changed.set()
+        self.changed = asyncio.Event()   # readers wait on the next one
+
+    def put(self, pcm: np.ndarray, rate: int) -> None:
+        if not self.rate:
+            self.rate = rate
+        if rate != self.rate:   # (one voice, one rate; anything else would play at the wrong speed)
+            idx = np.round(np.arange(0, len(pcm), rate / self.rate)).astype(int)
+            pcm = pcm[idx[idx < len(pcm)]]
+        self.chunks.append(np.asarray(pcm, dtype=np.int16).tobytes())
+        self._wake()
+
+    def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            self._wake()
+
+
+def wav_header(rate: int) -> bytes:
+    """A WAV header for audio of unknown length (a stream): sizes set to the maximum."""
+    big = 0xFFFFFFFF
+    return (b"RIFF" + struct.pack("<I", big) + b"WAVE" + b"fmt " + struct.pack("<IHHIIHH", 16, 1, 1, rate, rate * 2, 2, 16)
+            + b"data" + struct.pack("<I", big - 36))
+
+
+class AudioStreams:
+    """Streams by unguessable id, fetched without signing in (the board can't sign in)."""
+
+    def __init__(self):
+        self._streams: dict[str, AudioStream] = {}
+
+    def open(self) -> tuple[str, AudioStream]:
+        now = time.monotonic()
+        for sid in [k for k, s in self._streams.items() if s.closed and now - s.created > STREAM_TTL]:
+            self._streams.pop(sid, None)
+        sid = secrets.token_urlsafe(18)
+        self._streams[sid] = stream = AudioStream()
+        return sid, stream
+
+    def get(self, sid: str) -> AudioStream | None:
+        return self._streams.get(sid)
+
+    async def body(self, stream: AudioStream):
+        """The WAV, as it's made: header once the voice's rate is known, then each sentence."""
+        while not stream.rate and not stream.closed:
+            await stream.changed.wait()
+        yield wav_header(stream.rate or 24_000)
+        sent = 0
+        while True:
+            while sent < len(stream.chunks):
+                yield stream.chunks[sent]
+                sent += 1
+            if stream.closed:
+                return
+            await stream.changed.wait()
+
+
+# --- one room unit ------------------------------------------------------------------------------
+class Satellite:
+    def __init__(self, manager: "Satellites", name: str, host: str, key: str, port: int = 6053):
+        self.m = manager
+        self.name = name
+        self.host = host
+        self.key = key
+        self.port = port
+        self.client = None
+        self.connected = False
+        self._run: asyncio.Task | None = None
+        self._audio: asyncio.Queue | None = None
+
+    @property
+    def session(self) -> str:
+        return f"room:{self.name}"
+
+    async def run_forever(self) -> None:
+        """Connect, and reconnect whenever the board drops off (power, Wi-Fi, a reflash)."""
+        backoff = 2
+        while True:
+            try:
+                await self._connect_once()
+                backoff = 2
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.warning("[%s] room unit at %s: %s", self.name, self.host, exc)
+            self.connected = False
+            await asyncio.sleep(backoff)
+            backoff = min(backoff * 2, 60)
+
+    async def _connect_once(self) -> None:
+        from aioesphomeapi import APIClient
+
+        gone = asyncio.Event()
+
+        async def on_stop(*_args) -> None:
+            gone.set()
+
+        client = APIClient(self.host, self.port, None, noise_psk=self.key or None, client_info="Jarvis")
+        await client.connect(on_stop=on_stop, login=True)
+        self.client = client
+        info = await client.device_info()
+        log.info("[%s] room unit connected: %s (ESPHome %s) at %s", self.name, info.name,
+                 getattr(info, "esphome_version", "?"), self.host)
+        await self._prefer_hey_jarvis(client)
+        unsubscribe = self.m.subscribe(client, self)
+        self.connected = True
+        try:
+            await gone.wait()
+        finally:
+            self.connected = False
+            try:
+                unsubscribe()
+            except Exception:
+                pass
+            log.warning("[%s] room unit disconnected", self.name)
+
+    async def _prefer_hey_jarvis(self, client) -> None:
+        """If the firmware lets you choose its wake word, choose "Hey Jarvis"."""
+        try:
+            entities, _ = await client.list_entities_services()
+        except Exception as exc:
+            log.info("[%s] couldn't list the unit's settings: %s", self.name, exc)
+            return
+        for e in entities:
+            options = list(getattr(e, "options", None) or [])
+            name = (getattr(e, "name", "") or "").lower()
+            if not options:
+                continue
+            log.info("[%s] setting %r: %s", self.name, getattr(e, "name", ""), ", ".join(options))
+            if "wake" in name and "sensitiv" not in name:
+                choice = next((o for o in options if "jarvis" in o.lower()), None)
+                if choice:
+                    client.select_command(e.key, choice)
+                    log.info("[%s] wake word set to %r", self.name, choice)
+                else:
+                    log.warning("[%s] this firmware has no Hey Jarvis wake word (only: %s)", self.name, ", ".join(options))
+
+    # -- the board's voice pipeline ------------------------------------------------------------
+    async def on_start(self, conversation_id: str = "", flags: int = 0, audio_settings=None,
+                       wake_word_phrase: str | None = None, *_args) -> int:
+        """The board heard its wake word: take its audio over the API (port 0)."""
+        if self._run and not self._run.done():
+            self._run.cancel()
+        self._audio = asyncio.Queue()
+        self._run = asyncio.create_task(self.m.converse(self, conversation_id or "", self._audio))
+        log.info("[%s] wake word%s", self.name, f" ({wake_word_phrase})" if wake_word_phrase else "")
+        return 0
+
+    async def on_audio(self, data: bytes, *_args) -> None:
+        if self._audio is not None:
+            self._audio.put_nowait(data)
+
+    async def on_stop(self, *_args) -> None:
+        if self._audio is not None:
+            self._audio.put_nowait(None)
+
+    def send(self, name: str, data: dict | None = None) -> None:
+        if self.client is not None:
+            self.client.send_voice_assistant_event(_event(name), {k: str(v) for k, v in (data or {}).items()})
+
+
+class Satellites:
+    """All the room units in SATELLITES, kept connected; runs their conversations."""
+
+    def __init__(self, jarvis, hub, streams: AudioStreams | None = None):
+        from .voice.endpointer import Endpointer
+
+        self.j = jarvis
+        self.hub = hub
+        self.streams = streams or AudioStreams()
+        self._make_endpointer = Endpointer
+        s = jarvis.settings
+        self.units = [Satellite(self, name, host, s.satellite_key) for name, host in parse_satellites(s.satellites)]
+        self._tasks: list[asyncio.Task] = []
+
+    def start(self) -> None:
+        if not self.units:
+            return
+        try:
+            import aioesphomeapi  # noqa: F401
+        except ImportError:
+            log.error("SATELLITES is set, but aioesphomeapi isn't installed (run jarvis-update)")
+            return
+        for unit in self.units:
+            self._tasks.append(asyncio.create_task(unit.run_forever()))
+        log.info("Room units: %s", ", ".join(f"{u.name} at {u.host}" for u in self.units))
+
+    @staticmethod
+    def subscribe(client, unit: Satellite):
+        return client.subscribe_voice_assistant(handle_start=unit.on_start, handle_stop=unit.on_stop,
+                                                handle_audio=unit.on_audio)
+
+    def audio_url(self, unit: Satellite, sid: str) -> str:
+        """Where the board fetches his answer: this server's own address on the board's network."""
+        base = self.j.settings.satellite_audio_base
+        if not base:
+            try:
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                    sock.connect((unit.host, 6053))
+                    ip = sock.getsockname()[0]
+            except OSError:
+                ip = "127.0.0.1"
+            base = f"http://{ip}:{self.j.settings.port}"
+        return f"{base.rstrip('/')}/satellite/audio/{sid}.wav"
+
+    # -- a conversation turn -------------------------------------------------------------------
+    async def converse(self, unit: Satellite, conversation_id: str, audio: asyncio.Queue) -> None:
+        from .voice.endpointer import Endpointer
+        from .voice.session import is_hallucination, strip_wake_phrase
+
+        started = time.monotonic()
+        try:
+            unit.send("RUN_START", {"conversation_id": conversation_id})
+            unit.send("STT_START")
+            pcm = await self._listen(unit, audio, Endpointer())
+            if pcm is None:
+                unit.send("ERROR", {"code": "stt-no-text-recognized", "message": "I didn't hear anything."})
+                unit.send("RUN_END")
+                return
+            stt, tts = await self.hub.speech()
+            heard = strip_wake_phrase(await asyncio.to_thread(stt.transcribe, pcm)).strip()
+            if heard and is_hallucination(heard) and len(pcm) < 4 * SAMPLE_RATE:
+                heard = ""
+            log.info("[%s] heard %r (%.1f s of speech)", unit.name, heard, len(pcm) / SAMPLE_RATE)
+            unit.send("STT_END", {"text": heard})
+            if not heard:
+                unit.send("RUN_END")
+                return
+            unit.send("INTENT_START")
+            await self._answer(unit, conversation_id, heard, tts)
+            log.info("[%s] turn took %.1f s to start speaking", unit.name, time.monotonic() - started)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.exception("[%s] conversation failed", unit.name)
+            unit.send("ERROR", {"code": "jarvis-error", "message": str(exc)[:100]})
+            unit.send("RUN_END")
+
+    async def _listen(self, unit: Satellite, audio: asyncio.Queue, endpointer) -> np.ndarray | None:
+        """What you said after the wake word, up to where you stopped talking."""
+        endpointer.reset(no_speech_timeout=6.0)
+        frames: list[np.ndarray] = []
+        pending = np.zeros(0, dtype=np.int16)
+        while True:
+            try:
+                data = await asyncio.wait_for(audio.get(), timeout=10)
+            except asyncio.TimeoutError:
+                data = None
+            if data is None:   # the board stopped sending
+                break
+            pending = np.concatenate([pending, np.frombuffer(data, dtype=np.int16)])
+            done = False
+            while len(pending) >= FRAME:
+                frame, pending = pending[:FRAME], pending[FRAME:]
+                frames.append(frame)
+                event = endpointer.update(frame)
+                if event == "speech_start":
+                    unit.send("STT_VAD_START")
+                elif event == "end":
+                    unit.send("STT_VAD_END")
+                    done = True
+                    break
+                elif event == "timeout":
+                    return None
+            if done:
+                break
+        if not endpointer.started:
+            return None
+        return np.concatenate(frames) if frames else None
+
+    async def _answer(self, unit: Satellite, conversation_id: str, heard: str, tts) -> None:
+        from .voice.engines import phrases, trim_silence, with_pause
+
+        sid, stream = self.streams.open()
+        url = self.audio_url(unit, sid)
+        playing = False
+
+        def begin(text: str, more_to_come: bool) -> None:
+            nonlocal playing
+            if playing:
+                return
+            playing = True
+            # Ask for a follow-up only when he asked a question and has finished.
+            follow = "1" if (not more_to_come and text.rstrip().endswith("?")) else "0"
+            unit.send("INTENT_END", {"conversation_id": conversation_id, "continue_conversation": follow})
+            unit.send("TTS_START", {"text": text})
+            unit.send("TTS_END", {"url": url})
+            unit.send("RUN_END")
+
+        async def speak(text: str) -> None:
+            for words, pause in phrases(text):
+                audio, rate = await asyncio.to_thread(tts.synthesize, words)
+                if len(audio):
+                    stream.put(with_pause(trim_silence(np.asarray(audio, dtype=np.int16), rate), rate, pause), rate)
+
+        async def notify(text: str) -> None:   # an early part (the briefing): start playing now
+            begin(text, more_to_come=True)
+            await speak(text)
+
+        try:
+            reply = await self.j.brain.respond(heard, session=unit.session, channel="voice", notify=notify)
+            begin(reply, more_to_come=False)
+            await speak(reply)
+        finally:
+            if not playing:
+                begin("", more_to_come=False)
+            stream.close()
+
+    async def announce(self, text: str) -> int:
+        """Say something on every connected room unit (reminders, announcements)."""
+        units = [u for u in self.units if u.connected and u.client is not None]
+        if not units or not text:
+            return 0
+        from .voice.engines import phrases, trim_silence, with_pause
+
+        _, tts = await self.hub.speech()
+        sid, stream = self.streams.open()
+        for words, pause in phrases(text):
+            audio, rate = await asyncio.to_thread(tts.synthesize, words)
+            if len(audio):
+                stream.put(with_pause(trim_silence(np.asarray(audio, dtype=np.int16), rate), rate, pause), rate)
+        stream.close()
+        async def one(unit: Satellite) -> bool:
+            try:
+                await unit.client.send_voice_assistant_announcement_await_response(
+                    self.audio_url(unit, sid), 120, text)
+                return True
+            except Exception as exc:
+                log.warning("[%s] couldn't announce: %s", unit.name, exc)
+                return False
+
+        return sum(await asyncio.gather(*(one(u) for u in units)))   # every room at once

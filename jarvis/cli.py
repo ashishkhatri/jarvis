@@ -59,6 +59,9 @@ def _serve(args) -> None:
     if args.port:
         j.settings.port = args.port
     hub = RoomHub(j)
+    from .satellites import Satellites
+
+    satellites = Satellites(j, hub)   # room units (SATELLITES in .env)
     notifier = make_notifier(j.settings)
     if notifier:
         j.gate.notifier = notifier.approval
@@ -70,7 +73,8 @@ def _serve(args) -> None:
 
     async def announce(text: str) -> None:
         spoken = await hub.announce(text)  # aloud in any open hands-free tab
-        log.info("announcement (%d hands-free tab(s)): %s", spoken, text)
+        units = await satellites.announce(text)  # and every room unit
+        log.info("announcement (%d hands-free tab(s), %d room unit(s)): %s", spoken, units, text)
         if notifier:
             await notifier.announcement(text)  # and to the phone
 
@@ -78,7 +82,9 @@ def _serve(args) -> None:
         from . import watchdog
 
         watchdog.start()  # logs what's running if the main loop ever gets stuck
-        await asyncio.gather(Scheduler(j, announce=announce, session="room:web").run(), serve_web(j, hub=hub))
+        satellites.start()
+        await asyncio.gather(Scheduler(j, announce=announce, session="room:web").run(),
+                             serve_web(j, hub=hub, satellites=satellites))
 
     try:
         asyncio.run(main())

@@ -883,7 +883,7 @@ def wake_model_folder():
     return Path(openwakeword.__file__).parent / "resources" / "models"
 
 
-def create_web_app(jarvis, stt=None, tts=None, hub=None):
+def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
     from starlette.applications import Starlette
     from starlette.requests import Request
     from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -1193,6 +1193,16 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
         return Response(wav, media_type="audio/wav",
                         headers={"Content-Disposition": 'attachment; filename="jarvis-notification.wav"'})
 
+    # room units fetch his voice here, by an unguessable id (they can't sign in); see satellites.py
+    async def satellite_audio(request):
+        from starlette.responses import StreamingResponse
+
+        stream = satellites.streams.get(request.path_params["sid"]) if satellites else None
+        if stream is None:
+            return Response(status_code=404)
+        return StreamingResponse(satellites.streams.body(stream), media_type="audio/wav",
+                                 headers={"Cache-Control": "no-store"})
+
     # hands-free rooms (see rooms.py)
     async def room_events(req, p):
         need(hub is not None, "Hands-free mode isn't available on this server.", 404)
@@ -1261,6 +1271,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
     E = endpoint
     routes = [
         Route("/api/login", E(login, public=True), methods=["POST"]),
+        Route("/satellite/audio/{sid:str}.wav", satellite_audio),
         Route("/api/logout", E(logout, public=True), methods=["POST"]),
         Route("/api/me", E(me)),
         Route("/api/agenda", E(agenda)),
@@ -1348,7 +1359,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None):
     return app
 
 
-async def serve_web(jarvis, stt=None, tts=None, hub=None) -> None:
+async def serve_web(jarvis, stt=None, tts=None, hub=None, satellites=None) -> None:
     """Run the web app inside an existing asyncio loop (alongside the scheduler and rooms)."""
     import uvicorn
 
@@ -1356,7 +1367,7 @@ async def serve_web(jarvis, stt=None, tts=None, hub=None) -> None:
     if not s.web_password:
         log.info("Web app is off: set WEB_PASSWORD in .env to turn it on.")
         return
-    config = uvicorn.Config(create_web_app(jarvis, stt, tts, hub), host=s.host, port=s.port,
+    config = uvicorn.Config(create_web_app(jarvis, stt, tts, hub, satellites), host=s.host, port=s.port,
                             log_level="warning", proxy_headers=True, forwarded_allow_ips="*",
                             # An open hands-free tab keeps a stream open forever; without a limit a
                             # restart waits on it until systemd gives up (about 90 s).
