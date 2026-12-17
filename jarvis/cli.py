@@ -260,6 +260,12 @@ def _bench(args) -> None:
             c, _ = await ask(brain.build_messages("Is there anything on the shopping list?", "bench", "voice"),
                              tools, "Different question")
             d, _ = await ask(msgs, None, "Without any tools")
+            # What really happens between your messages: the memory pass (a different, short prompt)
+            # runs after every reply. Does that make LM Studio forget the long one?
+            other = [{"role": "system", "content": "Reply with an empty JSON list."},
+                     {"role": "user", "content": "User said: thanks\nJarvis replied: You're welcome."}]
+            await ask(other, None, "A short unrelated request")
+            e, _ = await ask(msgs, tools, "First request again, after that")
         except Exception as exc:
             print(f"   FAILED: {exc}")
             return 1
@@ -270,6 +276,12 @@ def _bench(args) -> None:
             print("   Reuse is working: repeat requests skip re-reading the instructions and tools.")
         else:
             print("   Repeat requests aren't getting faster, so LM Studio is re-reading the whole prompt each time.")
+        if b < a * 0.5:
+            if e > a * 0.7:
+                print(f"   But one unrelated request in between (like the memory pass after every reply) makes it "
+                      f"re-read everything: {e:.1f} s instead of {b:.1f} s.")
+            else:
+                print(f"   An unrelated request in between doesn't lose that ({e:.1f} s).")
         if d < c * 0.6:
             print(f"   The tool definitions cost about {c - d:.1f} s per request.")
 
