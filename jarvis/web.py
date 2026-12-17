@@ -941,6 +941,17 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
     async def me(req, p):
         return {"ok": True, "name": s.user_name, "hands_free": hub is not None}
 
+    # quiet hours, from the app's Settings (or by telling Jarvis)
+    async def quiet_hours(req, p):
+        if req.method == "POST":
+            from .tools.builtin import save_quiet_hours
+
+            b = await body(req)
+            said = save_quiet_hours(svc.m, s, str(b.get("start", "")), str(b.get("end", "")))
+            need(said.startswith("Quiet hours are now"), said)
+            return {"start": s.quiet_start, "end": s.quiet_end, "said": said}
+        return {"start": s.quiet_start, "end": s.quiet_end}
+
     # the Android app: where its pushes come from, and the widget's next item
     async def phone(req, p):
         return {"name": s.user_name, "version": version, "ntfy_url": s.ntfy_url,
@@ -1276,6 +1287,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
         Route("/api/me", E(me)),
         Route("/api/agenda", E(agenda)),
         Route("/api/phone", E(phone)),
+        Route("/api/quiet-hours", E(quiet_hours), methods=["GET", "POST"]),
         Route("/api/phone/next", E(phone_next)),
         Route("/api/phone/wakeword", E(phone_wakeword)),
         Route("/api/phone/wakeword/{name:str}", E(phone_wakeword_file)),

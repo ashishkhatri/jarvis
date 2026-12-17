@@ -107,6 +107,18 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
         return msg
 
     @registry.register(
+        "set_quiet_hours",
+        "Change quiet hours: when you don't speak up on your own (check-ins, follow-ups, news, "
+        "non-urgent alerts). The user's own reminders still go off. Times are local, 24-hour HH:MM.",
+        {"type": "object", "properties": {
+            "start": {"type": "string", "description": "When quiet hours begin, e.g. 22:00"},
+            "end": {"type": "string", "description": "When they end, e.g. 07:00"},
+        }, "required": ["start", "end"]},
+    )
+    def set_quiet_hours(ctx: ToolContext, start: str, end: str) -> str:
+        return save_quiet_hours(ctx.memory, ctx.settings, start, end)
+
+    @registry.register(
         "set_reminder",
         "Schedule a reminder. 'when' is a local date and time in ISO format, e.g. "
         "2026-11-26T15:00. Work it out from the current time for relative requests "
@@ -208,3 +220,25 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
 
         Pronunciations(ctx.settings.data_dir / "pronunciations.json").set(word, spoken)
         return f"From now on '{word}' will be said as '{spoken}'."
+
+
+def save_quiet_hours(memory, settings, start: str, end: str) -> str:
+    """Quiet hours, changed now and kept across restarts (they win over QUIET_START/QUIET_END)."""
+    import json
+    import re as _re
+
+    def norm(t: str) -> str | None:
+        m = _re.fullmatch(r"\s*(\d{1,2})(?::(\d{2}))?\s*", t or "")
+        if not m or int(m[1]) > 23 or int(m[2] or 0) > 59:
+            return None
+        return f"{int(m[1]):02d}:{int(m[2] or 0):02d}"
+
+    s, e = norm(start), norm(end)
+    if not s or not e:
+        return f"Couldn't read {start!r} to {end!r}; use 24-hour times like 22:00 and 07:00."
+    if s == e:
+        return "Quiet hours need different start and end times."
+    memory.put("quiet_hours", json.dumps({"start": s, "end": e}))
+    settings.quiet_start, settings.quiet_end = s, e
+    clock = lambda t: datetime.strptime(t, "%H:%M").strftime("%I:%M %p").lstrip("0")
+    return f"Quiet hours are now {clock(s)} to {clock(e)}."

@@ -402,3 +402,16 @@ def test_phone_downloads_the_rooms_wake_word_model(tmp_path, monkeypatch):
     assert c.get("/api/phone/wakeword/hey_jarvis_v0.1.onnx").content == b"hey_jarvis_v0.1.onnx"
     assert c.get("/api/phone/wakeword/alexa_v0.1.onnx").status_code == 404     # only the files it needs
     assert c.get("/api/phone/wakeword/..%2F..%2Fjarvis.db").status_code == 404
+
+
+def test_quiet_hours_from_the_app_and_by_talking(tmp_path):
+    from jarvis.app import apply_quiet_hours
+    j, c = signed_in(tmp_path)
+    assert c.get("/api/quiet-hours").json() == {"start": "22:00", "end": "07:00"}
+    r = c.post("/api/quiet-hours", json={"start": "23:00", "end": "06:30"}).json()
+    assert r["said"] == "Quiet hours are now 11:00 PM to 6:30 AM." and j.settings.quiet_end == "06:30"
+    assert c.post("/api/quiet-hours", json={"start": "26:00", "end": "06:30"}).status_code == 400
+    # kept across a restart, and wins over .env
+    j.settings.quiet_start, j.settings.quiet_end = "22:00", "07:00"
+    apply_quiet_hours(j.memory, j.settings)
+    assert (j.settings.quiet_start, j.settings.quiet_end) == ("23:00", "06:30")

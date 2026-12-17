@@ -50,10 +50,20 @@ def make_llm_client(settings: Settings):
     return AsyncOpenAI(base_url=settings.llm_base_url, api_key=settings.llm_api_key, timeout=settings.llm_timeout)
 
 
+def apply_quiet_hours(memory, settings) -> None:
+    import json
+
+    raw = memory.get("quiet_hours")
+    if raw:
+        q = json.loads(raw)
+        settings.quiet_start, settings.quiet_end = q["start"], q["end"]
+
+
 def build(settings: Settings | None = None, client=None) -> Jarvis:
     settings = settings or load_settings()
     memory = Memory(settings.db_path)
     memory.tidy_facts()
+    apply_quiet_hours(memory, settings)   # set by talking or in the app: wins over .env
     ensure_briefing(memory, settings)
     registry = ToolRegistry()
     register_builtin_tools(registry)
