@@ -625,18 +625,24 @@ class Brain:
                 return True
         return False
 
+    def expect_answer(self, approval_id: int) -> None:
+        """Jarvis just asked about this aloud (not in one conversation): the next plain yes or no,
+        from whichever room or the phone, answers it."""
+        self.awaiting["*"] = (approval_id, datetime.now(timezone.utc))
+
     async def _answer_approval(self, text: str, session: str, ctx: ToolContext,
                                by_voice_ok: bool = True) -> str | None:
         """If we just asked for approval in this conversation, a plain yes/no answers it, in code.
         by_voice_ok=False (a locked phone): a spoken "yes" doesn't approve; "no" still denies."""
-        pending = self.awaiting.get(session)
+        key = session if session in self.awaiting else "*"   # "*": asked aloud everywhere (email finds)
+        pending = self.awaiting.get(key)
         if not pending:
             return None
         approval_id, asked = pending
         row = self.memory.get_approval(approval_id)
         expired = (datetime.now(timezone.utc) - asked).total_seconds() > APPROVAL_WINDOW
         if row is None or row["status"] != "pending" or expired:
-            self.awaiting.pop(session, None)
+            self.awaiting.pop(key, None)
             return None
         answer = yes_or_no(text)
         if answer is None:
@@ -645,7 +651,7 @@ class Brain:
             log.info("Approval #%s: spoken yes from a locked phone, not taken", approval_id)
             return (f"Your phone is locked, {self.settings.user_name}, so I can't take a yes for that by voice. "
                     "Unlock it and tap Approve on the notification.")
-        self.awaiting.pop(session, None)
+        self.awaiting.pop(key, None)
         if answer == "yes":
             result = await self.gate.approve(approval_id, ctx)
             log.info("Approval #%s approved by the user: %s", approval_id, result)

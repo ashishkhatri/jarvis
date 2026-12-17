@@ -123,6 +123,8 @@ class Scheduler:
                     await self.announce(reply)   # (already in the conversation; this tells you)
         self._prefetch_briefing()
         self._watch()
+        if getattr(self, "mail", None) is not None:
+            await self.mail.speak(self._say, self.quiet())
         await self._run_routines()
         monitor = getattr(self.j.brain, "monitor", None)
         if monitor and monitor.enabled and (self._last_monitor is None or

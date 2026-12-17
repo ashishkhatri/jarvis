@@ -127,3 +127,57 @@ def test_read_email_says_which_days_in_code(tmp_path):
     register_mail_tools(reg, j.settings, box)
     out = asyncio.run(reg.get("read_email").run(_ctx(j), {"count": 3}))
     assert out.startswith("3 emails, newest first (2 from today, 1 from yesterday)")
+
+
+def _found_overnight(tmp_path, items):
+    j, client = make(tmp_path, [items])
+    j.settings.email_user, j.settings.email_password = "me@gmail.com", "app-pass"
+    box = FakeBox()
+    w = MailWatch(j, box)
+    asyncio.run(w.check())                     # first look
+    box.mail.append(message("Ashish Khatri <a@example.com>", "meeting", "Meet Audra"))
+    asyncio.run(w.check())
+    return j, w
+
+
+def test_email_finds_are_said_aloud_after_quiet_hours_and_a_yes_answers(tmp_path):
+    tz = ZoneInfo("America/Chicago")
+    day = (datetime.now(tz) + timedelta(days=3)).strftime("%Y-%m-%d")
+    j, w = _found_overnight(tmp_path, f'{{"items": [{{"type": "reminder", "what": "Pay the water bill", "when": "{day}T09:00"}}]}}')
+    said = []
+
+    async def say(text):
+        said.append(text)
+
+    asyncio.run(w.speak(say, quiet=True))
+    assert said == []                                              # overnight: kept for the morning
+    asyncio.run(w.speak(say, quiet=False))
+    assert len(said) == 1 and said[0].startswith("Pardon me, sir. From Ashish Khatri's email: Pay the water bill, on ")
+    assert said[0].endswith("at 9 AM. Shall I remind you then?")
+    asyncio.run(w.speak(say, quiet=False))
+    assert len(said) == 1                                          # said once
+    # a plain yes from any room or the phone answers it
+    reply = asyncio.run(j.brain.respond("yes", session="room:office"))
+    assert j.memory.pending_approvals() == [] and "fail" not in reply.lower()
+
+
+def test_email_finds_already_answered_in_the_app_are_not_said(tmp_path):
+    tz = ZoneInfo("America/Chicago")
+    day = (datetime.now(tz) + timedelta(days=3)).strftime("%Y-%m-%d")
+    j, w = _found_overnight(tmp_path, f'{{"items": [{{"type": "reminder", "what": "Pay the water bill", "when": "{day}T09:00"}}]}}')
+    j.gate.deny(j.memory.pending_approvals()[0]["id"])
+    said = []
+
+    async def say(text):
+        said.append(text)
+
+    asyncio.run(w.speak(say, quiet=False))
+    assert said == []
+
+
+def test_approval_push_is_a_sentence():
+    from jarvis.notify import approval_sentence
+    assert approval_sentence("add_event", {"title": "Meeting with Audra", "start": "2026-12-18T14:00"}) == \
+        "Add \u201cMeeting with Audra\u201d to your calendar, Fri Dec 18 at 2 PM?"
+    assert approval_sentence("set_reminder", {"when": "2026-12-22T09:00", "text": "Pay the water bill"}) == \
+        "Remind you Tue Dec 22 at 9 AM: Pay the water bill?"

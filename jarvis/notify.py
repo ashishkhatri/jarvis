@@ -13,6 +13,7 @@ phone as well as being spoken in the room, so they reach you when you're out.
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 import base64
 import json
 import logging
@@ -104,10 +105,28 @@ class Notifier:
             await self.push(text, tags=["bell"])
 
     async def approval(self, approval_id: int, tool_name: str, args: dict) -> None:
-        what = tool_name.replace("_", " ")
-        detail = ", ".join(f"{k}: {v}" for k, v in args.items())
-        await self.push(f"Approve {what}? ({detail})", title="Jarvis needs your OK", tags=["warning"],
+        await self.push(approval_sentence(tool_name, args), title="Jarvis needs your OK", tags=["warning"],
                         priority=4, page="approvals")
+
+
+def approval_sentence(tool_name: str, args: dict) -> str:
+    """'Add "Meeting with Audra" to your calendar, Fri Dec 18 at 2 PM?' rather than raw arguments."""
+    def when(value) -> str:
+        try:
+            at = datetime.fromisoformat(str(value))
+        except ValueError:
+            return str(value)
+        if "T" not in str(value):
+            return at.strftime("%a %b ") + str(at.day)
+        return at.strftime("%a %b ") + str(at.day) + " at " + at.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
+    if tool_name == "add_event" and args.get("title"):
+        where = f" at {args['location']}" if args.get("location") else ""
+        return f"Add \u201c{args['title']}\u201d to your calendar, {when(args.get('start', ''))}{where}?"
+    if tool_name == "set_reminder" and args.get("text"):
+        return f"Remind you {when(args.get('when', ''))}: {args['text']}?"
+    what = tool_name.replace("_", " ")
+    detail = ", ".join(f"{k}: {v}" for k, v in args.items())
+    return f"Approve {what}? ({detail})"
 
 
 def make_notifier(settings) -> Notifier | None:

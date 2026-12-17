@@ -159,6 +159,21 @@ def when_said(date: str, tz: ZoneInfo, now: datetime) -> str:
     return f"{at.strftime('%B')} {at.day}"
 
 
+def day_phrase(at: datetime, now: datetime, whole_day: bool = False) -> str:
+    """'tomorrow at 2 PM', 'on Monday at 9 AM', 'on December 22' — for saying aloud."""
+    clock = at.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
+    days = (at.date() - now.date()).days
+    day = ("today" if days == 0 else "tomorrow" if days == 1 else f"on {at.strftime('%A')}" if 1 < days < 7
+           else f"on {at.strftime('%B')} {at.day}")
+    return day if whole_day else f"{day} at {clock}"
+
+
+def when_it(q: dict, now: datetime) -> str:
+    """'Meeting with Audra, today at 2 PM', worked out when it's said (last night's 'tomorrow' is
+    this morning's 'today')."""
+    return f"{q['what']}, {day_phrase(datetime.fromisoformat(q['at']), now, q.get('whole_day', False))}"
+
+
 def register_mail_tools(registry, settings, mailbox: "Mailbox | None" = None) -> None:
     @registry.register(
         "read_email",
@@ -239,15 +254,45 @@ class MailWatch:
             self.box.new_since, int(last) if last is not None else None, validity)
         if last is None or (validity and uv and validity != uv):
             log.info("Email: watching %s for new mail from now on", self.box.user)
-        asked = 0
+        found = []
         for uid, raw in messages:
             try:
-                asked += await self._read(parse(raw))
+                found += await self._read(parse(raw))
             except Exception:
                 log.exception("Email: couldn't read message %s", uid)
+        if found:   # said aloud by speak(): straight away, or when quiet hours end
+            mem.put("mail_to_say", json.dumps(json.loads(mem.get("mail_to_say", "[]")) + found))
         mem.put("mail_last_uid", str(top))
         mem.put("mail_uidvalidity", uv or "")
-        return asked
+        return len(found)
+
+    async def speak(self, say, quiet: bool) -> None:
+        """Say aloud what email turned up, once it's not quiet hours (so overnight mail is told the
+        next morning). Skips anything already approved or turned down in the app, or now past."""
+        mem = self.j.memory
+        queued = json.loads(mem.get("mail_to_say", "[]"))
+        if not queued or quiet:
+            return
+        mem.put("mail_to_say", "[]")
+        now = datetime.now(ZoneInfo(self.j.settings.timezone))
+        left = []
+        for q in queued:
+            row = mem.get_approval(q["id"])
+            if row is None or row["status"] != "pending" or datetime.fromisoformat(q["at"]) < now:
+                continue
+            left.append(q)
+        if not left:
+            return
+        name = self.j.settings.user_name
+        if len(left) == 1:
+            q = left[0]
+            text = f"Pardon me, {name}. From {q['from']}: {when_it(q, now)}. {q['ask']}"
+            self.j.brain.expect_answer(q["id"])   # a "yes" or "no" in any room or on the phone answers it
+        else:
+            items = "; ".join(when_it(q, now) for q in left)
+            text = (f"Pardon me, {name}. Your email had {len(left)} things for you: {items}. "
+                    "They're waiting for your OK in the app.")
+        await say(text)
 
     async def _read(self, m: dict) -> int:
         s = self.j.settings
@@ -265,17 +310,19 @@ class MailWatch:
         except ValueError:
             log.info("Email %r: no JSON from the model: %r", m["subject"][:60], text[:200])
             return 0
-        asked = 0
+        asked = []
         source = f"from {m['sender']}'s email" if m["sender"] else "from an email"
         for it in items if isinstance(items, list) else []:
             if not isinstance(it, dict) or not it.get("what") or not it.get("when"):
                 continue
             when = str(it["when"]).strip()
+            whole_day = "T" not in when
             try:
-                at = datetime.fromisoformat(when if "T" in when else when + "T09:00")
+                at = datetime.fromisoformat(when if not whole_day else when + "T09:00")
             except ValueError:
                 continue
-            if (at.replace(tzinfo=tz) if at.tzinfo is None else at) < now:
+            at = at.replace(tzinfo=tz) if at.tzinfo is None else at.astimezone(tz)
+            if at < now:
                 continue   # already past
             what = str(it["what"]).strip().rstrip(".")
             if it.get("type") == "event":
@@ -285,9 +332,15 @@ class MailWatch:
                 if it.get("location"):
                     args["location"] = str(it["location"])
                 await self.j.brain.gate.request("add_event", args)
+                ask = "Shall I put it on your calendar?"
             else:
-                await self.j.brain.gate.request("set_reminder", {"when": when if "T" in when else when + "T09:00",
+                await self.j.brain.gate.request("set_reminder", {"when": when if not whole_day else when + "T09:00",
                                                                  "text": f"{what} ({source})"})
-            asked += 1
-        log.info("Email %r from %s: %d thing(s) to ask about", m["subject"][:60], m["sender"], asked)
+                ask = "Shall I remind you then?"
+            pending = self.j.memory.pending_approvals()
+            if pending:
+                who = f"{m['sender']}'s email" if m["sender"] else "an email"
+                asked.append({"id": pending[-1]["id"], "at": at.isoformat(), "whole_day": whole_day,
+                              "what": what, "from": who, "ask": ask})
+        log.info("Email %r from %s: %d thing(s) to ask about", m["subject"][:60], m["sender"], len(asked))
         return asked
