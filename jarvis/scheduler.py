@@ -158,6 +158,12 @@ class Scheduler:
     def _watch(self) -> None:
         """Weather alerts and breaking news, announced as they happen (see watch.py)."""
         s = self.j.settings
+        if s.email_user and s.email_password:   # new email: things to remember, put to you first
+            if getattr(self, "mail", None) is None:
+                from .mail import MailWatch
+
+                self.mail = MailWatch(self.j)
+            self.mail.tick()
         if not (s.watch and s.briefing_feeds):   # (needs the internet; off in tests)
             return
         if getattr(self, "watcher", None) is None:
