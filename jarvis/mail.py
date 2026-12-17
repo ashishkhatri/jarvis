@@ -191,14 +191,21 @@ def register_mail_tools(registry, settings, mailbox: "Mailbox | None" = None) ->
             return "No emails match." if search else "The inbox is empty."
         tz = ZoneInfo(s.timezone)
         now = datetime.now(tz)
-        lines = []
+        lines, days = [], {}
         for n, raw in enumerate(raws, 1):
             m = parse(raw)
+            said = when_said(m["date"], tz, now)
+            day = said.split(" at ")[0] or "undated"
+            days[day] = days.get(day, 0) + 1
             body = m["body"][:1200 if count == 1 else 240]
-            lines.append(f"{n}. From {m['sender'] or 'unknown'}, {when_said(m['date'], tz, now)}. "
+            lines.append(f"{n}. From {m['sender'] or 'unknown'}, {said}. "
                          f"Subject: {m['subject'] or '(none)'}. {body}")
-        return ("Newest first. Summarise for speaking: who, when, what it's about; don't read "
-                "addresses or links aloud.\n" + "\n".join(lines))
+        # Say when they're from in code, so the model has a correct opener to use instead of making one up.
+        spread = ", ".join(f"{k} from {d}" if len(raws) > 1 else f"from {d}" for d, k in days.items())
+        return (f"{len(raws)} email{'s' if len(raws) > 1 else ''}, newest first ({spread}). Give each "
+                "one's own day and time exactly as written below; don't sum them up as all from one "
+                "day unless that's what this line says. Summarise for speaking: who, when, what it's "
+                "about; don't read addresses or links aloud.\n" + "\n".join(lines))
 
 
 class MailWatch:

@@ -108,3 +108,22 @@ def test_when_said_reads_naturally():
     assert when_said("Wed, 16 Dec 2026 09:12:00 -0600", tz, now) == "today at 9:12 AM"
     assert when_said("Tue, 15 Dec 2026 17:00:00 -0600", tz, now) == "yesterday at 5 PM"
     assert when_said("Thu, 03 Dec 2026 08:00:00 -0600", tz, now) == "December 3"
+
+
+def test_read_email_says_which_days_in_code(tmp_path):
+    from jarvis.mail import register_mail_tools, when_said
+    from jarvis.tools import ToolRegistry
+    from email.utils import format_datetime
+    j, _ = make(tmp_path, [])
+    j.settings.email_user, j.settings.email_password = "me@gmail.com", "app-pass"
+    tz = ZoneInfo(j.settings.timezone)
+    now = datetime.now(tz)
+    def at(dt, subject):
+        m = EmailMessage(); m["From"], m["Subject"], m["Date"] = "Google <g@example.com>", subject, format_datetime(dt)
+        m.set_content("x"); return m.as_bytes()
+    box = RecentBox([at(now - timedelta(minutes=5), "a"), at(now - timedelta(minutes=6), "b"),
+                     at(now - timedelta(days=1), "c")])
+    reg = ToolRegistry()
+    register_mail_tools(reg, j.settings, box)
+    out = asyncio.run(reg.get("read_email").run(_ctx(j), {"count": 3}))
+    assert out.startswith("3 emails, newest first (2 from today, 1 from yesterday)")
