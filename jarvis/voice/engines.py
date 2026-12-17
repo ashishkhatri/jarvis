@@ -276,6 +276,9 @@ PARAGRAPH_PAUSE = 0.7
 LONG_SENTENCE = 200   # characters: a longer sentence is split at a comma, so it's quick to make
 
 
+FIRST_PIECE = 45   # characters; a longer opening sentence is started at its first comma
+
+
 def _split_long(sentence: str) -> list[str]:
     """A very long sentence in pieces at commas or semicolons, each under LONG_SENTENCE where
     possible: a short piece is made quickly, so there's no gap waiting for it."""
@@ -312,6 +315,14 @@ def phrases(text: str) -> list[tuple[str, float]]:
                 out.append((piece, pause))
     if out:
         out[-1] = (out[-1][0], 0.0)  # nothing after the last words
+    # Nothing is heard until the first piece is made, and making it takes time in proportion to
+    # its length (about 0.8 s for 30 characters, 2 s for 90 on the server). So a long opening
+    # sentence starts at its first comma.
+    if out and len(out[0][0]) > FIRST_PIECE:
+        first, pause = out[0]
+        cut = first.find(", ", 15, 70)
+        if cut != -1 and len(first) - cut > 15:
+            out[0:1] = [(first[:cut + 1], PAUSE[","]), (first[cut + 2:], pause)]
     return out
 
 

@@ -408,3 +408,11 @@ def test_a_tap_keeps_the_first_words_and_plays_no_chime():
     assert stt.lengths[0] >= 20 * FRAME_SAMPLES      # the first frame and everything after it
     from jarvis.voice.engines import chime
     assert (len(chime()), 16_000) not in ep.played                    # no chime
+
+
+def test_a_long_opening_sentence_starts_at_its_first_comma():
+    from jarvis.voice.engines import phrases
+    out = phrases("It's 62 degrees and partly cloudy in Pearland right now, feeling like 56 degrees. Today's high is 62.")
+    assert out[0][0] == "It's sixty-two degrees and partly cloudy in Pearland right now,"
+    assert out[1][0].startswith("feeling like fifty-six degrees")
+    assert phrases("I'll remind you at 4 PM to call the vet, sir.")[0][0].endswith("the vet, sir.")  # short tail: kept whole

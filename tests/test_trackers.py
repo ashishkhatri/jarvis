@@ -53,7 +53,7 @@ def test_medication_tracker(tmp_path):
     out = call("log_event", tracker="cimi")
     assert "1 in the last 24 hours" in out and "next allowed" in out and "WARNING" not in out
     first = m.pending_reminders()
-    assert len(first) == 1 and first[0]["text"] == "Cimi's medicine: the next one is allowed now"
+    assert len(first) == 1 and first[0]["text"] == "Cimi's medicine: the next one is allowed"
     out = call("log_event", tracker="Cimi's medicine")      # 0 minutes later: too early
     assert "WARNING: that was early" in out
     pending = m.pending_reminders()
@@ -101,7 +101,7 @@ def test_tiger_tonight_times_are_spelled_out_and_correctable(tmp_path, monkeypat
     assert "next allowed 10:55 AM tomorrow (in 12 hours 1 minute); a time the user set" in out
     assert "limit" not in out
     reminders = m.pending_reminders()
-    assert len(reminders) == 1 and reminders[0]["text"] == "Tiger's thyroid medicine: the next one is allowed now"
+    assert len(reminders) == 1 and reminders[0]["text"] == "Tiger's thyroid medicine: the next one is allowed"
     assert datetime.fromisoformat(reminders[0]["due_utc"]).astimezone(CHI).strftime("%H:%M") == "10:55"
     # Given at 10:55 the next day: the rules apply again from there.
     monkeypatch.setattr(tr, "_now", lambda: now + timedelta(hours=12, minutes=1))

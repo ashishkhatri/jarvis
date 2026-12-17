@@ -74,6 +74,9 @@ def ensure_schema(memory) -> None:
         cols = [r[1] for r in memory._db.execute("PRAGMA table_info(trackers)")]
         if "next_override" not in cols:  # set_next_due: the user's own "next one is at..." (UTC)
             memory._db.execute("ALTER TABLE trackers ADD COLUMN next_override TEXT")
+        # Was "...: the next one is allowed now", which reads wrongly in a list ("allowed now at 12:47 AM").
+        memory._db.execute("UPDATE reminders SET text=substr(text, 1, length(text) - 4) "
+                           "WHERE status='pending' AND text LIKE '%: the next one is allowed now'")
         memory._db.commit()
     _migrate_medications(memory)
 
@@ -245,7 +248,7 @@ def _reschedule(memory, t) -> int | None:
     reminder_id = None
     nxt = next_due(t, events(memory, t), last_event(memory, t))
     if t["remind"] and nxt and nxt > _now():
-        text = f"{t['name']}: the next one is allowed now" if t["not_before"] else f"{t['name']} is due"
+        text = f"{t['name']}: the next one is allowed" if t["not_before"] else f"{t['name']} is due"
         reminder_id = memory.add_reminder(nxt.isoformat(timespec="seconds"), text)
     memory._exec("UPDATE trackers SET reminder_id=? WHERE id=?", (reminder_id, t["id"]))
     return reminder_id
