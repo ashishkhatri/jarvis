@@ -51,7 +51,7 @@ _ACTION_LABELS = {
     "setup_tracker": "Set up a tracker",
     "delete_tracker": "Deleted a tracker", "tracker_status": "Checked a tracker",
     "add_to_list": "Added to a list", "check_off": "Ticked off", "remove_from_list": "Removed from a list",
-    "show_lists": "Checked lists", "delete_list": "Deleted a list",
+    "show_lists": "Checked lists", "read_email": "Checked email", "delete_list": "Deleted a list",
     "set_reminder": "Set a reminder", "cancel_reminder": "Cancelled a reminder", "change_reminder": "Changed a reminder",
     "schedule_followup": "Scheduled a follow-up", "add_recurring_reminder": "Set a repeating reminder",
     "change_routine": "Changed a repeating reminder", "delete_routine": "Deleted a repeating reminder",

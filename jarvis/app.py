@@ -68,6 +68,8 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     registry = ToolRegistry()
     register_builtin_tools(registry)
     register_world_tools(registry)
+    from .mail import register_mail_tools
+    register_mail_tools(registry, settings)
     register_routine_tools(registry)
     register_calendar_tools(registry, memory)
     pause = MicPause(ignore=tuple(x.strip() for x in settings.mic_pause_ignore.split(",")),

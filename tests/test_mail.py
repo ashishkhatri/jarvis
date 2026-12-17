@@ -58,3 +58,53 @@ def test_new_mail_becomes_approvals_not_entries(tmp_path):
     assert pending[0][0] == "add_event" and '"Dentist appointment"' in pending[0][1] and '"duration_minutes": 45' in pending[0][1]
     assert pending[1][0] == "set_reminder" and "Water bill due (from Pearland Dental's email)" in pending[1][1]
     assert asyncio.run(w.check()) == 0 and box.calls[-1] == 3          # nothing new: nothing read again
+
+
+class RecentBox:
+    def __init__(self, raws):
+        self.raws, self.asked = raws, []
+
+    def recent(self, count, search):
+        self.asked.append((count, search))
+        return self.raws[:count]
+
+
+def _ctx(j):
+    from jarvis.tools import ToolContext
+    return ToolContext(memory=j.memory, settings=j.settings)
+
+
+def test_read_email_on_request(tmp_path):
+    from jarvis.mail import register_mail_tools
+    from jarvis.tools import ToolRegistry
+    j, _ = make(tmp_path, [])
+    j.settings.email_user, j.settings.email_password = "me@gmail.com", "app-pass"
+    box = RecentBox([message("Pearland Dental <hi@dental.example>", "Your appointment", "See you Tuesday at 3."),
+                     message("Sam <sam@example.com>", "Dinner", "Friday works for me.")])
+    reg = ToolRegistry()
+    register_mail_tools(reg, j.settings, box)
+    out = asyncio.run(reg.get("read_email").run(_ctx(j), {"count": 1}))
+    assert box.asked == [(1, "")]
+    assert "From Pearland Dental" in out and "Subject: Your appointment" in out and "Tuesday at 3" in out
+    assert "Dinner" not in out
+    out = asyncio.run(reg.get("read_email").run(_ctx(j), {"search": "from:sam"}))
+    assert box.asked[-1] == (5, "from:sam") and "1. From Pearland" in out and "2. From Sam" in out
+
+
+def test_read_email_says_when_not_set_up(tmp_path):
+    from jarvis.mail import register_mail_tools
+    from jarvis.tools import ToolRegistry
+    j, _ = make(tmp_path, [])
+    j.settings.email_user, j.settings.email_password = "", ""
+    reg = ToolRegistry()
+    register_mail_tools(reg, j.settings)
+    assert "isn't set up" in asyncio.run(reg.get("read_email").run(_ctx(j), {}))
+
+
+def test_when_said_reads_naturally():
+    from jarvis.mail import when_said
+    tz = ZoneInfo("America/Chicago")
+    now = datetime(2026, 12, 16, 18, 0, tzinfo=tz)
+    assert when_said("Wed, 16 Dec 2026 09:12:00 -0600", tz, now) == "today at 9:12 AM"
+    assert when_said("Tue, 15 Dec 2026 17:00:00 -0600", tz, now) == "yesterday at 5 PM"
+    assert when_said("Thu, 03 Dec 2026 08:00:00 -0600", tz, now) == "December 3"

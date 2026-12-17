@@ -23,7 +23,7 @@ import logging
 import re
 import time
 from datetime import datetime
-from email.utils import parseaddr
+from email.utils import parseaddr, parsedate_to_datetime
 from zoneinfo import ZoneInfo
 
 log = logging.getLogger(__name__)
@@ -111,6 +111,94 @@ class Mailbox:
                 box.logout()
             except Exception:
                 pass
+
+
+    def recent(self, count: int = 5, search: str = "") -> list[bytes]:
+        """The newest `count` messages (newest first), primary inbox only on Gmail; `search` narrows
+        it (Gmail search words, or text anywhere in the message elsewhere). Read-only and PEEK."""
+        box = imaplib.IMAP4_SSL(self.host, timeout=30)
+        try:
+            box.login(self.user, self.password)
+            typ, _ = box.select(self.folder, readonly=True)
+            if typ != "OK":
+                raise RuntimeError(f"couldn't open {self.folder}")
+            if "gmail" in self.host:
+                words = "category:primary" + (f" {search}" if search else "")
+                typ, data = box.uid("SEARCH", None, "X-GM-RAW", '"' + words.replace('"', "") + '"')
+            elif search:
+                typ, data = box.uid("SEARCH", "CHARSET", "UTF-8", "TEXT", search.encode())
+            else:
+                typ, data = box.uid("SEARCH", None, "ALL")
+            uids = sorted(int(u) for u in (data[0] or b"").split()) if typ == "OK" else []
+            out = []
+            for uid in reversed(uids[-count:]):
+                typ, data = box.uid("FETCH", str(uid), "(BODY.PEEK[])")
+                out += [item[1] for item in data or [] if isinstance(item, tuple) and item[1]]
+            return out
+        finally:
+            try:
+                box.logout()
+            except Exception:
+                pass
+
+
+def when_said(date: str, tz: ZoneInfo, now: datetime) -> str:
+    """'today at 9:12 AM', 'yesterday at 5 PM', 'Monday', 'December 3' — for reading aloud."""
+    try:
+        at = parsedate_to_datetime(date).astimezone(tz)
+    except Exception:
+        return ""
+    clock = at.strftime("%I:%M %p").lstrip("0").replace(":00 ", " ")
+    days = (now.date() - at.date()).days
+    if days == 0:
+        return f"today at {clock}"
+    if days == 1:
+        return f"yesterday at {clock}"
+    if 1 < days < 7:
+        return at.strftime("%A")
+    return f"{at.strftime('%B')} {at.day}"
+
+
+def register_mail_tools(registry, settings, mailbox: "Mailbox | None" = None) -> None:
+    @registry.register(
+        "read_email",
+        "Read the user's email inbox (read-only: it can't send, reply, delete or mark anything). "
+        "Use when they ask what's in their email, their latest email, or whether X emailed them. "
+        "count: how many of the newest to read (1 for 'my latest email', which includes more of "
+        "the message). search: optional words to look for, e.g. a sender's name or a subject.",
+        {
+            "type": "object",
+            "properties": {
+                "count": {"type": "integer", "description": "1 to 10, default 5"},
+                "search": {"type": "string", "description": "optional, e.g. 'from:amazon' or 'dentist'"},
+            },
+            "required": [],
+        },
+    )
+    async def read_email(ctx, count: int = 5, search: str = "") -> str:
+        s = ctx.settings
+        if not (s.email_user and s.email_password):
+            return ("Email isn't set up, so you can't read it. Tell the user it needs EMAIL_USER and "
+                    "EMAIL_PASSWORD (a Google app password) in Jarvis's .env file, then a restart.")
+        box = mailbox or Mailbox(s.email_imap_host, s.email_user, s.email_password, s.email_folder)
+        count = max(1, min(int(count or 5), 10))
+        try:
+            raws = await asyncio.to_thread(box.recent, count, (search or "").strip())
+        except Exception as exc:
+            log.warning("Reading email failed: %s", exc)
+            return f"Couldn't read the inbox: {exc}. Tell the user; don't guess what's in it."
+        if not raws:
+            return "No emails match." if search else "The inbox is empty."
+        tz = ZoneInfo(s.timezone)
+        now = datetime.now(tz)
+        lines = []
+        for n, raw in enumerate(raws, 1):
+            m = parse(raw)
+            body = m["body"][:1200 if count == 1 else 240]
+            lines.append(f"{n}. From {m['sender'] or 'unknown'}, {when_said(m['date'], tz, now)}. "
+                         f"Subject: {m['subject'] or '(none)'}. {body}")
+        return ("Newest first. Summarise for speaking: who, when, what it's about; don't read "
+                "addresses or links aloud.\n" + "\n".join(lines))
 
 
 class MailWatch:
