@@ -353,6 +353,26 @@ def _at_time(m: re.Match, now: datetime) -> datetime | None:
 _REPEATS = re.compile(r"\b(?:every|each|daily|weekly|monthly|weekdays?|weekends?|repeat|always|other day)\b", re.I)
 
 
+_TO_YOU = {"i": "you", "me": "you", "my": "your", "mine": "yours", "myself": "yourself", "i'm": "you're",
+           "i've": "you've", "i'll": "you'll", "i'd": "you'd", "im": "you're", "am": "are", "was": "were"}
+_FIRST = re.compile(r"\b(i'm|i've|i'll|i'd|im|myself|mine|my|me|i)\b(\s+(?:am|was)\b)?", re.I)
+
+
+def to_you(text: str) -> str:
+    """The user's words turned round to be said back to them: 'pick up my wife' -> 'pick up your
+    wife', 'I need to call Sam' -> 'you need to call Sam'. Reminders are read aloud by Jarvis, and
+    'my wife' in his mouth is his."""
+    def swap(m: re.Match) -> str:
+        word = _TO_YOU[m[1].lower()]
+        if m[1][0].isupper() and m.start() == 0:
+            word = word.capitalize()
+        verb = m[2]
+        if verb:
+            verb = verb.replace(verb.strip(), _TO_YOU[verb.strip().lower()])
+        return word + (verb or "")
+    return _FIRST.sub(swap, text)
+
+
 def _remind(memory, settings, what: str, when: datetime, tz, now: datetime) -> str | None:
     from datetime import timezone as _tz
 
@@ -361,6 +381,7 @@ def _remind(memory, settings, what: str, when: datetime, tz, now: datetime) -> s
     what = re.sub(r"^(?:that i (?:need|have) to|that i should|that|about) ", "", what.strip(), flags=re.I)
     if not what or when <= now or _REPEATS.search(what):   # repeating ones are routines: the model
         return None
+    what = to_you(what)
     memory.add_reminder(when.astimezone(_tz.utc).isoformat(timespec="seconds"), what)
     return f"I'll remind you at {_clock(when.astimezone(_tz.utc), tz)} to {what}, {settings.user_name}."
 

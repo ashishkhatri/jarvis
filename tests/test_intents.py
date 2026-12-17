@@ -152,3 +152,13 @@ def test_notes_and_reminders_without_the_model(tmp_path):
     for q in ("remind me at 3 to call", "remind me to take my pills every day at 8:00 AM",
               "I took my medicine at 12.50, and remind me to eat 30 minutes after"):
         assert fast_reply(q, j.settings, j.memory, now) is None, q
+
+
+def test_reminders_are_turned_round_to_be_said_to_you():
+    from jarvis.intents import to_you
+    assert to_you("pick up my wife from the airport") == "pick up your wife from the airport"
+    assert to_you("I need to call Sam and tell him I'm late") == "You need to call Sam and tell him you're late"
+    assert to_you("check if I was charged twice for my order") == "check if you were charged twice for your order"
+    assert to_you("ask Julie to text me") == "ask Julie to text you"
+    assert to_you("Pay the water bill") == "Pay the water bill"
+    assert to_you("call Jim about the Mimosa order") == "call Jim about the Mimosa order"   # no 'i' inside words

@@ -142,7 +142,9 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
             due = due.replace(tzinfo=tz)
         if due <= datetime.now(tz):
             return "That time has already passed. Ask the user for a future time."
-        rid = ctx.memory.add_reminder(due.astimezone(timezone.utc).isoformat(timespec="seconds"), text)
+        from ..intents import to_you
+
+        rid = ctx.memory.add_reminder(due.astimezone(timezone.utc).isoformat(timespec="seconds"), to_you(text))
         local = due.astimezone(tz).strftime("%A %I:%M %p").replace(" 0", " ")
         return f"Reminder #{rid} set for {local}."
 

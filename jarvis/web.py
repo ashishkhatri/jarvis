@@ -554,7 +554,9 @@ class WebService:
         need(text, "What should the reminder say?")
         due = self._utc_from_local(data.get("when") or "")
         need(datetime.fromisoformat(due) > datetime.now(UTC), "That time has already passed.")
-        self.m.add_reminder(due, text)
+        from .intents import to_you
+
+        self.m.add_reminder(due, to_you(text))
 
     def update_reminder(self, reminder_id: int, data: dict) -> None:
         row = self.m.get_reminder(reminder_id)

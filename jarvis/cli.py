@@ -266,6 +266,18 @@ def _bench(args) -> None:
                      {"role": "user", "content": "User said: thanks\nJarvis replied: You're welcome."}]
             await ask(other, None, "A short unrelated request")
             e, _ = await ask(msgs, tools, "First request again, after that")
+            # The next turn, as Jarvis builds it: the earlier question goes back into the history
+            # without its <context> block, so the prompt stops matching the last one partway in.
+            q1 = "What's on my calendar tomorrow?"
+            a1 = "Nothing on the calendar tomorrow, sir."
+            ctx2 = brain.build_messages("And on Friday?", "bench", "voice")[-1]
+            now_way = msgs[:-1] + [{"role": "user", "content": q1}, {"role": "assistant", "content": a1}, ctx2]
+            await ask(msgs, tools, "Turn 1 again (to start clean)")
+            f, _ = await ask(now_way, tools, "Turn 2, as sent now")
+            # The same, but the earlier question keeps its <context>: the prompt only grows.
+            grown = msgs + [{"role": "assistant", "content": a1}, ctx2]
+            await ask(msgs, tools, "Turn 1 again (to start clean)")
+            g, _ = await ask(grown, tools, "Turn 2, earlier context kept")
         except Exception as exc:
             print(f"   FAILED: {exc}")
             return 1
@@ -282,6 +294,7 @@ def _bench(args) -> None:
                       f"re-read everything: {e:.1f} s instead of {b:.1f} s.")
             else:
                 print(f"   An unrelated request in between doesn't lose that ({e:.1f} s).")
+        print(f"   Next turn: {f:.1f} s as Jarvis sends it now, {g:.1f} s if the earlier context is kept.")
         if d < c * 0.6:
             print(f"   The tool definitions cost about {c - d:.1f} s per request.")
 
