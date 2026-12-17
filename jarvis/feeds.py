@@ -59,8 +59,9 @@ async def weather_alerts(lat: float, lon: float) -> list[dict]:
     out = []
     for f in (data or {}).get("features", []):
         p = f.get("properties", {})
-        out.append({"event": p.get("event", ""), "headline": p.get("headline", ""),
-                    "severity": p.get("severity", ""), "ends": p.get("ends") or p.get("expires")})
+        out.append({"id": p.get("id") or f.get("id", ""), "event": p.get("event", ""), "headline": p.get("headline", ""),
+                    "severity": p.get("severity", ""), "ends": p.get("ends") or p.get("expires"),
+                    "instruction": p.get("instruction") or ""})
     return out
 
 

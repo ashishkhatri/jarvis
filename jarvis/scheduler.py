@@ -122,6 +122,7 @@ class Scheduler:
                 if reply:
                     await self.announce(reply)   # (already in the conversation; this tells you)
         self._prefetch_briefing()
+        self._watch()
         await self._run_routines()
         monitor = getattr(self.j.brain, "monitor", None)
         if monitor and monitor.enabled and (self._last_monitor is None or
@@ -153,6 +154,17 @@ class Scheduler:
                 self.j.memory.hold(text)
             else:
                 await self._say(f"Good news, {name}. {text}")
+
+    def _watch(self) -> None:
+        """Weather alerts and breaking news, announced as they happen (see watch.py)."""
+        s = self.j.settings
+        if not (s.watch and s.briefing_feeds):   # (needs the internet; off in tests)
+            return
+        if getattr(self, "watcher", None) is None:
+            from .watch import Watch
+
+            self.watcher = Watch(self.j, self.announce, self.quiet)
+        self.watcher.tick()
 
     def _prefetch_briefing(self) -> None:
         """Between 4 and 11 AM keep the briefing material fresh, so 'good morning' starts quickly."""

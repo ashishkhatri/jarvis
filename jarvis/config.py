@@ -46,6 +46,7 @@ class Settings:
     discord_client_secret: str = ""
     web_password: str = ""                             # the phone app is off until this is set
     web_public_url: str = ""                           # e.g. https://jarvis.example.com
+    watch: bool = True                  # announce weather alerts and breaking news as they happen (watch.py)
     satellites: str = ""                # room units: "office@192.168.1.50, bedroom@192.168.1.51"
     satellite_key: str = ""             # their ESPHome API encryption key (api_key in its secrets)
     satellite_audio_base: str = ""      # where room units fetch his voice; default: this server's LAN address
@@ -150,6 +151,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         discord_client_secret=env.get("DISCORD_CLIENT_SECRET", "").strip(),
         web_password=env.get("WEB_PASSWORD", ""),
         web_public_url=env.get("WEB_PUBLIC_URL", "").strip().rstrip("/"),
+        watch=env.get("WATCH", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellites=env.get("SATELLITES", "").strip(),
         satellite_key=env.get("SATELLITE_KEY", "").strip(),
         satellite_audio_base=env.get("SATELLITE_AUDIO_BASE", "").strip().rstrip("/"),
