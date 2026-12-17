@@ -278,6 +278,21 @@ def _bench(args) -> None:
             grown = msgs + [{"role": "assistant", "content": a1}, ctx2]
             await ask(msgs, tools, "Turn 1 again (to start clean)")
             g, _ = await ask(grown, tools, "Turn 2, earlier context kept")
+            # What happens between your real messages: Jarvis's reply, then the memory pass (its own
+            # ~1,900-token prompt), then a pause before you speak again.
+            import random
+            words = " ".join(f"note{random.randint(0, 10**9)}" for _ in range(900))
+            memory_like = [{"role": "system", "content": "You keep notes. Reply with an empty JSON list.\n" + words},
+                           {"role": "user", "content": "User said: thanks\nJarvis replied: You're welcome."}]
+            await ask(msgs, tools, "Turn 1 again (to start clean)")
+            await ask(memory_like, None, "A memory-pass-sized request")
+            print("   (waiting 20 s, like a pause between your messages)")
+            await asyncio.sleep(20)
+            h, _ = await ask(now_way, tools, "Turn 2 after that")
+            await ask(msgs, tools, "Turn 1 again (to start clean)")
+            print("   (waiting 20 s, nothing in between)")
+            await asyncio.sleep(20)
+            k, _ = await ask(now_way, tools, "Turn 2 after just a pause")
         except Exception as exc:
             print(f"   FAILED: {exc}")
             return 1
@@ -295,6 +310,7 @@ def _bench(args) -> None:
             else:
                 print(f"   An unrelated request in between doesn't lose that ({e:.1f} s).")
         print(f"   Next turn: {f:.1f} s as Jarvis sends it now, {g:.1f} s if the earlier context is kept.")
+        print(f"   Next turn after a memory pass and a pause: {h:.1f} s; after only a pause: {k:.1f} s.")
         if d < c * 0.6:
             print(f"   The tool definitions cost about {c - d:.1f} s per request.")
 
