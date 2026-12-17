@@ -195,3 +195,13 @@ h2.section:first-child { margin-top: 4px; }
 .hint { font-size: 13px; color: var(--muted); margin: -4px 4px 8px; }
 .item.off { opacity: .55; }
 .muted { color: var(--muted); font-size: 13px; }
+
+/* More: a menu of pages */
+.item.menu { align-items: center; }
+.item.menu .what { font-size: 16px; }
+.item .chev { color: var(--muted); font-size: 22px; line-height: 1; padding-left: 4px; }
+.link-btn.back { display: block; margin: 2px 0 6px; font-size: 15px; }
+a.btn { color: inherit; text-decoration: none; text-align: center; }
+.card input[type=time], .card input[type=text], .card form input:not([type]) { color-scheme: dark; background: var(--panel2); color: inherit;
+  border: 1px solid var(--line); border-radius: 8px; padding: 8px; font: inherit; }
+.card form input:not([type]) { width: 100%; box-sizing: border-box; margin: 4px 0 8px; }

@@ -161,7 +161,9 @@ function go(page) {
   $("#page-title").textContent = pages[page];
   load(page);
 }
-$$("nav button").forEach((b) => b.addEventListener("click", () => go(b.dataset.page)));
+$$("nav button").forEach((b) => b.addEventListener("click", () => { if (b.dataset.page === "more") moreView = ""; go(b.dataset.page); }));
+// A page inside More is a step in history, so the phone's Back gesture returns to the menu.
+window.addEventListener("popstate", () => { if (current === "more" && moreView) { moreView = ""; loadMore(); } });
 $("#refresh").addEventListener("click", () => load(current));
 window.addEventListener("hashchange", () => {
   const p = location.hash.slice(1);
@@ -239,7 +241,7 @@ async function loadToday() {
   $("#prev-week").onclick = () => { weekStart = addDays(start, -7); loadToday(); };
   $("#next-week").onclick = () => { weekStart = addDays(start, 7); loadToday(); };
   $("#this-week").onclick = () => { weekStart = null; loadToday(); };
-  if ($("#approvals-banner")) $("#approvals-banner").onclick = () => { go("more"); };
+  if ($("#approvals-banner")) $("#approvals-banner").onclick = () => { moreView = "approvals"; go("more"); };
   $("#add-event").onclick = () => eventSheet(null, start === todayISO() ? todayISO() : start);
   if ($("#add-promise")) $("#add-promise").onclick = () => promiseSheet(null, loadToday);
   $$("[data-promise]", page).forEach((b) => (b.onclick = () => {
@@ -628,40 +630,35 @@ function memorySheet(kind, item, refresh) {
 }
 
 let memoryQuery = "";
+let moreView = "";   // "" = the More menu; otherwise the key of the page open in it
+const on = (sel, fn) => { const el = $(sel); if (el) el[el.tagName === "INPUT" && el.type === "checkbox" ? "onchange" : "onclick"] = fn; };
+const onSubmit = (sel, fn) => { const el = $(sel); if (el) el.onsubmit = fn; };
 async function loadMore() {
   const [rem, mem, approvals, dev, src, ints, les] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals"), api("/api/device-names"), api("/api/sources"), api("/api/interests"), api("/api/lessons")]);
   setBadge(approvals.length);
   const page = $("#page-more");
-  page.innerHTML = `
-    ${approvals.length ? `<h2 class="section">Waiting for your OK</h2>` + approvals.map((a) => `<div class="card" data-approval="${a.id}">
+  // More is a short menu; each item opens its own page (moreView), with a way back.
+  const views = [
+    approvals.length ? { key: "approvals", title: "Waiting for your OK", sub: `${approvals.length} waiting`, html: () => approvals.map((a) => `<div class="card" data-approval="${a.id}">
       <h3>${esc(a.tool.replace(/_/g, " "))}</h3><p>${esc(Object.entries(a.args || {}).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(", "))}</p>
-      <div class="row"><button class="btn primary ap-yes">Approve</button><button class="btn danger ap-no">Deny</button></div></div>`).join("") : ""}
-    <h2 class="section">Reminders <button class="btn small" id="add-reminder">＋ Add</button></h2>
-    ${rem.reminders.length ? rem.reminders.map((r) => `<button class="item reminder" data-rem="${r.id}"><div class="time">${esc(shortDate(r.when.slice(0, 10)))}<br>${clock12(r.when.slice(11))}</div>
-      <div class="what">${esc(r.text)}${r.kind === "followup" ? `<div class="sub">follow-up</div>` : ""}</div></button>`).join("") : `<div class="empty">No one-off reminders.</div>`}
-    <h2 class="section">Repeating <button class="btn small" id="add-routine">＋ Add</button></h2>
-    ${rem.routines.map((r) => `<button class="item ${r.enabled ? "" : "off"}" data-rt="${r.id}"><div class="time">${clock12(r.time)}</div>
-      <div class="what">${r.kind === "briefing" ? "Morning briefing" : esc(r.text)}<div class="sub">${esc(r.days_text)}${r.skip_holidays ? " · not on holidays" : ""}${r.enabled ? "" : " · paused"}</div></div></button>`).join("")}
-    <h2 class="section">Key facts <button class="btn small" id="add-fact">＋ Add</button></h2>
-    ${mem.facts.map((f) => `<button class="item mem" data-fact="${f.id}"><div class="what">${esc(f.text)}</div></button>`).join("") || `<div class="empty">None yet.</div>`}
-    <h2 class="section">Notes <button class="btn small" id="add-note">＋ Add</button></h2>
-    <form id="note-search"><input placeholder="Search notes" value="${esc(memoryQuery)}"></form>
-    ${mem.notes.map((n) => `<button class="item mem" data-note="${n.id}"><div class="what">${esc(n.text)}<div class="sub">${esc(n.created)}</div></div></button>`).join("") || `<div class="empty">No notes${memoryQuery ? " match" : ""}.</div>`}
-    <h2 class="section">Briefing sources <button class="btn small" id="add-source">＋ Add</button></h2>
-    ${Object.entries(src.sections).map(([key, label]) => {
+      <div class="row"><button class="btn primary ap-yes">Approve</button><button class="btn danger ap-no">Deny</button></div></div>`).join("") } : null,
+    { key: "reminders", title: "Reminders", add: "add-reminder", sub: rem.reminders.length ? `${rem.reminders.length} coming up` : "None", html: () => `    ${rem.reminders.length ? rem.reminders.map((r) => `<button class="item reminder" data-rem="${r.id}"><div class="time">${esc(shortDate(r.when.slice(0, 10)))}<br>${clock12(r.when.slice(11))}</div>
+      <div class="what">${esc(r.text)}${r.kind === "followup" ? `<div class="sub">follow-up</div>` : ""}</div></button>`).join("") : `<div class="empty">No one-off reminders.</div>`}` },
+    { key: "repeating", title: "Repeating", add: "add-routine", sub: `${rem.routines.length} set up`, html: () => `    ${rem.routines.map((r) => `<button class="item ${r.enabled ? "" : "off"}" data-rt="${r.id}"><div class="time">${clock12(r.time)}</div>
+      <div class="what">${r.kind === "briefing" ? "Morning briefing" : esc(r.text)}<div class="sub">${esc(r.days_text)}${r.skip_holidays ? " · not on holidays" : ""}${r.enabled ? "" : " · paused"}</div></div></button>`).join("")}` },
+    { key: "facts", title: "Key facts", add: "add-fact", sub: `${mem.facts.length} Jarvis always knows`, html: () => `    ${mem.facts.map((f) => `<button class="item mem" data-fact="${f.id}"><div class="what">${esc(f.text)}</div></button>`).join("") || `<div class="empty">None yet.</div>`}` },
+    { key: "notes", title: "Notes", add: "add-note", sub: "Search what Jarvis noted", html: () => `    <form id="note-search"><input placeholder="Search notes" value="${esc(memoryQuery)}"></form>
+    ${mem.notes.map((n) => `<button class="item mem" data-note="${n.id}"><div class="what">${esc(n.text)}<div class="sub">${esc(n.created)}</div></div></button>`).join("") || `<div class="empty">No notes${memoryQuery ? " match" : ""}.</div>`}` },
+    { key: "sources", title: "Briefing sources", add: "add-source", sub: `${src.sources.length} news sources`, html: () => `    ${Object.entries(src.sections).map(([key, label]) => {
       const list = src.sources.filter((s) => s.section === key);
       return list.length ? `<div class="sub-section">${esc(label)}</div>` + list.map((s) => `<button class="item mem ${s.enabled ? "" : "off"}" data-src="${s.id}"><div class="what">${esc(s.name)}<div class="sub">${esc(s.url.replace(/^https?:\/\//, "").slice(0, 60))}${s.enabled ? "" : " · off"}</div></div></button>`).join("") : "";
-    }).join("") || `<div class="empty">No sources yet.</div>`}
-    <h2 class="section">Lessons <button class="btn small" id="add-lesson">＋ Add</button></h2>
-    <p class="hint">How you've taught Jarvis to do things. He learns these when you correct him; edit or remove any.</p>
-    ${les.lessons.map((l) => `<button class="item mem" data-les="${l.id}"><div class="what">${esc(l.lesson)}<div class="sub">${l.phrase ? "when you say “" + esc(l.phrase) + "”" : l.situation === "always" ? "always" : "when " + esc(l.situation)}${l.used ? ` · used ${l.used}×` : ""}</div></div></button>`).join("") || `<div class="empty">None yet. Correct him, or say "next time, do it like this".</div>`}
-    <h2 class="section">Interests <button class="btn small" id="add-interest">＋ Add</button></h2>
-    <p class="hint">Jarvis learns these from what you talk about; they shape the briefing.</p>
-    ${ints.interests.map((i) => `<button class="item mem" data-int="${i.id}"><div class="what">${esc(i.topic)}<div class="sub">${esc(i.kind)}${i.symbol ? " · " + esc(i.symbol) : ""} · ${i.origin === "you" ? "added by you" : "learned"}</div></div></button>`).join("") || `<div class="empty">None learned yet.</div>`}
-    ${dev.enabled ? `<h2 class="section">Device names <button class="btn small" id="add-devname">＋ Add</button></h2>
-    ${dev.names.map((d) => `<button class="item mem" data-dev="${esc(d.entity)}"><div class="what">${esc(d.name)}<div class="sub">${esc(d.entity)} · ${esc(d.state)}</div></div></button>`).join("") || `<div class="empty">No names yet. Tell Jarvis "the back door is binary_sensor.…", or add one here.</div>`}` : ""}
-    <h2 class="section">Settings</h2>
-    <div class="card"><p>Hands-free mode keeps this tab listening for “Hey Jarvis” and speaks reminders aloud. Turn it on with the button at the top.</p>
+    }).join("") || `<div class="empty">No sources yet.</div>`}` },
+    { key: "lessons", title: "Lessons", add: "add-lesson", sub: les.lessons.length ? `${les.lessons.length} taught` : "None yet", html: () => `    <p class="hint">How you've taught Jarvis to do things. He learns these when you correct him; edit or remove any.</p>
+    ${les.lessons.map((l) => `<button class="item mem" data-les="${l.id}"><div class="what">${esc(l.lesson)}<div class="sub">${l.phrase ? "when you say “" + esc(l.phrase) + "”" : l.situation === "always" ? "always" : "when " + esc(l.situation)}${l.used ? ` · used ${l.used}×` : ""}</div></div></button>`).join("") || `<div class="empty">None yet. Correct him, or say "next time, do it like this".</div>`}` },
+    { key: "interests", title: "Interests", add: "add-interest", sub: ints.interests.length ? `${ints.interests.length} learned` : "None yet", html: () => `    <p class="hint">Jarvis learns these from what you talk about; they shape the briefing.</p>
+    ${ints.interests.map((i) => `<button class="item mem" data-int="${i.id}"><div class="what">${esc(i.topic)}<div class="sub">${esc(i.kind)}${i.symbol ? " · " + esc(i.symbol) : ""} · ${i.origin === "you" ? "added by you" : "learned"}</div></div></button>`).join("") || `<div class="empty">None learned yet.</div>`}` },
+    dev.enabled ? { key: "devices", title: "Device names", add: "add-devname", sub: `${dev.names.length} named`, html: () => `    ${dev.names.map((d) => `<button class="item mem" data-dev="${esc(d.entity)}"><div class="what">${esc(d.name)}<div class="sub">${esc(d.entity)} · ${esc(d.state)}</div></div></button>`).join("") || `<div class="empty">No names yet. Tell Jarvis "the back door is binary_sensor.…", or add one here.</div>`}` } : null,
+    { key: "settings", title: "Settings", sub: "Quiet hours, this phone, sound, sign out", html: () => `    <div class="card"><p>Hands-free mode keeps this tab listening for “Hey Jarvis” and speaks reminders aloud. Turn it on with the button at the top.</p>
       <p>Start fresh takes the conversation so far out of Jarvis's view (notes, lessons and calendar stay). You can also just say “start fresh”.</p>
       <div class="row"><button class="btn" id="fresh-start">Start fresh</button> <button class="btn" id="sign-out">Sign out</button></div></div>
     ${window.JarvisPhone ? `<div class="card"><p>This phone</p>
@@ -677,53 +674,64 @@ async function loadMore() {
       ? "The Jarvis app speaks reminders itself, so you only need this for another app or phone sound. Download saves it to your Downloads folder."
       : "Download it, then in the ntfy app open your Jarvis topic's settings, turn on custom notification settings, and pick this file as the sound."}</p>
       <form id="ringtone"><input id="ringtone-text" value="Pardon me, sir." maxlength="120"></form>
-      <div class="row"><button class="btn" id="ringtone-hear">▶ Hear it</button> <a class="btn" id="ringtone-get" href="#" download="jarvis-notification.wav">Download</a></div></div>
-    <div class="version">Jarvis ${esc(loadedVersion || "")}${window.JarvisPhone && window.JarvisPhone.build ? ` · app build ${window.JarvisPhone.build()}` : ""}</div>`;
+      <div class="row"><button class="btn" id="ringtone-hear">▶ Hear it</button> <a class="btn" id="ringtone-get" href="#" download="jarvis-notification.wav">Download</a></div></div>` },
+  ].filter(Boolean);
+  const view = views.find((v) => v.key === moreView);
+  if (!view) moreView = "";
+  page.innerHTML = view
+    ? `<button class="link-btn back" id="more-back">‹ More</button>
+       <h2 class="section">${esc(view.title)}${view.add ? ` <button class="btn small" id="${view.add}">＋ Add</button>` : ""}</h2>${view.html()}`
+    : views.map((v) => `<button class="item menu" data-view="${v.key}"><div class="what">${esc(v.title)}<div class="sub">${esc(v.sub)}</div></div><span class="chev">›</span></button>`).join("")
+      + `<div class="version">Jarvis ${esc(loadedVersion || "")}${window.JarvisPhone && window.JarvisPhone.build ? ` · app build ${window.JarvisPhone.build()}` : ""}</div>`;
+  $$("[data-view]", page).forEach((b) => (b.onclick = () => {
+    moreView = b.dataset.view; history.pushState({ more: moreView }, "", "#more"); loadMore(); window.scrollTo(0, 0);
+  }));
+  on("#more-back", () => history.back());
   const refresh = () => loadMore();
   $$("[data-approval]", page).forEach((c) => {
     const id = c.dataset.approval;
     $(".ap-yes", c).onclick = () => guarded(async () => { toast((await post(`/api/approvals/${id}/approve`)).result); refresh(); });
     $(".ap-no", c).onclick = () => guarded(async () => { toast((await post(`/api/approvals/${id}/deny`)).result); refresh(); });
   });
-  $("#add-reminder").onclick = () => reminderSheet(null, refresh);
-  $("#add-routine").onclick = () => routineSheet(null, refresh);
-  $("#add-fact").onclick = () => memorySheet("facts", null, refresh);
-  $("#add-note").onclick = () => memorySheet("notes", null, refresh);
+  on("#add-reminder", () => reminderSheet(null, refresh));
+  on("#add-routine", () => routineSheet(null, refresh));
+  on("#add-fact", () => memorySheet("facts", null, refresh));
+  on("#add-note", () => memorySheet("notes", null, refresh));
   $$("[data-rem]", page).forEach((b) => (b.onclick = () => reminderSheet(rem.reminders.find((r) => r.id === Number(b.dataset.rem)), refresh)));
   $$("[data-rt]", page).forEach((b) => (b.onclick = () => routineSheet(rem.routines.find((r) => r.id === Number(b.dataset.rt)), refresh)));
   $$("[data-fact]", page).forEach((b) => (b.onclick = () => memorySheet("facts", mem.facts.find((f) => f.id === Number(b.dataset.fact)), refresh)));
   $$("[data-note]", page).forEach((b) => (b.onclick = () => memorySheet("notes", mem.notes.find((n) => n.id === Number(b.dataset.note)), refresh)));
-  $("#note-search").onsubmit = (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); };
+  onSubmit("#note-search", (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); });
   if (window.JarvisPhone) {
-    $("#phone-listen").onchange = (e) => window.JarvisPhone.setListening(e.target.checked);
-    $("#phone-assistant").onclick = () => window.JarvisPhone.chooseAssistant();
-    if (window.JarvisPhone.checkUpdates) $("#phone-update").onclick = () => { toast("Checking…"); window.JarvisPhone.checkUpdates(); };
+    on("#phone-listen", (e) => window.JarvisPhone.setListening(e.target.checked));
+    on("#phone-assistant", () => window.JarvisPhone.chooseAssistant());
+    if (window.JarvisPhone.checkUpdates) on("#phone-update", () => { toast("Checking…"); window.JarvisPhone.checkUpdates(); });
   }
-  api("/api/quiet-hours").then((q) => { $("#quiet-start").value = q.start; $("#quiet-end").value = q.end; }).catch(() => {});
-  $("#quiet-save").onclick = async () => {
+  if ($("#quiet-start")) api("/api/quiet-hours").then((q) => { $("#quiet-start").value = q.start; $("#quiet-end").value = q.end; }).catch(() => {});
+  on("#quiet-save", async () => {
     try {
       const q = await api("/api/quiet-hours", { method: "POST", json: { start: $("#quiet-start").value, end: $("#quiet-end").value } });
       toast(q.said);
     } catch (err) { toast(err.message); }
-  };
+  });
   const toneUrl = () => `/api/ringtone?text=${encodeURIComponent($("#ringtone-text").value.trim() || "Pardon me, sir.")}`;
-  $("#ringtone").onsubmit = (e) => e.preventDefault();
-  $("#ringtone-hear").onclick = () => new Audio(toneUrl()).play().catch(() => toast("Couldn't play it"));
-  $("#ringtone-get").onclick = (e) => { e.currentTarget.href = toneUrl(); };
-  $("#fresh-start").onclick = async () => { await post("/api/fresh-start"); toast("Fresh start: the conversation so far is out of view"); };
-  $("#sign-out").onclick = async () => { await post("/api/logout"); handsFree.stop(); showLogin(); };
-  $("#add-source").onclick = () => sourceSheet(null, src.sections, refresh);
+  onSubmit("#ringtone", (e) => e.preventDefault());
+  on("#ringtone-hear", () => new Audio(toneUrl()).play().catch(() => toast("Couldn't play it")));
+  on("#ringtone-get", (e) => { e.currentTarget.href = toneUrl(); });
+  on("#fresh-start", async () => { await post("/api/fresh-start"); toast("Fresh start: the conversation so far is out of view"); });
+  on("#sign-out", async () => { await post("/api/logout"); handsFree.stop(); showLogin(); });
+  on("#add-source", () => sourceSheet(null, src.sections, refresh));
   $$("[data-src]", page).forEach((b) => (b.onclick = () => sourceSheet(src.sources.find((s) => s.id === Number(b.dataset.src)), src.sections, refresh)));
-  $("#add-lesson").onclick = () => lessonSheet(null, refresh);
+  on("#add-lesson", () => lessonSheet(null, refresh));
   $$("[data-les]", page).forEach((b) => (b.onclick = () => lessonSheet(les.lessons.find((x) => x.id === Number(b.dataset.les)), refresh)));
-  $("#add-interest").onclick = () => interestSheet(ints.kinds, refresh);
+  on("#add-interest", () => interestSheet(ints.kinds, refresh));
   $$("[data-int]", page).forEach((b) => (b.onclick = () => {
     const it = ints.interests.find((x) => x.id === Number(b.dataset.int));
     openSheet({ title: it.topic, note: `${it.kind}${it.symbol ? " · " + it.symbol : ""}, ${it.origin === "you" ? "added by you" : "learned from conversation"}.`, fields: [],
       actions: [{ label: "Remove", danger: true, run: async () => { await del(`/api/interests/${it.id}`); toast("Removed"); refresh(); } }] });
   }));
   if (dev.enabled) {
-    $("#add-devname").onclick = () => deviceNameSheet(null, refresh);
+    on("#add-devname", () => deviceNameSheet(null, refresh));
     $$("[data-dev]", page).forEach((b) => (b.onclick = () => deviceNameSheet(dev.names.find((d) => d.entity === b.dataset.dev), refresh)));
   }
 }
