@@ -55,7 +55,16 @@ main() {
   fi
 
   info "Checking for updates"
-  new_sha="$(curl -fsSL -H "Accept: application/vnd.github.sha" "$API/commits/$BRANCH" 2>/dev/null || true)"
+  # Ask git first: GitHub's API answer is cached for up to a minute (Cache-Control: s-maxage=60),
+  # so right after a push it can still name the previous commit and say "already up to date".
+  new_sha=""
+  if command -v git >/dev/null; then
+    new_sha="$(git ls-remote "https://github.com/$REPO" "refs/heads/$BRANCH" 2>/dev/null | cut -f1 || true)"
+  fi
+  if [ -z "$new_sha" ]; then
+    new_sha="$(curl -fsSL -H "Accept: application/vnd.github.sha" -H "Cache-Control: no-cache" \
+      "$API/commits/$BRANCH?nocache=$(date +%s)" 2>/dev/null || true)"
+  fi
   if [ -n "$new_sha" ] && [ "$new_sha" = "$old_sha" ] && [ "$force" -eq 0 ]; then
     ok "Already up to date: ${BOLD}Jarvis ${old_version:-?}${CL} ${DIM}(${old_sha:0:7})${CL}"
     exit 0
