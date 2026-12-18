@@ -25,7 +25,14 @@ log = logging.getLogger(__name__)
 IDLE, LISTENING, FOLLOWUP = "idle", "listening", "followup"
 
 _WAKE_PREFIX = re.compile(r"^\W*((hey|hi|ok|okay)\W+)?jarvis\b\W*", re.IGNORECASE)
-_DISMISS = {"never mind", "nevermind", "cancel", "stop", "that's all", "that is all", "nothing"}
+# Said on their own, these end the conversation: he stops listening and doesn't answer.
+_DISMISS = {"never mind", "nevermind", "cancel", "stop", "that's all", "that is all", "nothing",
+            "stop listening", "that's it", "that'll be all", "that will be all", "no thanks", "no thank you",
+            "go to sleep", "goodbye", "bye"}
+
+
+def is_dismissal(heard: str) -> bool:
+    return heard.lower().strip(" .!?,").removeprefix("jarvis, ").removesuffix(", jarvis") in _DISMISS
 
 
 def strip_wake_phrase(text: str) -> str:
@@ -340,7 +347,7 @@ class RoomSession:
             self.endpointer.reset(no_speech_timeout=self.followup_seconds)
             await self.endpoint.set_state("listening")
             return
-        if not heard or heard.lower().strip(" .!?") in _DISMISS:
+        if not heard or is_dismissal(heard):
             self._go_idle()
             await self.endpoint.set_state("idle")
             return

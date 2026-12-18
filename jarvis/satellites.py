@@ -477,6 +477,12 @@ class Satellites:
             if not heard:
                 unit.send("RUN_END")
                 return
+            from .voice.session import is_dismissal
+
+            if is_dismissal(heard):   # "never mind", "stop", "that's all": stop listening, no answer
+                log.info("[%s] %r: done listening", unit.name, heard)
+                unit.send("RUN_END")
+                return
             unit.send("INTENT_START")
             await self._answer(unit, conversation_id, heard, tts)
             log.info("[%s] turn took %.1f s to start speaking", unit.name, time.monotonic() - started)

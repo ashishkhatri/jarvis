@@ -63,6 +63,8 @@ def run_turn(tmp_path, said, replies, audio):
             await unit.on_audio(chunk)
         await unit._run
         body = b""
+        if not any(e == "TTS_END" for e, _ in board.events):
+            return body                                   # nothing said back
         sid = next(d["url"] for e, d in board.events if e == "TTS_END").rsplit("/", 1)[1].split(".")[0]
         async for part in sats.streams.body(sats.streams.get(sid)):
             body += part
@@ -263,3 +265,11 @@ def test_answer_is_brought_up_to_near_full_volume_without_clipping():
     first, second = (np.frombuffer(c, dtype=np.int16) for c in stream.chunks)
     assert list(first) == [0, 16000, -16000]
     assert abs(int(second[1]) - int(0.89 * 32767)) <= 1 and max(abs(second.astype(int))) < 32767
+
+
+def test_never_mind_ends_the_conversation_without_an_answer(tmp_path):
+    audio = [talk(1.0, 3000), talk(1.2, 0)]
+    j, client, board, body = run_turn(tmp_path, "Never mind.", [], audio)
+    names = [e for e, _ in board.events]
+    assert names[-2:] == ["STT_END", "RUN_END"] and "TTS_END" not in names
+    assert client.requests == []                          # the model wasn't asked

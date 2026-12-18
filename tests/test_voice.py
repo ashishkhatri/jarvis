@@ -451,3 +451,11 @@ def test_carrying_on_after_a_short_pause_drops_the_early_guess():
     assert len(stt.lengths) == 2                                # the dropped guess, then the real one
     assert stt.lengths[1] > stt.lengths[0] + 10 * FRAME_SAMPLES  # the answer includes the second part
     assert brain.heard == [f"heard {stt.lengths[1] // FRAME_SAMPLES} frames"]
+
+
+def test_dismissals():
+    from jarvis.voice.session import is_dismissal
+    for said in ("Never mind.", "stop", "Jarvis, that's all", "Stop listening.", "That'll be all, Jarvis"):
+        assert is_dismissal(said), said
+    for said in ("stop the music", "never mind the dentist, what's the weather"):
+        assert not is_dismissal(said), said
