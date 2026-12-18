@@ -164,8 +164,11 @@ class Satellite:
         info = await client.device_info()
         log.info("[%s] room unit connected: %s (ESPHome %s) at %s", self.name, info.name,
                  getattr(info, "esphome_version", "?"), self.host)
-        await self._prefer_hey_jarvis(client)
+        # Take over its voice first: the unit only tells the connection running its voice which
+        # wake words it has (anyone else gets an empty list).
         unsubscribe = self.m.subscribe(client, self)
+        await asyncio.sleep(0.5)
+        await self._prefer_hey_jarvis(client)
         self.connected = True
         try:
             await gone.wait()
