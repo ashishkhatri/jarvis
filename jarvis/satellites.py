@@ -179,6 +179,8 @@ class Satellite:
 
     async def _prefer_hey_jarvis(self, client) -> None:
         """If the firmware lets you choose its wake word, choose "Hey Jarvis"."""
+        if await self._wake_word_by_voice_settings(client):
+            return
         try:
             entities, _ = await client.list_entities_services()
         except Exception as exc:
@@ -197,6 +199,34 @@ class Satellite:
                     log.info("[%s] wake word set to %r", self.name, choice)
                 else:
                     log.warning("[%s] this firmware has no Hey Jarvis wake word (only: %s)", self.name, ", ".join(options))
+
+    async def _wake_word_by_voice_settings(self, client) -> bool:
+        """Newer firmware lists its wake words in its voice settings and is told which to listen
+        for (how Home Assistant's "wake word" dropdown works). True if this firmware does that."""
+        get = getattr(client, "get_voice_assistant_configuration", None)
+        if get is None:
+            return False
+        try:
+            config = await get(5.0)
+        except Exception as exc:
+            log.info("[%s] couldn't read the unit's voice settings: %s", self.name, exc)
+            return False
+        words = list(getattr(config, "available_wake_words", None) or [])
+        if not words:
+            return False
+        names = {w.id: w.wake_word for w in words}
+        active = list(getattr(config, "active_wake_words", None) or [])
+        log.info("[%s] wake words on the unit: %s; listening for: %s", self.name,
+                 ", ".join(names.values()), ", ".join(names.get(a, a) for a in active) or "none")
+        jarvis = next((w.id for w in words if "jarvis" in (w.wake_word or w.id).lower()), None)
+        if jarvis is None:
+            log.warning("[%s] this firmware has no Hey Jarvis wake word (only: %s)", self.name,
+                        ", ".join(names.values()))
+            return True
+        if active != [jarvis]:
+            client.set_voice_assistant_configuration([jarvis])
+            log.info("[%s] wake word set to %r", self.name, names[jarvis])
+        return True
 
     # -- the board's voice pipeline ------------------------------------------------------------
     async def on_start(self, conversation_id: str = "", flags: int = 0, audio_settings=None,

@@ -151,3 +151,39 @@ def test_the_board_fetches_his_voice_without_signing_in(tmp_path):
     assert r.status_code == 200 and r.content == wav_header(24_000) + np.ones(10, dtype=np.int16).tobytes()
     assert c.get("/satellite/audio/made-up.wav").status_code == 404
     assert c.get("/api/agenda").status_code == 401          # everything else still needs signing in
+
+
+class _Word:
+    def __init__(self, id, wake_word):
+        self.id, self.wake_word = id, wake_word
+
+
+class _Config:
+    def __init__(self, active):
+        self.available_wake_words = [_Word("okay_nabu", "Okay Nabu"), _Word("hey_jarvis", "Hey Jarvis"),
+                                     _Word("hey_mycroft", "Hey Mycroft")]
+        self.active_wake_words = active
+
+
+class _VoiceClient:
+    def __init__(self, active):
+        self.config, self.set = _Config(active), []
+
+    async def get_voice_assistant_configuration(self, timeout):
+        return self.config
+
+    def set_voice_assistant_configuration(self, active):
+        self.set.append(active)
+
+    async def list_entities_services(self):
+        raise AssertionError("not needed when the voice settings list the wake words")
+
+
+def test_room_unit_is_told_to_listen_for_hey_jarvis():
+    unit = Satellite(None, "office", "192.168.1.43", "")
+    client = _VoiceClient(["okay_nabu"])
+    asyncio.run(unit._prefer_hey_jarvis(client))
+    assert client.set == [["hey_jarvis"]]
+    client = _VoiceClient(["hey_jarvis"])            # already right: left alone
+    asyncio.run(unit._prefer_hey_jarvis(client))
+    assert client.set == []
