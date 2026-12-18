@@ -273,3 +273,66 @@ def test_never_mind_ends_the_conversation_without_an_answer(tmp_path):
     names = [e for e, _ in board.events]
     assert names[-2:] == ["STT_END", "RUN_END"] and "TTS_END" not in names
     assert client.requests == []                          # the model wasn't asked
+
+
+class BinarySensorInfo:
+    def __init__(self, key, name):
+        self.key, self.name = key, name
+
+
+class LightInfo:
+    def __init__(self, key, name, effects):
+        self.key, self.name, self.effects = key, name, effects
+
+
+class _State:
+    def __init__(self, key, state):
+        self.key, self.state = key, state
+
+
+class _LightClient:
+    def __init__(self):
+        self.commands, self.on_state = [], None
+
+    async def list_entities_services(self):
+        return [BinarySensorInfo(7, "Speech detected"), LightInfo(9, "LED Ring", ["None", "Breathe", "Twinkle"])], []
+
+    def subscribe_states(self, cb):
+        self.on_state = cb
+
+    def light_command(self, key, **kw):
+        self.commands.append((key, kw))
+
+    async def get_voice_assistant_configuration(self, timeout):
+        return _Config(["hey_jarvis"])
+
+
+def test_the_ring_glows_while_someone_talks():
+    unit = Satellite(None, "office", "192.168.1.43", "")
+    client = _LightClient()
+
+    async def go():
+        await unit._prefer_hey_jarvis(client)
+        client.on_state(_State(7, True))
+        lit = list(client.commands)
+        client.on_state(_State(7, False))
+        await asyncio.sleep(1.3)                               # off a moment after the talking stops
+        return lit, client.commands
+
+    lit, commands = asyncio.run(go())
+    assert lit == [(9, {"state": True, "brightness": 0.3, "rgb": (0.0, 0.35, 1.0), "effect": "Breathe"})]
+    assert commands[-1] == (9, {"state": False})
+
+
+def test_the_ring_is_left_to_the_firmware_during_a_conversation():
+    unit = Satellite(None, "office", "192.168.1.43", "")
+    client = _LightClient()
+
+    async def go():
+        await unit._prefer_hey_jarvis(client)
+        unit._run = asyncio.ensure_future(asyncio.sleep(5))   # in a conversation
+        client.on_state(_State(7, True))
+        unit._run.cancel()
+        return client.commands
+
+    assert asyncio.run(go()) == []

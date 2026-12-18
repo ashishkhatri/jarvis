@@ -30,6 +30,12 @@ FRAME = 1280                      # 80 ms, what the endpointer works in
 STREAM_TTL = 600                  # seconds a finished stream can still be fetched
 
 
+def _fire(result) -> None:
+    """aioesphomeapi's commands are plain calls in some versions and coroutines in others."""
+    if inspect.isawaitable(result):
+        asyncio.ensure_future(result)
+
+
 def parse_satellites(spec: str) -> list[tuple[str, str]]:
     """"office@192.168.1.50, bedroom@192.168.1.51" -> [("office", "192.168.1.50"), ...]."""
     out = []
@@ -170,6 +176,7 @@ class Satellite:
         self.client = None
         self.connected = False
         self._run: asyncio.Task | None = None
+        self._listeners: list = []
         self._audio: asyncio.Queue | None = None
 
     @property
@@ -238,7 +245,20 @@ class Satellite:
                 log.info("[%s] %s %r%s", self.name, kind.lower(), getattr(e, "name", ""),
                          f": effects {', '.join(effects)}" if effects else "")
         self._set_volume(client, entities)
+        self._listeners = []
         self._watch_volume(client, entities)
+        self._glow_on_speech(client, entities)
+        if self._listeners:
+            def on_state(state) -> None:
+                for listener in self._listeners:
+                    try:
+                        listener(state)
+                    except Exception:
+                        log.debug("state listener failed", exc_info=True)
+            try:
+                _fire(client.subscribe_states(on_state))
+            except Exception as exc:
+                log.info("[%s] couldn't watch the unit's states: %s", self.name, exc)
         if await self._wake_word_by_voice_settings(client):
             return
         for e in entities:
@@ -264,7 +284,7 @@ class Satellite:
         for e in entities:
             if hasattr(e, "supported_formats"):
                 try:
-                    client.media_player_command(e.key, volume=max(0, min(100, volume)) / 100)
+                    _fire(client.media_player_command(e.key, volume=max(0, min(100, volume)) / 100))
                     log.info("[%s] speaker volume set to %d%%", self.name, volume)
                 except Exception as exc:
                     log.info("[%s] couldn't set the speaker's volume: %s", self.name, exc)
@@ -287,10 +307,64 @@ class Satellite:
                 last[key] = now
                 log.info("[%s] speaker %r: volume %d%%%s, %s", self.name, players[key], now[0],
                          ", MUTED" if now[1] else "", now[2])
-        try:
-            client.subscribe_states(on_state)
-        except Exception as exc:
-            log.info("[%s] couldn't watch the speaker's volume: %s", self.name, exc)
+        self._listeners.append(on_state)
+
+    def _glow_on_speech(self, client, entities) -> None:
+        """A dim blue breathe on the LED ring while the unit hears someone talking (when it isn't in a
+        conversation, which has its own lights), so you can see it's listening. SATELLITE_GLOW=0: off."""
+        settings = getattr(getattr(self.m, "j", None), "settings", None)
+        if settings is not None and not getattr(settings, "satellite_glow", True):
+            return
+        kind = lambda e: type(e).__name__.replace("Info", "")   # noqa: E731
+        speech = {e.key: e.name for e in entities if kind(e) == "BinarySensor"
+                  and re.search(r"speech|voice|vad|talk", getattr(e, "name", ""), re.I)}
+        rings = [e for e in entities if kind(e) == "Light"]
+        if not speech or not rings:
+            sensors = [f"{kind(e).lower()} {getattr(e, 'name', '')!r}" for e in entities
+                       if kind(e) in ("BinarySensor", "Sensor", "TextSensor")]
+            log.info("[%s] no speech signal to light the ring by (the unit has: %s)", self.name,
+                     ", ".join(sensors) or "no sensors")
+            return
+        ring = next((e for e in rings if "ring" in e.name.lower()), rings[0])
+        effect = "Breathe" if "Breathe" in (getattr(ring, "effects", None) or []) else None
+        log.info("[%s] the LED ring glows while %s says someone's talking", self.name, ", ".join(speech.values()))
+        state = {"lit": False, "off": None}
+
+        def busy() -> bool:
+            return bool(self._run and not self._run.done())
+
+        def light(on: bool) -> None:
+            try:
+                if on:
+                    _fire(client.light_command(ring.key, state=True, brightness=0.3, rgb=(0.0, 0.35, 1.0),
+                                               effect=effect))
+                else:
+                    _fire(client.light_command(ring.key, state=False))
+                state["lit"] = on
+            except Exception as exc:
+                log.info("[%s] couldn't set the LED ring: %s", self.name, exc)
+
+        def off_later() -> None:
+            state["off"] = None
+            if state["lit"] and not busy():
+                light(False)
+
+        def on_state(st) -> None:
+            if getattr(st, "key", None) not in speech:
+                return
+            talking = bool(getattr(st, "state", False))
+            if state["off"] is not None:
+                state["off"].cancel()
+                state["off"] = None
+            if busy():                 # a conversation: the firmware's own lights
+                state["lit"] = False
+                return
+            if talking and not state["lit"]:
+                light(True)
+            elif not talking and state["lit"]:
+                state["off"] = asyncio.get_running_loop().call_later(1.2, off_later)
+
+        self._listeners.append(on_state)
 
     def _read_audio_formats(self, entities) -> None:
         """Firmware made for Home Assistant plays only the format its announcement pipeline is set
