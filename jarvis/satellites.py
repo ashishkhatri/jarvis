@@ -231,6 +231,12 @@ class Satellite:
             log.info("[%s] couldn't list the unit's settings: %s", self.name, exc)
             entities = []
         self._read_audio_formats(entities)
+        for e in entities:   # its lights and switches: what can be turned on (LED effects, sounds)
+            effects = list(getattr(e, "effects", None) or [])
+            kind = type(e).__name__.replace("Info", "")
+            if effects or kind in ("Light", "Switch"):
+                log.info("[%s] %s %r%s", self.name, kind.lower(), getattr(e, "name", ""),
+                         f": effects {', '.join(effects)}" if effects else "")
         self._set_volume(client, entities)
         self._watch_volume(client, entities)
         if await self._wake_word_by_voice_settings(client):
