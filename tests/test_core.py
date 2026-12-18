@@ -612,3 +612,11 @@ def test_what_he_cant_do_without_the_model_is_kept_and_done_when_its_back(tmp_pa
     assert j.brain.held_for_model() == []
     users = [m["content"] for m in j.memory.recent_messages("default", 20) if m["role"] == "user"]
     assert len(users) == 2 and not any(u.startswith("[While") for u in users)   # your words, not the catch-up note
+
+
+def test_claiming_a_record_was_cleared_without_a_tool_is_caught():
+    from jarvis.brain import _DONE_CLAIM
+    for said in ("I've cleared the duplicate.", "I have merged them, sir.", "I've fixed it now.",
+                 "I've just removed the extra tracker."):
+        assert _DONE_CLAIM.search(said), said
+    assert not _DONE_CLAIM.search("The duplicate is still there; shall I merge them?")

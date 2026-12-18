@@ -119,3 +119,33 @@ def test_eye_drops_9_hours_on_are_not_allowed_yet(tmp_path, monkeypatch):
     call("log_event", tracker="eye drops", when="2026-12-13T13:30")
     out = call("tracker_status", tracker="eye drops")
     assert "last 1:30 PM (9 hours 25 minutes ago)" in out and "next allowed 1:30 AM tomorrow (in 2 hours 35 minutes)" in out
+
+
+def test_names_that_sound_the_same():
+    assert tr.sounds_like("Simi's medicine") == tr.sounds_like("Cimi's medicine") == tr.sounds_like("Kimi's medicine")
+    assert tr.sounds_like("Cathy's walk") == tr.sounds_like("Kathy's walk")
+    assert tr.sounds_like("Tiger's thyroid") != tr.sounds_like("Cimi's medicine")
+    assert tr.sounds_like("Nela's probiotics") != tr.sounds_like("Nila's probiotics")   # different vowels: different
+
+
+def test_a_sound_alike_name_never_makes_a_second_tracker(tmp_path):
+    m, call = setup(tmp_path)
+    call("setup_tracker", name="Cimi's medicine", every="6 hours", max=4, not_before=True)
+    out = call("setup_tracker", name="Simi's medicine", every="6 hours", max=4, not_before=True)
+    assert "that's Cimi's medicine" in out
+    assert [t["name"] for t in tr.all_trackers(m)] == ["Cimi's medicine"]
+    assert "1 in the last" in call("log_event", tracker="Simi's medicine")   # logs to the one tracker
+
+
+def test_merging_a_duplicate_tracker_keeps_its_history(tmp_path):
+    m, call = setup(tmp_path)
+    call("setup_tracker", name="Cimi's medicine", every="6 hours", max=4, not_before=True)
+    call("setup_tracker", name="Tiger's thyroid", every="12 hours")
+    # a duplicate made before sound-alike names were caught
+    m._exec("INSERT INTO trackers(name, every_hours, max_count, per_hours, not_before, remind, created)"
+            " VALUES ('Simi''s medicine', 6, 4, 24, 1, 1, '2026-12-01T00:00:00')")
+    call("log_event", tracker="Simi's medicine")
+    out = call("merge_trackers", keep="Cimi's medicine", duplicate="Simi's medicine")
+    assert out.startswith("Merged Simi's medicine into Cimi's medicine (1 logged time moved)")
+    assert sorted(t["name"] for t in tr.all_trackers(m)) == ["Cimi's medicine", "Tiger's thyroid"]
+    assert "1 in the last" in call("tracker_status", tracker="Cimi's medicine")

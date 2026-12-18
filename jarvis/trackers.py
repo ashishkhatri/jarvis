@@ -104,12 +104,26 @@ def all_trackers(memory):
     return memory._query("SELECT * FROM trackers ORDER BY id")
 
 
+def sounds_like(name: str) -> str:
+    """A key that's the same for names that sound the same but are spelled differently, as speech
+    to text spells them: Cimi / Simi / Kimi, Cathy / Kathy, Zoe / Zoey, Phil / Fil."""
+    s = re.sub(r"'s\b", "", name.lower())
+    s = re.sub(r"[^a-z0-9 ]", "", s)
+    s = s.replace("ph", "f").replace("ck", "k").replace("k", "c").replace("z", "s").replace("y", "i")
+    s = re.sub(r"c(?=[eis])", "s", s)
+    s = re.sub(r"(.)\1+", r"\1", s)                 # doubled letters
+    return " ".join(s.split())
+
+
 def find_tracker(memory, name: str):
     rows = all_trackers(memory)
     low = name.strip().lower()
     for r in rows:
         if r["name"].lower() == low:
             return r
+    alike = [r for r in rows if sounds_like(r["name"]) == sounds_like(name)]
+    if len(alike) == 1:                              # "Simi's medicine" is "Cimi's medicine"
+        return alike[0]
     filler = {"the", "my", "her", "his", "a", "an", "dose", "doses", "medicine", "medication", "meds"}
     words = [w for w in re.findall(r"[a-z0-9]+", low.replace("'s", "")) if w not in filler and len(w) > 1]
     hits = [r for r in rows if words and all(w in r["name"].lower() for w in words)]
@@ -315,12 +329,16 @@ def register_tracker_tools(registry, memory) -> None:
         every_h = parse_duration(every)
         per_h = parse_duration(per or "24 hours") if max else None
         existing = find_tracker(memory, name)
-        if existing and existing["name"].lower() == name.strip().lower():
+        same = existing and (existing["name"].lower() == name.strip().lower()
+                             or sounds_like(existing["name"]) == sounds_like(name))
+        if same:   # the same thing, even if it was heard with another spelling: never a second tracker
             memory._exec("UPDATE trackers SET every_hours=?, max_count=?, per_hours=?, not_before=?, remind=? "
                          "WHERE id=?", (every_h, max, per_h, int(not_before), int(remind), existing["id"]))
             t = reload(existing)
             _reschedule(memory, t)
-            return "Updated. " + status_text(memory, reload(t), tz_of(ctx))
+            also = "" if existing["name"].lower() == name.strip().lower() else \
+                f" (that's {existing['name']}: {name.strip()} sounds the same, so no second tracker)"
+            return f"Updated{also}. " + status_text(memory, reload(t), tz_of(ctx))
         tid = memory._exec(
             "INSERT INTO trackers(name, every_hours, max_count, per_hours, not_before, remind, created)"
             " VALUES (?,?,?,?,?,?,?)",
@@ -407,6 +425,35 @@ def register_tracker_tools(registry, memory) -> None:
         memory._exec("DELETE FROM tracker_events WHERE id=?", (rows[0]["id"],))
         _reschedule(memory, reload(t))
         return "Removed the last entry. " + status_text(memory, reload(t), tz_of(ctx))
+
+    @registry.register(
+        "merge_trackers",
+        "Two trackers that are really the same thing (e.g. the same pet's medicine under two spellings): "
+        "move everything logged on 'duplicate' to 'keep', and remove 'duplicate'.",
+        {"type": "object", "properties": {
+            "keep": {"type": "string", "description": "The tracker to keep, by its exact name"},
+            "duplicate": {"type": "string", "description": "The one to fold into it and remove, by its exact name"},
+        }, "required": ["keep", "duplicate"]},
+    )
+    def merge_trackers(ctx, keep: str, duplicate: str) -> str:
+        rows = all_trackers(memory)
+        exact = {r["name"].lower(): r for r in rows}
+        k = exact.get(keep.strip().lower()) or find_tracker(memory, keep)
+        d = exact.get(duplicate.strip().lower()) or find_tracker(memory, duplicate)
+        if k is None or d is None:
+            missing = keep if k is None else duplicate
+            return f"No tracker matches {missing!r}. Trackers: " + ", ".join(r["name"] for r in rows)
+        if k["id"] == d["id"]:
+            return f"Those are both {k['name']}: nothing to merge."
+        moved = len(memory._query("SELECT id FROM tracker_events WHERE tracker_id=?", (d["id"],)))
+        memory._exec("UPDATE tracker_events SET tracker_id=? WHERE tracker_id=?", (k["id"], d["id"]))
+        if d["reminder_id"]:
+            memory.set_reminder_status(d["reminder_id"], "cancelled")
+        memory._exec("DELETE FROM trackers WHERE id=?", (d["id"],))
+        t = reload(k)
+        _reschedule(memory, t)
+        return (f"Merged {d['name']} into {k['name']} ({moved} logged time{'s' if moved != 1 else ''} moved) "
+                f"and removed {d['name']}. " + status_text(memory, reload(t), tz_of(ctx)))
 
     @registry.register(
         "delete_tracker",

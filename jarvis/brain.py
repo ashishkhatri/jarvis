@@ -61,7 +61,10 @@ _DONE_CLAIM = re.compile(
     r"|\bshould be (?:unlocked|locked|open|closed|on|off)\b"
     r"|\b(?:it|that|the (?:script|lock|command))\s+(?:confirmed|reported|returned)\s+success"
     # saying something was saved or learned: only a saving tool makes that true
-    r"|\bi(?:'ve| have)\s+(?:noted|saved|learned|learnt|remembered|stored|written down)\b",
+    r"|\bi(?:'ve| have)\s+(?:noted|saved|learned|learnt|remembered|stored|written down)\b"
+    # saying something in his records was changed: cleared, merged, fixed, removed...
+    r"|\bi(?:'ve| have)\s+(?:just\s+|now\s+|already\s+)?(?:cleared|merged|fixed|corrected|deleted|removed|"
+    r"updated|changed|renamed|combined|tidied|cleaned up)\b",
     re.IGNORECASE,
 )
 # Asking for a yes in words, when no approval was actually requested (the tool asks for it).

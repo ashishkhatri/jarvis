@@ -49,7 +49,7 @@ PHONE_SESSION = "phone"
 _ACTION_LABELS = {
     "log_event": "Logged", "undo_last_event": "Undid the last log", "set_next_due": "Changed when it's next due",
     "setup_tracker": "Set up a tracker",
-    "delete_tracker": "Deleted a tracker", "tracker_status": "Checked a tracker",
+    "delete_tracker": "Deleted a tracker", "merge_trackers": "Merged trackers", "tracker_status": "Checked a tracker",
     "add_to_list": "Added to a list", "check_off": "Ticked off", "remove_from_list": "Removed from a list",
     "show_lists": "Checked lists", "read_email": "Checked email", "delete_list": "Deleted a list",
     "set_reminder": "Set a reminder", "cancel_reminder": "Cancelled a reminder", "change_reminder": "Changed a reminder",
