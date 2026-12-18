@@ -201,7 +201,8 @@ shows on the More page and as a phone notification. Nothing destructive happens 
   (Home Assistant isn't involved), and streams his answer back sentence by sentence.
   Reminders and announcements play on every unit. Set `SATELLITES=office@192.168.1.50` and
   `SATELLITE_KEY=` (the unit's API encryption key) in `.env`. Don't add the unit to Home
-  Assistant as well: only one system can run its voice.
+  Assistant as well: only one system can run its voice. Setting one up, step by step:
+  [ROOM-UNIT-SETUP.md](ROOM-UNIT-SETUP.md).
 - **The Android app** (`android/`, Android 14+): the web app full screen, plus reminders
   that he speaks out loud the moment they arrive (unless the phone is on silent or Do Not
   Disturb), a home-screen widget (what's next, and a mic button), and a Quick Settings tile
