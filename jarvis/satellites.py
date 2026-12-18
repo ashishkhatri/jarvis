@@ -205,6 +205,12 @@ class Satellite:
         for (how Home Assistant's "wake word" dropdown works). True if this firmware does that."""
         get = getattr(client, "get_voice_assistant_configuration", None)
         if get is None:
+            try:
+                from importlib.metadata import version
+                lib = version("aioesphomeapi")
+            except Exception:
+                lib = "?"
+            log.info("[%s] this ESPHome library (aioesphomeapi %s) can't read voice settings", self.name, lib)
             return False
         try:
             config = await get(5.0)
@@ -213,6 +219,7 @@ class Satellite:
             return False
         words = list(getattr(config, "available_wake_words", None) or [])
         if not words:
+            log.info("[%s] the unit's voice settings list no wake words (%r)", self.name, config)
             return False
         names = {w.id: w.wake_word for w in words}
         active = list(getattr(config, "active_wake_words", None) or [])
