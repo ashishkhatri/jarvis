@@ -54,6 +54,7 @@ class Settings:
     satellites: str = ""                # room units: "office@192.168.1.50, bedroom@192.168.1.51"
     satellite_key: str = ""             # their ESPHome API encryption key (api_key in its secrets)
     satellite_wake_sensitivity: str = ""  # "slightly", "moderately" or "very" sensitive; empty: leave it
+    satellite_listen_after_interrupt: bool = True    # "Hey Jarvis" during an answer: listen again (not just stop)
     satellite_follow_up: bool = True    # keep listening after every answer
     satellite_end_sound: bool = True    # a falling chime when a conversation ends without an answer
     satellite_glow: bool = True         # dim blue LED ring while a unit hears someone talking
@@ -169,6 +170,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         satellite_key=env.get("SATELLITE_KEY", "").strip(),
         satellite_volume=int(env.get("SATELLITE_VOLUME", "90").strip() or 90),
         satellite_wake_sensitivity=env.get("SATELLITE_WAKE_SENSITIVITY", "").strip().lower(),
+        satellite_listen_after_interrupt=env.get("SATELLITE_LISTEN_AFTER_INTERRUPT", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellite_follow_up=env.get("SATELLITE_FOLLOW_UP", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellite_end_sound=env.get("SATELLITE_END_SOUND", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellite_glow=env.get("SATELLITE_GLOW", "1").strip().lower() not in ("0", "false", "no", "off"),

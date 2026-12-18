@@ -463,25 +463,27 @@ def test_the_end_sound_is_the_wake_sounds_instrument_playing_our_notes():
     assert len(out) > rate * 0.3                                       # rings out, not clipped
 
 
-class _AnnounceBoard(FakeBoard):
-    async def send_voice_assistant_announcement_await_response(self, media_id, timeout, text="",
-                                                                preannounce_media_id="", start_conversation=False):
-        self.events.append(("ANNOUNCE", {"url": media_id, "start_conversation": start_conversation}))
+class _ActionBoard(FakeBoard):
+    def execute_service(self, service, data):
+        self.events.append(("ACTION", {"name": service.name, "data": data}))
 
 
-def test_hey_jarvis_during_an_answer_opens_the_mic_again(tmp_path):
+class UserService:
+    def __init__(self, name):
+        self.name, self.key, self.args = name, 1, []
+
+
+def test_hey_jarvis_during_an_answer_starts_listening_again(tmp_path):
     # This firmware turns "Hey Jarvis" during an answer into just "stop" (its log: "Wake word
-    # ignored: stopping the running voice assistant"). Jarvis plays the wake sound and listens again.
+    # ignored: stopping the running voice assistant"). Jarvis starts it listening with start_va.
     j, _ = make(tmp_path, [])
     j.settings.satellites = "office@192.168.1.50"
-    j.settings.satellite_audio_base = "http://192.168.1.10:8000"
     sats = Satellites(j, FakeHub(""))
-    sats.WAKE_SOUND_URL = "http://127.0.0.1:9/nothing.flac"
     unit = sats.units[0]
-    unit.client = _AnnounceBoard()
+    unit.client = _ActionBoard()
+    unit.services = {"start_va": UserService("start_va"), "stop_va": UserService("stop_va")}
     asyncio.run(sats.listen_again(unit))
-    (event, data), = unit.client.events
-    assert event == "ANNOUNCE" and data["start_conversation"] is True and "/satellite/audio/" in data["url"]
+    assert unit.client.events == [("ACTION", {"name": "start_va", "data": {}})]
 
 
 def test_the_unit_log_line_triggers_listening_again(tmp_path):

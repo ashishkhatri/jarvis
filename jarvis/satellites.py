@@ -254,6 +254,7 @@ class Satellite:
         self.port = port
         self.audio_format = "flac"   # what its speaker takes; read from the unit when it connects
         self.player_key = None       # its media player (for sounds outside an answer)
+        self.services: dict = {}     # the firmware's API actions (start_va, stop_va...)
         self.client = None
         self.connected = False
         self._run: asyncio.Task | None = None
@@ -314,10 +315,12 @@ class Satellite:
         """If the firmware lets you choose its wake word, choose "Hey Jarvis". Also reads what
         its speaker takes and how loud it's set."""
         try:
-            entities, _ = await client.list_entities_services()
+            entities, services = await client.list_entities_services()
         except Exception as exc:
             log.info("[%s] couldn't list the unit's settings: %s", self.name, exc)
-            entities = []
+            entities, services = [], []
+        self.services = {getattr(sv, "name", ""): sv for sv in services or []}
+        self._watch_wake_events(client)
         self._read_audio_formats(entities)
         for e in entities:   # its lights and switches: what can be turned on (LED effects, sounds)
             effects = list(getattr(e, "effects", None) or [])
@@ -370,6 +373,24 @@ class Satellite:
                     log.info("[%s] speaker volume set to %d%%", self.name, volume)
                 except Exception as exc:
                     log.info("[%s] couldn't set the speaker's volume: %s", self.name, exc)
+
+    def _watch_wake_events(self, client) -> None:
+        """The firmware reports every wake word it detects as a Home Assistant event (and drops it
+        when nobody listens). Logged, so a unit that seems deaf shows whether it still hears
+        "Hey Jarvis" and ignores it, or doesn't hear it at all."""
+        def on_call(call) -> None:
+            service = getattr(call, "service", "")
+            if service == "esphome.wake_word_detected":
+                data = dict(getattr(call, "data", {}) or {})
+                log.info("[%s] the unit detected its wake word%s", self.name,
+                         f" ({data.get('wake_word')})" if data.get("wake_word") else "")
+        subscribe = getattr(client, "subscribe_service_calls", None) or getattr(client, "subscribe_home_assistant_actions", None)
+        if subscribe is None:
+            return
+        try:
+            _fire(subscribe(on_call))
+        except Exception as exc:
+            log.info("[%s] couldn't follow the unit's events: %s", self.name, exc)
 
     def _watch_volume(self, client, entities) -> None:
         """Log the unit's speaker volume and mute when they're first reported and when they change:
@@ -552,9 +573,12 @@ class Satellite:
             if not text:
                 return
             if "Wake word ignored" in text and "stopping" in text:
-                # "Hey Jarvis" while he was answering: this firmware only stops him. Open the mic
-                # again, so it works as an interruption.
-                asyncio.ensure_future(self.m.listen_again(self))
+                # "Hey Jarvis" while he was answering: this firmware only stops him. Start listening
+                # again with its own start_va action, so it's an interruption, not just a stop.
+                if getattr(self.m.j.settings, "satellite_listen_after_interrupt", True):
+                    asyncio.ensure_future(self.m.listen_again(self))
+                else:
+                    log.info("[%s] interrupted: he stopped; say \"Hey Jarvis\" again to go on", self.name)
             # The same line over and over (a stuck speaker logs 15 a second) is shown once a minute.
             now = time.monotonic()
             entry = seen.get(text)
@@ -762,28 +786,25 @@ class Satellites:
         return self._wake_pcm
 
     async def listen_again(self, unit: Satellite) -> None:
-        """Open the unit's mic again, after its firmware turned "Hey Jarvis" during an answer into
-        just "stop": the wake sound, then listening (an announcement that starts a conversation)."""
+        """Start the unit listening again, after its firmware turned "Hey Jarvis" during an answer
+        into just "stop": its own start_va action, which starts listening the way its wake word does.
+        (An announcement that starts a conversation did this too, but left formatBCE's firmware
+        unable to hear its wake word afterwards.)"""
         await asyncio.sleep(0.4)                       # let it finish stopping
         if unit.client is None or (unit._run and not unit._run.done()):
             return                                     # it started a conversation itself after all
-        from .voice.engines import chime
-
-        rate = 24_000
-        pcm = await self._wake_sound(rate)
-        sid, stream = self.streams.open(rate)
-        stream.gain = 1.0
-        stream.put(pcm if pcm is not None else chime(rate), rate)
-        stream.close()
+        start = unit.services.get("start_va")
+        if start is None:
+            log.warning("[%s] interrupted, but this firmware has no start_va action to listen again (has: %s)",
+                        unit.name, ", ".join(unit.services) or "none")
+            return
         log.info("[%s] interrupted: listening again", unit.name)
         try:
-            await unit.client.send_voice_assistant_announcement_await_response(
-                self.audio_url(unit, sid), 30, "", start_conversation=True)
-        except TypeError:
-            log.warning("[%s] this ESPHome library can't start a conversation from Jarvis; "
-                        "interrupting only stops him", unit.name)
+            done = unit.client.execute_service(start, {})
+            if inspect.isawaitable(done):
+                await done
         except Exception as exc:
-            log.warning("[%s] couldn't listen again after the interruption: %s", unit.name, exc)
+            log.warning("[%s] couldn't start listening again: %s", unit.name, exc)
 
     async def _end_sound(self, rate: int) -> np.ndarray:
         """The wake sound's instrument playing Jarvis's falling notes (1320 Hz, then 880 Hz), so the
