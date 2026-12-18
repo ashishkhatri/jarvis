@@ -94,12 +94,16 @@ class AudioStreams:
     def __init__(self):
         self._streams: dict[str, AudioStream] = {}
 
-    def open(self) -> tuple[str, AudioStream]:
+    def open(self, rate: int = 0) -> tuple[str, AudioStream]:
+        """A new answer to stream. Give the voice's sample rate if it's known: then the WAV header
+        goes out the moment the unit connects. (The unit's decoder reads the first bytes to tell
+        what kind of audio it is, and gave up within 25 ms while the header waited for the first
+        sentence to be spoken.)"""
         now = time.monotonic()
         for sid in [k for k, s in self._streams.items() if s.closed and now - s.created > STREAM_TTL]:
             self._streams.pop(sid, None)
         sid = secrets.token_urlsafe(18)
-        self._streams[sid] = stream = AudioStream()
+        self._streams[sid] = stream = AudioStream(rate=int(rate or 0))
         return sid, stream
 
     def get(self, sid: str) -> AudioStream | None:
@@ -426,7 +430,7 @@ class Satellites:
     async def _answer(self, unit: Satellite, conversation_id: str, heard: str, tts) -> None:
         from .voice.engines import phrases, trim_silence, with_pause
 
-        sid, stream = self.streams.open()
+        sid, stream = self.streams.open(getattr(tts, "sample_rate", 0))
         url = self.audio_url(unit, sid)
         playing = False
 
@@ -470,7 +474,7 @@ class Satellites:
         from .voice.engines import phrases, trim_silence, with_pause
 
         _, tts = await self.hub.speech()
-        sid, stream = self.streams.open()
+        sid, stream = self.streams.open(getattr(tts, "sample_rate", 0))
         for words, pause in phrases(text):
             audio, rate = await asyncio.to_thread(tts.synthesize, words)
             if len(audio):

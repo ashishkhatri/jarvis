@@ -188,3 +188,16 @@ def test_room_unit_is_told_to_listen_for_hey_jarvis():
     client = _VoiceClient(["hey_jarvis"])            # already right: left alone
     asyncio.run(unit._prefer_hey_jarvis(client))
     assert client.set == []
+
+
+def test_answer_header_goes_out_before_the_first_sentence_is_spoken():
+    streams = AudioStreams()
+    sid, stream = streams.open(24_000)
+
+    async def first_bytes():
+        body = streams.body(stream)
+        return await asyncio.wait_for(body.__anext__(), 0.1)   # nothing spoken yet
+
+    head = asyncio.run(first_bytes())
+    assert head[:4] == b"RIFF" and head[8:12] == b"WAVE"
+    assert struct.unpack("<I", head[24:28])[0] == 24_000
