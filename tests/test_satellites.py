@@ -63,7 +63,7 @@ def run_turn(tmp_path, said, replies, audio):
             await unit.on_audio(chunk)
         await unit._run
         body = b""
-        sid = next(d["url"] for e, d in board.events if e == "TTS_END").rsplit("/", 1)[1][:-4]
+        sid = next(d["url"] for e, d in board.events if e == "TTS_END").rsplit("/", 1)[1].split(".")[0]
         async for part in sats.streams.body(sats.streams.get(sid)):
             body += part
         return body
@@ -150,6 +150,9 @@ def test_the_board_fetches_his_voice_without_signing_in(tmp_path):
     r = c.get(f"/satellite/audio/{sid}.wav")
     assert r.status_code == 200 and r.content == wav_header(24_000) + np.ones(10, dtype=np.int16).tobytes()
     assert c.get("/satellite/audio/made-up.wav").status_code == 404
+    r = c.get(f"/satellite/audio/{sid}.flac")                # what a Home Assistant-style unit takes
+    assert r.status_code == 200 and r.headers["content-type"] == "audio/flac" and r.content[:4] == b"fLaC"
+    assert c.get(f"/satellite/audio/{sid}.mp3").status_code == 404
     assert c.get("/api/agenda").status_code == 401          # everything else still needs signing in
 
 
@@ -201,3 +204,52 @@ def test_answer_header_goes_out_before_the_first_sentence_is_spoken():
     head = asyncio.run(first_bytes())
     assert head[:4] == b"RIFF" and head[8:12] == b"WAVE"
     assert struct.unpack("<I", head[24:28])[0] == 24_000
+
+
+def test_answer_as_flac_for_units_that_only_take_flac():
+    from jarvis.flac import FlacStream, _crc16
+    streams = AudioStreams()
+    sid, stream = streams.open(24_000)
+    pcm = (np.sin(np.arange(10_000) / 7) * 8000).astype(np.int16)
+
+    async def all_bytes():
+        out = b""
+        body = streams.body(stream, "flac")
+        out += await body.__anext__()                    # header straight away
+        stream.put(pcm[:6000], 24_000)
+        stream.put(pcm[6000:], 24_000)
+        stream.close()
+        async for chunk in body:
+            out += chunk
+        return out
+
+    data = asyncio.run(all_bytes())
+    assert data[:4] == b"fLaC" and int.from_bytes(data[18:21], "big") >> 4 == 24_000
+    frames = data[42:].split(b"\xff\xf8\x70\x08")
+    assert len(frames) == 4                             # 3 frames (4096 + 4096 + 1808 samples)
+    # each frame carries its samples verbatim, big-endian, and a valid checksum
+    first = b"\xff\xf8\x70\x08" + frames[1]
+    assert _crc16(first[:-2]) == int.from_bytes(first[-2:], "big")
+    body = first[4 + 1 + 2 + 1 + 1:-2]                  # frame no., block size, crc8, subframe byte
+    assert np.array_equal(np.frombuffer(body, ">i2"), pcm[:4096])
+
+
+class _Fmt:
+    def __init__(self, fmt, rate, purpose):
+        self.format, self.sample_rate, self.purpose = fmt, rate, purpose
+
+
+class _Player:
+    name = "Media Player"
+    options = None
+
+    def __init__(self, formats):
+        self.supported_formats = formats
+
+
+def test_unit_audio_format_is_read_from_its_media_player():
+    unit = Satellite(None, "office", "192.168.1.43", "")
+    unit._read_audio_formats([_Player([_Fmt("flac", 48000, "announcement")])])
+    assert unit.audio_format == "flac"
+    unit._read_audio_formats([_Player([_Fmt("wav", 16000, "announcement")])])
+    assert unit.audio_format == "wav"

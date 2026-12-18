@@ -109,17 +109,33 @@ class AudioStreams:
     def get(self, sid: str) -> AudioStream | None:
         return self._streams.get(sid)
 
-    async def body(self, stream: AudioStream):
-        """The WAV, as it's made: header once the voice's rate is known, then each sentence."""
+    async def body(self, stream: AudioStream, fmt: str = "wav"):
+        """His answer as it's made, as WAV or FLAC: the header once the voice's rate is known
+        (straight away, when it was given to open()), then each sentence."""
         while not stream.rate and not stream.closed:
             await stream.changed.wait()
-        yield wav_header(stream.rate or 24_000)
+        rate = stream.rate or 24_000
+        flac = None
+        if fmt == "flac":
+            from .flac import FlacStream
+
+            flac = FlacStream(rate)
+            yield flac.header()
+        else:
+            yield wav_header(rate)
         sent = 0
         while True:
             while sent < len(stream.chunks):
-                yield stream.chunks[sent]
+                chunk = stream.chunks[sent]
                 sent += 1
+                out = flac.add(np.frombuffer(chunk, dtype=np.int16)) if flac else chunk
+                if out:
+                    yield out
             if stream.closed:
+                if flac:
+                    tail = flac.finish()
+                    if tail:
+                        yield tail
                 return
             await stream.changed.wait()
 
@@ -132,6 +148,7 @@ class Satellite:
         self.host = host
         self.key = key
         self.port = port
+        self.audio_format = "flac"   # what its speaker takes; read from the unit when it connects
         self.client = None
         self.connected = False
         self._run: asyncio.Task | None = None
@@ -196,6 +213,7 @@ class Satellite:
         except Exception as exc:
             log.info("[%s] couldn't list the unit's settings: %s", self.name, exc)
             return
+        self._read_audio_formats(entities)
         for e in entities:
             options = list(getattr(e, "options", None) or [])
             name = (getattr(e, "name", "") or "").lower()
@@ -209,6 +227,22 @@ class Satellite:
                     log.info("[%s] wake word set to %r", self.name, choice)
                 else:
                     log.warning("[%s] this firmware has no Hey Jarvis wake word (only: %s)", self.name, ", ".join(options))
+
+    def _read_audio_formats(self, entities) -> None:
+        """Firmware made for Home Assistant plays only the format its announcement pipeline is set
+        to (anything else: "Could not determine audio file type"). Its media player lists it."""
+        formats = []
+        for e in entities:
+            for f in getattr(e, "supported_formats", None) or []:
+                formats.append((str(getattr(f, "format", "")).lower(), getattr(f, "sample_rate", 0),
+                                getattr(f, "purpose", "")))
+        if not formats:
+            log.info("[%s] the unit doesn't list its audio formats; sending %s", self.name, self.audio_format)
+            return
+        names = {f for f, _, _ in formats}
+        self.audio_format = "flac" if "flac" in names or "wav" not in names else "wav"
+        log.info("[%s] the unit's speaker takes: %s; sending %s", self.name,
+                 ", ".join(f"{f} {r} Hz ({p})" for f, r, p in formats), self.audio_format)
 
     async def _wake_word_by_voice_settings(self, client) -> bool:
         """Newer firmware lists its wake words in its voice settings and is told which to listen
@@ -360,7 +394,7 @@ class Satellites:
             except OSError:
                 ip = "127.0.0.1"
             base = f"http://{ip}:{self.j.settings.port}"
-        return f"{base.rstrip('/')}/satellite/audio/{sid}.wav"
+        return f"{base.rstrip('/')}/satellite/audio/{sid}.{getattr(unit, 'audio_format', 'wav')}"
 
     # -- a conversation turn -------------------------------------------------------------------
     async def converse(self, unit: Satellite, conversation_id: str, audio: asyncio.Queue) -> None:

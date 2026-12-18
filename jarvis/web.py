@@ -1217,7 +1217,11 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
                         request.path_params["sid"][:6])
             return Response(status_code=404)
         log.info("Room unit audio: %s is fetching his answer (%s...)", who, request.path_params["sid"][:6])
-        return StreamingResponse(satellites.streams.body(stream), media_type="audio/wav",
+        fmt = request.path_params.get("fmt", "wav")
+        if fmt not in ("wav", "flac"):
+            return Response(status_code=404)
+        return StreamingResponse(satellites.streams.body(stream, fmt),
+                                 media_type="audio/flac" if fmt == "flac" else "audio/wav",
                                  headers={"Cache-Control": "no-store"})
 
     # hands-free rooms (see rooms.py)
@@ -1288,7 +1292,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
     E = endpoint
     routes = [
         Route("/api/login", E(login, public=True), methods=["POST"]),
-        Route("/satellite/audio/{sid:str}.wav", satellite_audio),
+        Route("/satellite/audio/{sid:str}.{fmt:str}", satellite_audio),
         Route("/api/logout", E(logout, public=True), methods=["POST"]),
         Route("/api/me", E(me)),
         Route("/api/agenda", E(agenda)),
