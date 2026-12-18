@@ -53,6 +53,7 @@ class Settings:
     email_folder: str = "INBOX"
     satellites: str = ""                # room units: "office@192.168.1.50, bedroom@192.168.1.51"
     satellite_key: str = ""             # their ESPHome API encryption key (api_key in its secrets)
+    satellite_volume: int = 90          # speaker volume Jarvis sets on each unit when it connects (0-100; -1: leave it)
     satellite_audio_base: str = ""      # where room units fetch his voice; default: this server's LAN address
     ntfy_url: str = ""                                 # push notifications (self-hosted ntfy)
     ntfy_topic: str = ""
@@ -162,6 +163,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         email_folder=env.get("EMAIL_FOLDER", Settings.email_folder).strip(),
         satellites=env.get("SATELLITES", "").strip(),
         satellite_key=env.get("SATELLITE_KEY", "").strip(),
+        satellite_volume=int(env.get("SATELLITE_VOLUME", "90").strip() or 90),
         satellite_audio_base=env.get("SATELLITE_AUDIO_BASE", "").strip().rstrip("/"),
         ntfy_url=env.get("NTFY_URL", "").strip(),
         ntfy_topic=env.get("NTFY_TOPIC", "").strip(),

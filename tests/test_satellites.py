@@ -134,7 +134,7 @@ def test_a_stream_can_be_read_more_than_once_while_its_made():
         stream.close()
         return await first, await read()
     a, b = asyncio.run(go())
-    assert a == b == wav_header(24_000) + np.ones(20, dtype=np.int16).tobytes()
+    assert a == b == wav_header(24_000) + (np.ones(20, dtype=np.int16) * 4).tobytes()   # levelled up (4x at most)
 
 
 def test_the_board_fetches_his_voice_without_signing_in(tmp_path):
@@ -148,7 +148,7 @@ def test_the_board_fetches_his_voice_without_signing_in(tmp_path):
     stream.close()
     c = Client(create_web_app(j, satellites=sats))
     r = c.get(f"/satellite/audio/{sid}.wav")
-    assert r.status_code == 200 and r.content == wav_header(24_000) + np.ones(10, dtype=np.int16).tobytes()
+    assert r.status_code == 200 and r.content == wav_header(24_000) + (np.ones(10, dtype=np.int16) * 4).tobytes()
     assert c.get("/satellite/audio/made-up.wav").status_code == 404
     r = c.get(f"/satellite/audio/{sid}.flac")                # what a Home Assistant-style unit takes
     assert r.status_code == 200 and r.headers["content-type"] == "audio/flac" and r.content[:4] == b"fLaC"
@@ -210,7 +210,7 @@ def test_answer_as_flac_for_units_that_only_take_flac():
     from jarvis.flac import FlacStream, _crc16
     streams = AudioStreams()
     sid, stream = streams.open(24_000)
-    pcm = (np.sin(np.arange(10_000) / 7) * 8000).astype(np.int16)
+    pcm = (np.sin(np.arange(10_000) / 7) * 30000).astype(np.int16)   # already loud: sent unchanged
 
     async def all_bytes():
         out = b""
@@ -253,3 +253,13 @@ def test_unit_audio_format_is_read_from_its_media_player():
     assert unit.audio_format == "flac"
     unit._read_audio_formats([_Player([_Fmt("wav", 16000, "announcement")])])
     assert unit.audio_format == "wav"
+
+
+def test_answer_is_brought_up_to_near_full_volume_without_clipping():
+    streams = AudioStreams()
+    _, stream = streams.open(24_000)
+    stream.put(np.array([0, 4000, -4000], dtype=np.int16), 24_000)     # quiet first sentence: 4x
+    stream.put(np.array([0, 16000, -16000], dtype=np.int16), 24_000)   # louder later: gain lowered, no clipping
+    first, second = (np.frombuffer(c, dtype=np.int16) for c in stream.chunks)
+    assert list(first) == [0, 16000, -16000]
+    assert abs(int(second[1]) - int(0.89 * 32767)) <= 1 and max(abs(second.astype(int))) < 32767

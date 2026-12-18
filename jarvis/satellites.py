@@ -72,8 +72,26 @@ class AudioStream:
         if rate != self.rate:   # (one voice, one rate; anything else would play at the wrong speed)
             idx = np.round(np.arange(0, len(pcm), rate / self.rate)).astype(int)
             pcm = pcm[idx[idx < len(pcm)]]
+        pcm = self._level(np.asarray(pcm))
         self.chunks.append(np.asarray(pcm, dtype=np.int16).tobytes())
         self._wake()
+
+    gain: float = 0.0
+
+    def _level(self, pcm: np.ndarray) -> np.ndarray:
+        """The voice model leaves plenty of headroom, so a small speaker sounds quiet. Bring the
+        answer up to near full scale: the gain is set by the first sentence (so every sentence keeps
+        the same loudness), at most 4x, and lowered if a later one would clip."""
+        peak = int(np.max(np.abs(pcm.astype(np.int32)))) if len(pcm) else 0
+        if not peak:
+            return pcm
+        target = 0.89 * 32767
+        if not self.gain:
+            self.gain = min(4.0, target / peak)
+        self.gain = min(self.gain, target / peak)
+        if self.gain <= 1.0:
+            return pcm
+        return np.clip(pcm.astype(np.float32) * self.gain, -32768, 32767).astype(np.int16)
 
     def close(self) -> None:
         if not self.closed:
@@ -213,6 +231,7 @@ class Satellite:
             log.info("[%s] couldn't list the unit's settings: %s", self.name, exc)
             entities = []
         self._read_audio_formats(entities)
+        self._set_volume(client, entities)
         self._watch_volume(client, entities)
         if await self._wake_word_by_voice_settings(client):
             return
@@ -229,6 +248,20 @@ class Satellite:
                     log.info("[%s] wake word set to %r", self.name, choice)
                 else:
                     log.warning("[%s] this firmware has no Hey Jarvis wake word (only: %s)", self.name, ", ".join(options))
+
+    def _set_volume(self, client, entities) -> None:
+        """Firmware starts its speaker at 50%, quiet on a small speaker: set SATELLITE_VOLUME."""
+        volume = getattr(getattr(self.m, "j", None), "settings", None)
+        volume = getattr(volume, "satellite_volume", 90) if volume is not None else 90
+        if volume is None or volume < 0:
+            return
+        for e in entities:
+            if hasattr(e, "supported_formats"):
+                try:
+                    client.media_player_command(e.key, volume=max(0, min(100, volume)) / 100)
+                    log.info("[%s] speaker volume set to %d%%", self.name, volume)
+                except Exception as exc:
+                    log.info("[%s] couldn't set the speaker's volume: %s", self.name, exc)
 
     def _watch_volume(self, client, entities) -> None:
         """Log the unit's speaker volume and mute when they're first reported and when they change:
