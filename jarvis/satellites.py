@@ -551,6 +551,10 @@ class Satellite:
             text = re.sub(r"\x1b\[[0-9;]*m", "", text).strip()
             if not text:
                 return
+            if "Wake word ignored" in text and "stopping" in text:
+                # "Hey Jarvis" while he was answering: this firmware only stops him. Open the mic
+                # again, so it works as an interruption.
+                asyncio.ensure_future(self.m.listen_again(self))
             # The same line over and over (a stuck speaker logs 15 a second) is shown once a minute.
             now = time.monotonic()
             entry = seen.get(text)
@@ -735,12 +739,11 @@ class Satellites:
 
     WAKE_SOUND_URL = "https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/wake_word_triggered.flac"
 
-    async def _end_sound(self, rate: int) -> np.ndarray:
-        """The wake sound's instrument playing Jarvis's falling notes (1320 Hz, then 880 Hz), so the
-        ending sounds like the start. The wake sound is downloaded once (kept in the data folder) and
-        decoded with PyAV, which speech-to-text brings; if either fails, the synthesized falling chime."""
-        cached = getattr(self, "_end_pcm", None)
-        if cached is not None:
+    async def _wake_sound(self, rate: int) -> np.ndarray | None:
+        """The unit's own wake sound (Home Assistant's wake_word_triggered.flac), downloaded once into
+        the data folder and decoded with PyAV; None if either fails."""
+        cached = getattr(self, "_wake_pcm", "unread")
+        if not isinstance(cached, str):
             return cached
         try:
             path = self.j.settings.data_dir / "wake_word_triggered.flac"
@@ -752,7 +755,47 @@ class Satellites:
                         return r.read()
 
                 path.write_bytes(await asyncio.to_thread(download))
-            pcm = await asyncio.to_thread(decode_audio, path, rate)
+            self._wake_pcm = await asyncio.to_thread(decode_audio, path, rate)
+        except Exception as exc:
+            log.info("Room units: couldn't get the wake sound (%s); using Jarvis's own chimes", exc)
+            self._wake_pcm = None
+        return self._wake_pcm
+
+    async def listen_again(self, unit: Satellite) -> None:
+        """Open the unit's mic again, after its firmware turned "Hey Jarvis" during an answer into
+        just "stop": the wake sound, then listening (an announcement that starts a conversation)."""
+        await asyncio.sleep(0.4)                       # let it finish stopping
+        if unit.client is None or (unit._run and not unit._run.done()):
+            return                                     # it started a conversation itself after all
+        from .voice.engines import chime
+
+        rate = 24_000
+        pcm = await self._wake_sound(rate)
+        sid, stream = self.streams.open(rate)
+        stream.gain = 1.0
+        stream.put(pcm if pcm is not None else chime(rate), rate)
+        stream.close()
+        log.info("[%s] interrupted: listening again", unit.name)
+        try:
+            await unit.client.send_voice_assistant_announcement_await_response(
+                self.audio_url(unit, sid), 30, "", start_conversation=True)
+        except TypeError:
+            log.warning("[%s] this ESPHome library can't start a conversation from Jarvis; "
+                        "interrupting only stops him", unit.name)
+        except Exception as exc:
+            log.warning("[%s] couldn't listen again after the interruption: %s", unit.name, exc)
+
+    async def _end_sound(self, rate: int) -> np.ndarray:
+        """The wake sound's instrument playing Jarvis's falling notes (1320 Hz, then 880 Hz), so the
+        ending sounds like the start. The wake sound is downloaded once (kept in the data folder) and
+        decoded with PyAV, which speech-to-text brings; if either fails, the synthesized falling chime."""
+        cached = getattr(self, "_end_pcm", None)
+        if cached is not None:
+            return cached
+        try:
+            pcm = await self._wake_sound(rate)
+            if pcm is None:
+                raise ValueError("no wake sound")
             self._end_pcm = notes_on(pcm, rate)
             log.info("Room units: the end-of-conversation sound is the wake sound's instrument playing "
                      "1320 Hz then 880 Hz (%.2f s; its note was %.0f Hz)", len(self._end_pcm) / rate,

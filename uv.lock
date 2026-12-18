@@ -436,7 +436,7 @@ wheels = [
 
 [[package]]
 name = "jarvis"
-version = "0.20.32"
+version = "0.20.33"
 source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
