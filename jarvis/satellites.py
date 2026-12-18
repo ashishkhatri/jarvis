@@ -12,7 +12,9 @@ Set in .env:  SATELLITES=office@192.168.1.50   (more: comma-separated)
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
+import re
 import secrets
 import socket
 import struct
@@ -168,6 +170,7 @@ class Satellite:
         # wake words it has (anyone else gets an empty list).
         unsubscribe = self.m.subscribe(client, self)
         await asyncio.sleep(0.5)
+        await self._follow_unit_log(client)
         await self._prefer_hey_jarvis(client)
         self.connected = True
         try:
@@ -234,9 +237,41 @@ class Satellite:
                         ", ".join(names.values()))
             return True
         if active != [jarvis]:
-            client.set_voice_assistant_configuration([jarvis])
-            log.info("[%s] wake word set to %r", self.name, names[jarvis])
+            done = client.set_voice_assistant_configuration([jarvis])
+            if inspect.isawaitable(done):
+                await done
+            # Say it's set only if the unit says so.
+            try:
+                now = list(getattr(await get(5.0), "active_wake_words", None) or [])
+            except Exception as exc:
+                now = [f"(couldn't check: {exc})"]
+            if now == [jarvis]:
+                log.info("[%s] wake word set to %r", self.name, names[jarvis])
+            else:
+                log.warning("[%s] asked the unit to listen for %r, but it's listening for: %s", self.name,
+                            names[jarvis], ", ".join(names.get(a, a) for a in now) or "none")
         return True
+
+    async def _follow_unit_log(self, client) -> None:
+        """The unit's own log lines, in Jarvis's log as "[office] unit: ...": what it heard, what it
+        did. The only way to see why a wake word got no answer."""
+        def on_log(msg) -> None:
+            text = getattr(msg, "message", b"")
+            text = text.decode("utf-8", "replace") if isinstance(text, (bytes, bytearray)) else str(text)
+            text = re.sub(r"\x1b\[[0-9;]*m", "", text).strip()
+            if text:
+                log.info("[%s] unit: %s", self.name, text[:300])
+        try:
+            from aioesphomeapi import LogLevel
+            level = LogLevel.LOG_LEVEL_INFO
+        except Exception:
+            level = None
+        try:
+            done = client.subscribe_logs(on_log, log_level=level)
+            if inspect.isawaitable(done):
+                await done
+        except Exception as exc:
+            log.info("[%s] couldn't follow the unit's log: %s", self.name, exc)
 
     # -- the board's voice pipeline ------------------------------------------------------------
     async def on_start(self, conversation_id: str = "", flags: int = 0, audio_settings=None,

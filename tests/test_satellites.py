@@ -172,8 +172,9 @@ class _VoiceClient:
     async def get_voice_assistant_configuration(self, timeout):
         return self.config
 
-    def set_voice_assistant_configuration(self, active):
+    async def set_voice_assistant_configuration(self, active):   # a coroutine, as in aioesphomeapi
         self.set.append(active)
+        self.config.active_wake_words = active
 
     async def list_entities_services(self):
         raise AssertionError("not needed when the voice settings list the wake words")
