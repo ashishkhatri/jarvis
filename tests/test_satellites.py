@@ -384,3 +384,31 @@ def test_the_end_sound_falls_back_to_a_chime(tmp_path):
     pcm = asyncio.run(sats._end_sound(24_000))
     from jarvis.voice.engines import chime
     assert np.array_equal(pcm, chime(24_000, closing=True))
+
+
+class SelectInfo:
+    def __init__(self, key, name, options):
+        self.key, self.name, self.options = key, name, options
+
+
+class _SelectClient(_LightClient):
+    async def list_entities_services(self):
+        return [SelectInfo(4, "Wake word sensitivity", ["Slightly sensitive", "Moderately sensitive", "Very sensitive"])], []
+
+    def select_command(self, key, option):
+        self.commands.append((key, option))
+
+
+def test_wake_word_sensitivity_is_set_from_the_settings(tmp_path):
+    j, _ = make(tmp_path, [])
+    j.settings.satellite_wake_sensitivity = "moderately"
+    sats = Satellites(j, FakeHub(""))
+    unit = Satellite(sats, "office", "192.168.1.43", "")
+    client = _SelectClient()
+
+    async def go():
+        await unit._prefer_hey_jarvis(client)
+        client.on_state(_State(4, "Slightly sensitive"))
+        return client.commands
+
+    assert asyncio.run(go()) == [(4, "Moderately sensitive")]
