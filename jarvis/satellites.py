@@ -36,6 +36,40 @@ def _fire(result) -> None:
         asyncio.ensure_future(result)
 
 
+def decode_audio(path, rate: int) -> np.ndarray:
+    """A sound file as 16-bit mono at `rate`, with PyAV."""
+    import av
+
+    out = []
+    with av.open(str(path)) as f:
+        resampler = av.AudioResampler(format="s16", layout="mono", rate=rate)
+        for frame in f.decode(audio=0):
+            for piece in resampler.resample(frame):
+                out.append(piece.to_ndarray().reshape(-1))
+        for piece in resampler.resample(None):
+            out.append(piece.to_ndarray().reshape(-1))
+    if not out:
+        raise ValueError("no audio in it")
+    return np.concatenate(out).astype(np.int16)
+
+
+def reversed_sound(pcm: np.ndarray, rate: int) -> np.ndarray:
+    """Played backwards, without the silence its end becomes, and with short fades so the
+    reversed attack doesn't click."""
+    pcm = np.asarray(pcm, dtype=np.int16)[::-1]
+    loud = np.nonzero(np.abs(pcm.astype(np.int32)) > 300)[0]
+    if len(loud):
+        pcm = pcm[max(0, loud[0] - int(rate * 0.01)): loud[-1] + int(rate * 0.05)]
+    n = min(len(pcm) // 4, int(rate * 0.01))
+    if n:
+        ramp = np.linspace(0.0, 1.0, n)
+        pcm = pcm.astype(np.float32)
+        pcm[:n] *= ramp
+        pcm[-n:] *= ramp[::-1]
+        pcm = pcm.astype(np.int16)
+    return pcm
+
+
 def parse_satellites(spec: str) -> list[tuple[str, str]]:
     """"office@192.168.1.50, bedroom@192.168.1.51" -> [("office", "192.168.1.50"), ...]."""
     out = []
@@ -610,18 +644,52 @@ class Satellites:
             return None
         return np.concatenate(frames) if frames else None
 
+    WAKE_SOUND_URL = "https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/wake_word_triggered.flac"
+
+    async def _end_sound(self, rate: int) -> np.ndarray:
+        """The unit's own wake sound played backwards, so the ending matches the start. Downloaded
+        once (kept in the data folder) and decoded with PyAV, which speech-to-text brings; if
+        either fails, the synthesized falling chime."""
+        cached = getattr(self, "_end_pcm", None)
+        if cached is not None:
+            return cached
+        try:
+            path = self.j.settings.data_dir / "wake_word_triggered.flac"
+            if not path.exists():
+                import urllib.request
+
+                def download() -> bytes:
+                    with urllib.request.urlopen(self.WAKE_SOUND_URL, timeout=10) as r:  # noqa: S310 - fixed https URL
+                        return r.read()
+
+                path.write_bytes(await asyncio.to_thread(download))
+            pcm = await asyncio.to_thread(decode_audio, path, rate)
+            self._end_pcm = reversed_sound(pcm, rate)
+            log.info("Room units: the end-of-conversation sound is the wake sound, reversed (%.2f s)",
+                     len(self._end_pcm) / rate)
+        except Exception as exc:
+            from .voice.engines import chime
+
+            log.info("Room units: couldn't use the wake sound for the ending (%s); using a falling chime", exc)
+            self._end_pcm = chime(rate, closing=True)
+        return self._end_pcm
+
     def _session_over_sound(self, unit: Satellite) -> None:
+        if not getattr(self.j.settings, "satellite_end_sound", True) or unit.client is None or unit.player_key is None:
+            return
+        asyncio.ensure_future(self._play_session_over(unit))
+
+    async def _play_session_over(self, unit: Satellite) -> None:
         """A falling chime when a conversation ends without an answer (you said "stop", or nobody
         spoke and listening timed out): the unit is back to waiting for "Hey Jarvis". The mirror of
         the sound the unit plays itself when it hears the wake word. SATELLITE_END_SOUND=0: off."""
-        if not getattr(self.j.settings, "satellite_end_sound", True) or unit.client is None or unit.player_key is None:
-            return
-        from .voice.engines import chime
-
         rate = 24_000
+        pcm = await self._end_sound(rate)
+        if unit.client is None:
+            return
         sid, stream = self.streams.open(rate)
-        stream.gain = 1.0          # a quiet chime stays quiet (answers are levelled up, not this)
-        stream.put(chime(rate, closing=True), rate)
+        stream.gain = 1.0          # played as it is (answers are levelled up, not this)
+        stream.put(pcm, rate)
         stream.close()
         try:
             _fire(unit.client.media_player_command(unit.player_key, media_url=self.audio_url(unit, sid),

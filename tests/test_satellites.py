@@ -55,6 +55,7 @@ def run_turn(tmp_path, said, replies, audio, player_key=None):
     j.settings.satellites, j.settings.port = "office@192.168.1.50", 8000
     j.settings.satellite_audio_base = "http://192.168.1.10:8000"
     sats = Satellites(j, FakeHub(said))
+    sats.WAKE_SOUND_URL = "http://127.0.0.1:9/nothing.flac"   # tests never download (chime instead)
     unit = sats.units[0]
     board = FakeBoard()
     unit.client = board
@@ -66,6 +67,7 @@ def run_turn(tmp_path, said, replies, audio, player_key=None):
         for chunk in audio:
             await unit.on_audio(chunk)
         await unit._run
+        await asyncio.sleep(0.3)                          # the end sound plays in the background
         body = b""
         if not any(e == "TTS_END" for e, _ in board.events):
             return body                                   # nothing said back
@@ -361,3 +363,24 @@ def test_a_falling_chime_when_listening_times_out(tmp_path):
     audio = [talk(0.5, 0)]                                   # silence, then the board stops sending
     *_, board, _ = run_turn(tmp_path, "", [], audio, player_key=5)
     assert [e for e, _ in board.events][-2:] == ["RUN_END", "PLAY"]
+
+
+def test_the_end_sound_is_the_wake_sound_backwards():
+    from jarvis.satellites import reversed_sound
+    rate = 24_000
+    rising = np.concatenate([np.zeros(240, np.int16),
+                             (np.sin(np.arange(2400) / 5) * np.linspace(1000, 20000, 2400)).astype(np.int16),
+                             np.zeros(4800, np.int16)])                  # quiet start, loud end, silent tail
+    out = reversed_sound(rising, rate)
+    assert len(out) < len(rising)                                         # the silent tail is gone
+    assert abs(int(out[len(out) // 8])) > abs(int(out[-len(out) // 8]))  # now loud first, quiet last
+    assert out[0] == 0 and abs(int(out[-1])) < 300                        # faded in and out: no clicks
+
+
+def test_the_end_sound_falls_back_to_a_chime(tmp_path):
+    j, _ = make(tmp_path, [])
+    sats = Satellites(j, FakeHub(""))
+    sats.WAKE_SOUND_URL = "http://127.0.0.1:9/nothing.flac"             # unreachable
+    pcm = asyncio.run(sats._end_sound(24_000))
+    from jarvis.voice.engines import chime
+    assert np.array_equal(pcm, chime(24_000, closing=True))
