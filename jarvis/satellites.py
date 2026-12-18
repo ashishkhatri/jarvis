@@ -255,19 +255,36 @@ class Satellite:
     async def _follow_unit_log(self, client) -> None:
         """The unit's own log lines, in Jarvis's log as "[office] unit: ...": what it heard, what it
         did. The only way to see why a wake word got no answer."""
+        seen: dict[str, list] = {}   # line -> [times repeated since last shown, when last shown]
+
         def on_log(msg) -> None:
             text = getattr(msg, "message", b"")
             text = text.decode("utf-8", "replace") if isinstance(text, (bytes, bytearray)) else str(text)
             text = re.sub(r"\x1b\[[0-9;]*m", "", text).strip()
-            if text:
-                log.info("[%s] unit: %s", self.name, text[:300])
+            if not text:
+                return
+            # The same line over and over (a stuck speaker logs 15 a second) is shown once a minute.
+            now = time.monotonic()
+            entry = seen.get(text)
+            if entry and now - entry[1] < 60:
+                entry[0] += 1
+                return
+            more = f" (and {entry[0]} more times in the last minute)" if entry and entry[0] else ""
+            seen[text] = [0, now]
+            if len(seen) > 500:
+                seen.clear()
+            log.info("[%s] unit: %s%s", self.name, text[:300], more)
         try:
             from aioesphomeapi import LogLevel
             level = LogLevel.LOG_LEVEL_INFO
         except Exception:
             level = None
         try:
-            done = client.subscribe_logs(on_log, log_level=level)
+            # dump_config: the unit lists its parts and settings once (its audio chip's firmware too)
+            try:
+                done = client.subscribe_logs(on_log, log_level=level, dump_config=True)
+            except TypeError:
+                done = client.subscribe_logs(on_log, log_level=level)
             if inspect.isawaitable(done):
                 await done
         except Exception as exc:
