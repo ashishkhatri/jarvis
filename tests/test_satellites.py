@@ -412,3 +412,30 @@ def test_wake_word_sensitivity_is_set_from_the_settings(tmp_path):
         return client.commands
 
     assert asyncio.run(go()) == [(4, "Moderately sensitive")]
+
+
+def test_hey_jarvis_while_he_talks_starts_a_new_conversation(tmp_path):
+    # The unit ends the old run and starts a new one; its "stop" for the old run can arrive after
+    # the new start. That stop mustn't end the new conversation.
+    j, client = make(tmp_path, ["Milk and eggs, sir."])
+    j.settings.satellites, j.settings.port = "office@192.168.1.50", 8000
+    j.settings.satellite_audio_base = "http://192.168.1.10:8000"
+    sats = Satellites(j, FakeHub("what's on my shopping list?"))
+    sats.WAKE_SOUND_URL = "http://127.0.0.1:9/nothing.flac"
+    unit = sats.units[0]
+    board = FakeBoard()
+    unit.client = board
+
+    async def go():
+        await unit.on_start("conv-1", 0, None, "Hey Jarvis")      # the first conversation
+        await unit.on_audio(talk(0.2, 3000))
+        await unit.on_start("conv-2", 0, None, "Hey Jarvis")      # interrupted...
+        await unit.on_stop()                                       # ...and the old run's stop arrives late
+        for chunk in [talk(1.5, 3000), talk(1.2, 0)]:
+            await unit.on_audio(chunk)
+        await unit._run
+
+    asyncio.run(go())
+    data = dict(board.events)
+    assert data["STT_END"] == {"text": "what's on my shopping list?"}
+    assert data["TTS_START"] == {"text": "Milk and eggs, sir."}

@@ -536,20 +536,33 @@ class Satellite:
     async def on_start(self, conversation_id: str = "", flags: int = 0, audio_settings=None,
                        wake_word_phrase: str | None = None, *_args) -> int:
         """The board heard its wake word: take its audio over the API (port 0)."""
-        if self._run and not self._run.done():
+        interrupted = bool(self._run and not self._run.done())
+        if interrupted:
             self._run.cancel()
         self._audio = asyncio.Queue()
+        self._heard_audio = False
         self._run = asyncio.create_task(self.m.converse(self, conversation_id or "", self._audio))
-        log.info("[%s] wake word%s", self.name, f" ({wake_word_phrase})" if wake_word_phrase else "")
+        log.info("[%s] wake word%s%s", self.name, f" ({wake_word_phrase})" if wake_word_phrase else "",
+                 " (interrupting the conversation before)" if interrupted else "")
         return 0
 
     async def on_audio(self, data: bytes, *_args) -> None:
         if self._audio is not None:
+            self._heard_audio = True
             self._audio.put_nowait(data)
 
     async def on_stop(self, *_args) -> None:
-        if self._audio is not None:
-            self._audio.put_nowait(None)
+        """The unit stopped sending audio. When "Hey Jarvis" interrupts him, the unit ends the old
+        conversation and starts a new one; a stop arriving before the new one has had any audio
+        belongs to the old one, and would otherwise end the new one at once (the unit just goes quiet)."""
+        if self._audio is None:
+            return
+        if not getattr(self, "_heard_audio", False):
+            log.info("[%s] the unit said stop before sending any audio: taken as the end of the last conversation",
+                     self.name)
+            return
+        log.info("[%s] the unit stopped sending audio", self.name)
+        self._audio.put_nowait(None)
 
     def send(self, name: str, data: dict | None = None) -> None:
         if self.client is not None:
