@@ -441,6 +441,7 @@ class Satellites:
             unit.send("TTS_START", {"text": text})
             unit.send("TTS_END", {"url": url})
             unit.send("RUN_END")
+            log.info("[%s] his answer is at %s", unit.name, url)
 
         async def speak(text: str) -> None:
             for words, pause in phrases(text):

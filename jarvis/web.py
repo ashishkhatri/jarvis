@@ -1211,8 +1211,12 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
         from starlette.responses import StreamingResponse
 
         stream = satellites.streams.get(request.path_params["sid"]) if satellites else None
+        who = request.client.host if request.client else "?"
         if stream is None:
+            log.warning("Room unit audio: %s asked for an answer that isn't here (%s...)", who,
+                        request.path_params["sid"][:6])
             return Response(status_code=404)
+        log.info("Room unit audio: %s is fetching his answer (%s...)", who, request.path_params["sid"][:6])
         return StreamingResponse(satellites.streams.body(stream), media_type="audio/wav",
                                  headers={"Cache-Control": "no-store"})
 
