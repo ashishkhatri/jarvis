@@ -455,7 +455,8 @@ def test_carrying_on_after_a_short_pause_drops_the_early_guess():
 
 def test_dismissals():
     from jarvis.voice.session import is_dismissal
-    for said in ("Never mind.", "stop", "Jarvis, that's all", "Stop listening.", "That'll be all, Jarvis"):
+    for said in ("Never mind.", "stop", "Jarvis, that's all", "Stop listening.", "That'll be all, Jarvis",
+                 "Thank you, Jarvis.", "thanks", "OK, thanks."):
         assert is_dismissal(said), said
-    for said in ("stop the music", "never mind the dentist, what's the weather"):
+    for said in ("stop the music", "never mind the dentist, what's the weather", "thanks for that, what's tomorrow"):
         assert not is_dismissal(said), said

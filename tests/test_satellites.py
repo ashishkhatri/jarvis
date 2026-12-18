@@ -93,7 +93,7 @@ def test_a_question_to_the_office_unit(tmp_path):
                      "INTENT_END", "TTS_START", "TTS_END", "RUN_END"]
     data = dict(board.events)
     assert data["STT_END"] == {"text": "what's on my shopping list?"}
-    assert data["INTENT_END"] == {"conversation_id": "conv-1", "continue_conversation": "0"}
+    assert data["INTENT_END"] == {"conversation_id": "conv-1", "continue_conversation": "1"}   # it keeps listening
     assert data["TTS_START"] == {"text": "Milk and eggs, sir."}
     assert data["TTS_END"]["url"].startswith("http://192.168.1.10:8000/satellite/audio/")
     # The WAV he plays: a header for a stream, then his voice.
@@ -508,3 +508,24 @@ def test_the_unit_log_line_triggers_listening_again(tmp_path):
 
     asyncio.run(go())
     assert called == [unit]
+
+
+def test_the_unit_can_be_told_to_stop_after_each_answer(tmp_path):
+    audio = [talk(1.5, 3000), talk(1.2, 0)]
+    j, client = make(tmp_path, ["Milk, sir."])
+    j.settings.satellite_follow_up = False
+    j.settings.satellites, j.settings.port = "office@192.168.1.50", 8000
+    j.settings.satellite_audio_base = "http://192.168.1.10:8000"
+    sats = Satellites(j, FakeHub("what's on my shopping list?"))
+    sats.WAKE_SOUND_URL = "http://127.0.0.1:9/nothing.flac"
+    unit = sats.units[0]
+    unit.client = board = FakeBoard()
+
+    async def go():
+        await unit.on_start("conv-1", 0, None, "Hey Jarvis")
+        for chunk in audio:
+            await unit.on_audio(chunk)
+        await unit._run
+
+    asyncio.run(go())
+    assert dict(board.events)["INTENT_END"]["continue_conversation"] == "0"

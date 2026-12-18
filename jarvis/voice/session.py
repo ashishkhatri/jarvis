@@ -28,11 +28,14 @@ _WAKE_PREFIX = re.compile(r"^\W*((hey|hi|ok|okay)\W+)?jarvis\b\W*", re.IGNORECAS
 # Said on their own, these end the conversation: he stops listening and doesn't answer.
 _DISMISS = {"never mind", "nevermind", "cancel", "stop", "that's all", "that is all", "nothing",
             "stop listening", "that's it", "that'll be all", "that will be all", "no thanks", "no thank you",
-            "go to sleep", "goodbye", "bye"}
+            "go to sleep", "goodbye", "bye", "thanks", "thank you", "thanks a lot", "thank you very much",
+            "ok thanks", "okay thanks", "ok thank you", "okay thank you", "cool thanks", "great thanks"}
 
 
 def is_dismissal(heard: str) -> bool:
-    return heard.lower().strip(" .!?,").removeprefix("jarvis, ").removesuffix(", jarvis") in _DISMISS
+    said = re.sub(r"[.!?,]", "", heard.lower()).strip()
+    said = re.sub(r"^(hey )?jarvis\s+|\s+jarvis$", "", said).strip()
+    return said in _DISMISS
 
 
 def strip_wake_phrase(text: str) -> str:

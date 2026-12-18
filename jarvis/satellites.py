@@ -842,8 +842,9 @@ class Satellites:
             if playing:
                 return
             playing = True
-            # Ask for a follow-up only when he asked a question and has finished.
-            follow = "1" if (not more_to_come and text.rstrip().endswith("?")) else "0"
+            # Keep listening after every answer, like the phone and the web app (when you say nothing
+            # for a few seconds, the conversation ends with the end sound).
+            follow = "1" if (not more_to_come and getattr(self.j.settings, "satellite_follow_up", True)) else "0"
             unit.send("INTENT_END", {"conversation_id": conversation_id, "continue_conversation": follow})
             unit.send("TTS_START", {"text": text})
             unit.send("TTS_END", {"url": url})
