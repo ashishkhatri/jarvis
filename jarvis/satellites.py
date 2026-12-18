@@ -53,6 +53,52 @@ def decode_audio(path, rate: int) -> np.ndarray:
     return np.concatenate(out).astype(np.int16)
 
 
+def last_note(pcm: np.ndarray, rate: int) -> np.ndarray:
+    """The last note of a sound, from where it starts to the end: the one that rings out fully."""
+    x = np.asarray(pcm, dtype=np.float32)
+    win = max(1, int(rate * 0.01))
+    rms = np.sqrt(np.convolve(x * x, np.ones(win) / win, mode="same"))[::win]
+    loud = np.nonzero(rms > rms.max() * 0.1)[0]
+    if not len(loud):
+        raise ValueError("silent")
+    start = loud[0]
+    for i in range(loud[0] + 6, loud[-1] + 1):   # each later note: energy jumping up again
+        if rms[i] > 1.6 * rms[i - 2] and rms[i] > rms.max() * 0.2:
+            start = i
+    end = loud[-1] + 1
+    return x[start * win:end * win]
+
+
+def pitch_of(note: np.ndarray, rate: int) -> float:
+    """Its strongest frequency between 200 Hz and 4 kHz."""
+    spectrum = np.abs(np.fft.rfft(note * np.hanning(len(note))))
+    freqs = np.fft.rfftfreq(len(note), 1 / rate)
+    band = (freqs > 200) & (freqs < 4000)
+    return float(freqs[band][np.argmax(spectrum[band])])
+
+
+def notes_on(instrument: np.ndarray, rate: int, notes=(1320.0, 880.0), gap: float = 0.09) -> np.ndarray:
+    """The instrument's last note re-tuned to each of `notes`, one after another (each new note
+    starting `gap` s after the last, ringing on under it), like a two-note chime."""
+    note = last_note(instrument, rate)
+    source = pitch_of(note, rate)
+    hits = []
+    for target in notes:
+        ratio = target / source                       # play it faster to go up, slower to go down
+        positions = np.arange(0, len(note) - 1, ratio)
+        hits.append(np.interp(positions, np.arange(len(note)), note))
+    step = int(rate * gap)
+    out = np.zeros(step * (len(hits) - 1) + max(len(h) for h in hits), dtype=np.float32)
+    for i, hit in enumerate(hits):
+        out[i * step:i * step + len(hit)] += hit
+    fade = min(len(out) // 4, int(rate * 0.03))
+    if fade:
+        out[-fade:] *= np.linspace(1.0, 0.0, fade)
+    peak = np.max(np.abs(out)) or 1.0
+    level = min(1.0, np.max(np.abs(instrument)) / peak)  # as loud as the wake sound, no louder
+    return np.clip(out * level, -32768, 32767).astype(np.int16)
+
+
 def reversed_sound(pcm: np.ndarray, rate: int) -> np.ndarray:
     """Played backwards, without the silence its end becomes, and with short fades so the
     reversed attack doesn't click."""
@@ -690,9 +736,9 @@ class Satellites:
     WAKE_SOUND_URL = "https://github.com/esphome/home-assistant-voice-pe/raw/dev/sounds/wake_word_triggered.flac"
 
     async def _end_sound(self, rate: int) -> np.ndarray:
-        """The unit's own wake sound played backwards, so the ending matches the start. Downloaded
-        once (kept in the data folder) and decoded with PyAV, which speech-to-text brings; if
-        either fails, the synthesized falling chime."""
+        """The wake sound's instrument playing Jarvis's falling notes (1320 Hz, then 880 Hz), so the
+        ending sounds like the start. The wake sound is downloaded once (kept in the data folder) and
+        decoded with PyAV, which speech-to-text brings; if either fails, the synthesized falling chime."""
         cached = getattr(self, "_end_pcm", None)
         if cached is not None:
             return cached
@@ -707,9 +753,10 @@ class Satellites:
 
                 path.write_bytes(await asyncio.to_thread(download))
             pcm = await asyncio.to_thread(decode_audio, path, rate)
-            self._end_pcm = reversed_sound(pcm, rate)
-            log.info("Room units: the end-of-conversation sound is the wake sound, reversed (%.2f s)",
-                     len(self._end_pcm) / rate)
+            self._end_pcm = notes_on(pcm, rate)
+            log.info("Room units: the end-of-conversation sound is the wake sound's instrument playing "
+                     "1320 Hz then 880 Hz (%.2f s; its note was %.0f Hz)", len(self._end_pcm) / rate,
+                     pitch_of(last_note(pcm, rate), rate))
         except Exception as exc:
             from .voice.engines import chime
 

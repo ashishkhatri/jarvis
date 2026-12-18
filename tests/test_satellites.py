@@ -439,3 +439,25 @@ def test_hey_jarvis_while_he_talks_starts_a_new_conversation(tmp_path):
     data = dict(board.events)
     assert data["STT_END"] == {"text": "what's on my shopping list?"}
     assert data["TTS_START"] == {"text": "Milk and eggs, sir."}
+
+
+def test_the_end_sound_is_the_wake_sounds_instrument_playing_our_notes():
+    from jarvis.satellites import last_note, notes_on, pitch_of
+    rate = 24_000
+
+    def bell(freq, seconds=0.3):
+        t = np.arange(int(rate * seconds)) / rate
+        return np.sin(2 * np.pi * freq * t) * np.exp(-t * 12) * 12000
+
+    # a wake sound: two bell notes, 660 Hz then 990 Hz, 0.12 s apart
+    wake = np.zeros(int(rate * 0.5))
+    wake[:len(bell(660))] += bell(660)
+    wake[int(rate * 0.12):int(rate * 0.12) + len(bell(990))] += bell(990)
+    wake = wake.astype(np.int16)
+    assert abs(pitch_of(last_note(wake, rate)[:int(rate * 0.1)], rate) - 990) < 30   # found its last note
+    out = notes_on(wake, rate)
+    first, second = out[:int(rate * 0.05)], out[int(rate * 0.3):int(rate * 0.35)]   # each note on its own
+    assert abs(pitch_of(first.astype(np.float32), rate) - 1320) < 40   # our notes: 1320 Hz...
+    assert abs(pitch_of(second.astype(np.float32), rate) - 880) < 40   # ...then 880 Hz
+    assert np.max(np.abs(out)) <= np.max(np.abs(wake)) + 1             # no louder than the wake sound
+    assert len(out) > rate * 0.3                                       # rings out, not clipped
