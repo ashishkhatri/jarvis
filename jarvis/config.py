@@ -53,6 +53,7 @@ class Settings:
     email_folder: str = "INBOX"
     satellites: str = ""                # room units: "office@192.168.1.50, bedroom@192.168.1.51"
     satellite_key: str = ""             # their ESPHome API encryption key (api_key in its secrets)
+    satellite_end_sound: bool = True    # a falling chime when a conversation ends without an answer
     satellite_glow: bool = True         # dim blue LED ring while a unit hears someone talking
     satellite_volume: int = 90          # speaker volume Jarvis sets on each unit when it connects (0-100; -1: leave it)
     satellite_audio_base: str = ""      # where room units fetch his voice; default: this server's LAN address
@@ -165,6 +166,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         satellites=env.get("SATELLITES", "").strip(),
         satellite_key=env.get("SATELLITE_KEY", "").strip(),
         satellite_volume=int(env.get("SATELLITE_VOLUME", "90").strip() or 90),
+        satellite_end_sound=env.get("SATELLITE_END_SOUND", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellite_glow=env.get("SATELLITE_GLOW", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellite_audio_base=env.get("SATELLITE_AUDIO_BASE", "").strip().rstrip("/"),
         ntfy_url=env.get("NTFY_URL", "").strip(),

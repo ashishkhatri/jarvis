@@ -117,7 +117,16 @@ def test_read_email_says_which_days_in_code(tmp_path):
     j, _ = make(tmp_path, [])
     j.settings.email_user, j.settings.email_password = "me@gmail.com", "app-pass"
     tz = ZoneInfo(j.settings.timezone)
-    now = datetime.now(tz)
+    now = datetime.now(tz).replace(hour=12, minute=0, second=0, microsecond=0)   # midday: "5 minutes ago" is today
+
+    class Noon(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    import jarvis.mail
+    real = jarvis.mail.datetime
+    jarvis.mail.datetime = Noon
     def at(dt, subject):
         m = EmailMessage(); m["From"], m["Subject"], m["Date"] = "Google <g@example.com>", subject, format_datetime(dt)
         m.set_content("x"); return m.as_bytes()
@@ -125,7 +134,10 @@ def test_read_email_says_which_days_in_code(tmp_path):
                      at(now - timedelta(days=1), "c")])
     reg = ToolRegistry()
     register_mail_tools(reg, j.settings, box)
-    out = asyncio.run(reg.get("read_email").run(_ctx(j), {"count": 3}))
+    try:
+        out = asyncio.run(reg.get("read_email").run(_ctx(j), {"count": 3}))
+    finally:
+        jarvis.mail.datetime = real
     assert out.startswith("3 emails, newest first (2 from today, 1 from yesterday)")
 
 

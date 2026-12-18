@@ -332,12 +332,13 @@ def with_pause(audio: np.ndarray, rate: int, seconds: float) -> np.ndarray:
     return np.concatenate([audio, np.zeros(int(rate * seconds), dtype=audio.dtype)])
 
 
-def chime(sample_rate: int = 16_000) -> np.ndarray:
-    """A short two-note 'I'm listening' sound."""
+def chime(sample_rate: int = 16_000, closing: bool = False) -> np.ndarray:
+    """A short two-note 'I'm listening' sound, rising; closing=True: falling, for 'done listening'."""
     def tone(freq: float, seconds: float) -> np.ndarray:
         t = np.arange(int(sample_rate * seconds)) / sample_rate
         env = np.minimum(1.0, np.minimum(t, t[::-1]) * 60)  # quick fade in/out
         return np.sin(2 * np.pi * freq * t) * env
 
-    wave = np.concatenate([tone(880, 0.08), tone(1320, 0.10)]) * 0.25
+    notes = [tone(1320, 0.08), tone(880, 0.10)] if closing else [tone(880, 0.08), tone(1320, 0.10)]
+    wave = np.concatenate(notes) * 0.25
     return (wave * 32767).astype(np.int16)

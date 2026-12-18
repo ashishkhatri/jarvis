@@ -173,6 +173,7 @@ class Satellite:
         self.key = key
         self.port = port
         self.audio_format = "flac"   # what its speaker takes; read from the unit when it connects
+        self.player_key = None       # its media player (for sounds outside an answer)
         self.client = None
         self.connected = False
         self._run: asyncio.Task | None = None
@@ -378,6 +379,7 @@ class Satellite:
             log.info("[%s] the unit doesn't list its audio formats; sending %s", self.name, self.audio_format)
             return
         names = {f for f, _, _ in formats}
+        self.player_key = next((getattr(e, "key", None) for e in entities if getattr(e, "supported_formats", None)), None)
         self.audio_format = "flac" if "flac" in names or "wav" not in names else "wav"
         log.info("[%s] the unit's speaker takes: %s; sending %s", self.name,
                  ", ".join(f"{f} {r} Hz ({p})" for f, r, p in formats), self.audio_format)
@@ -544,9 +546,10 @@ class Satellites:
             unit.send("RUN_START", {"conversation_id": conversation_id})
             unit.send("STT_START")
             pcm = await self._listen(unit, audio, Endpointer())
-            if pcm is None:
+            if pcm is None:   # nobody spoke: the conversation's over
                 unit.send("ERROR", {"code": "stt-no-text-recognized", "message": "I didn't hear anything."})
                 unit.send("RUN_END")
+                self._session_over_sound(unit)
                 return
             stt, tts = await self.hub.speech()
             heard = strip_wake_phrase(await asyncio.to_thread(stt.transcribe, pcm)).strip()
@@ -556,12 +559,14 @@ class Satellites:
             unit.send("STT_END", {"text": heard})
             if not heard:
                 unit.send("RUN_END")
+                self._session_over_sound(unit)
                 return
             from .voice.session import is_dismissal
 
             if is_dismissal(heard):   # "never mind", "stop", "that's all": stop listening, no answer
                 log.info("[%s] %r: done listening", unit.name, heard)
                 unit.send("RUN_END")
+                self._session_over_sound(unit)
                 return
             unit.send("INTENT_START")
             await self._answer(unit, conversation_id, heard, tts)
@@ -604,6 +609,25 @@ class Satellites:
         if not endpointer.started:
             return None
         return np.concatenate(frames) if frames else None
+
+    def _session_over_sound(self, unit: Satellite) -> None:
+        """A falling chime when a conversation ends without an answer (you said "stop", or nobody
+        spoke and listening timed out): the unit is back to waiting for "Hey Jarvis". The mirror of
+        the sound the unit plays itself when it hears the wake word. SATELLITE_END_SOUND=0: off."""
+        if not getattr(self.j.settings, "satellite_end_sound", True) or unit.client is None or unit.player_key is None:
+            return
+        from .voice.engines import chime
+
+        rate = 24_000
+        sid, stream = self.streams.open(rate)
+        stream.gain = 1.0          # a quiet chime stays quiet (answers are levelled up, not this)
+        stream.put(chime(rate, closing=True), rate)
+        stream.close()
+        try:
+            _fire(unit.client.media_player_command(unit.player_key, media_url=self.audio_url(unit, sid),
+                                                   announcement=True))
+        except Exception as exc:
+            log.info("[%s] couldn't play the done-listening sound: %s", unit.name, exc)
 
     async def _answer(self, unit: Satellite, conversation_id: str, heard: str, tts) -> None:
         from .voice.engines import phrases, trim_silence, with_pause

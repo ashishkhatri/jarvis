@@ -42,12 +42,15 @@ class FakeBoard:
     def send_voice_assistant_event(self, event, data):
         self.events.append((event, data))
 
+    def media_player_command(self, key, **kw):
+        self.events.append(("PLAY", {"key": key, **kw}))
+
 
 def talk(seconds, level):
     return (np.full(int(16_000 * seconds), level, dtype=np.int16)).tobytes()
 
 
-def run_turn(tmp_path, said, replies, audio):
+def run_turn(tmp_path, said, replies, audio, player_key=None):
     j, client = make(tmp_path, replies)
     j.settings.satellites, j.settings.port = "office@192.168.1.50", 8000
     j.settings.satellite_audio_base = "http://192.168.1.10:8000"
@@ -55,6 +58,7 @@ def run_turn(tmp_path, said, replies, audio):
     unit = sats.units[0]
     board = FakeBoard()
     unit.client = board
+    unit.player_key = player_key
 
     async def go():
         port = await unit.on_start("conv-1", 0, None, "Hey Jarvis")
@@ -336,3 +340,24 @@ def test_the_ring_is_left_to_the_firmware_during_a_conversation():
         return client.commands
 
     assert asyncio.run(go()) == []
+
+
+def test_no_chime_after_an_ordinary_answer(tmp_path):
+    audio = [talk(1.5, 3000), talk(1.2, 0)]
+    *_, board, _ = run_turn(tmp_path, "what's on my shopping list?", ["Milk, sir."], audio, player_key=5)
+    assert "PLAY" not in [e for e, _ in board.events]
+
+
+def test_a_falling_chime_when_you_say_stop(tmp_path):
+    audio = [talk(1.0, 3000), talk(1.2, 0)]
+    *_, board, _ = run_turn(tmp_path, "Stop.", [], audio, player_key=5)
+    names = [e for e, _ in board.events]
+    assert names[-2:] == ["RUN_END", "PLAY"]
+    play = dict(board.events)["PLAY"]
+    assert play["key"] == 5 and play["announcement"] is True and "/satellite/audio/" in play["media_url"]
+
+
+def test_a_falling_chime_when_listening_times_out(tmp_path):
+    audio = [talk(0.5, 0)]                                   # silence, then the board stops sending
+    *_, board, _ = run_turn(tmp_path, "", [], audio, player_key=5)
+    assert [e for e, _ in board.events][-2:] == ["RUN_END", "PLAY"]
