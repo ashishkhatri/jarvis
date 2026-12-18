@@ -53,7 +53,7 @@ def test_a_tab_is_a_full_room(tmp_path):
         waiter = asyncio.create_task(collect(room, lambda evs: any(e["type"] == "reply" for e in evs)
                                              and any(e["type"] == "audio" for e in evs[-2:])))
         await asyncio.sleep(0.2)                       # engines load, session starts
-        assert hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(14)))
+        assert hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(25)))
         events = await waiter
         await hub.disconnect("tab1", room)
         return events
@@ -135,7 +135,7 @@ def test_sentences_are_sent_back_to_back_without_waiting_for_each_to_play(tmp_pa
         room = await hub.connect("tab1")
         waiter = asyncio.create_task(collect(room, lambda evs: sum(e["type"] == "audio" for e in evs) >= 3))
         await asyncio.sleep(0.2)
-        assert hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(14)))
+        assert hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(25)))
         events = await asyncio.wait_for(waiter, 2)   # nobody acknowledges playback: no 4 s waits between
         await hub.disconnect("tab1", room)
         return events
@@ -168,7 +168,7 @@ def test_tapping_the_button_interrupts_him(tmp_path):
         await asyncio.sleep(0.2)
         assert not await hub.interrupt("tab1")              # nothing to interrupt yet
         talking = asyncio.create_task(collect(room, lambda evs: any(e.get("state") == "speaking" for e in evs)))
-        hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(14)))
+        hub.audio("tab1", pcm([wake_frame()] + loud(8) + quiet(25)))
         await asyncio.wait_for(talking, 2)
         assert await hub.interrupt("tab1")
         after = await asyncio.wait_for(collect(room, lambda evs: any(e.get("state") == "listening" for e in evs)), 2)

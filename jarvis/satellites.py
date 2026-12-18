@@ -696,16 +696,33 @@ class Satellites:
         try:
             unit.send("RUN_START", {"conversation_id": conversation_id})
             unit.send("STT_START")
-            pcm = await self._listen(unit, audio, Endpointer())
+            pcm = await self._listen(unit, audio, self._endpointer())
             if pcm is None:   # nobody spoke: the conversation's over
                 unit.send("ERROR", {"code": "stt-no-text-recognized", "message": "I didn't hear anything."})
                 unit.send("RUN_END")
                 self._session_over_sound(unit)
                 return
             stt, tts = await self.hub.speech()
-            heard = strip_wake_phrase(await asyncio.to_thread(stt.transcribe, pcm)).strip()
-            if heard and is_hallucination(heard) and len(pcm) < 4 * SAMPLE_RATE:
-                heard = ""
+
+            async def transcribe(pcm: np.ndarray) -> str:
+                text = strip_wake_phrase(await asyncio.to_thread(stt.transcribe, pcm)).strip()
+                return "" if text and is_hallucination(text) and len(pcm) < 4 * SAMPLE_RATE else text
+
+            heard = await transcribe(pcm)
+            # A blip that came out as nothing (the tail of his own voice, a click) isn't you
+            # answering: keep listening for the rest of the 6 s, instead of ending the conversation.
+            for _ in range(3):
+                if heard:
+                    break
+                left = 6.0 - (time.monotonic() - started)
+                if left <= 0.5:
+                    break
+                log.info("[%s] heard %r: still listening", unit.name, heard)
+                more = await self._listen(unit, audio, self._endpointer(), no_speech=left)
+                if more is None:
+                    break
+                pcm = np.concatenate([pcm, more])
+                heard = await transcribe(pcm)
             log.info("[%s] heard %r (%.1f s of speech)", unit.name, heard, len(pcm) / SAMPLE_RATE)
             unit.send("STT_END", {"text": heard})
             if not heard:
@@ -729,9 +746,16 @@ class Satellites:
             unit.send("ERROR", {"code": "jarvis-error", "message": str(exc)[:100]})
             unit.send("RUN_END")
 
-    async def _listen(self, unit: Satellite, audio: asyncio.Queue, endpointer) -> np.ndarray | None:
+    def _endpointer(self):
+        from .voice.endpointer import Endpointer
+
+        pause = getattr(self.j.settings, "speech_pause", 1.6)
+        return Endpointer(silence_seconds=pause, long_silence_seconds=pause + 0.8)
+
+    async def _listen(self, unit: Satellite, audio: asyncio.Queue, endpointer,
+                      no_speech: float = 6.0) -> np.ndarray | None:
         """What you said after the wake word, up to where you stopped talking."""
-        endpointer.reset(no_speech_timeout=6.0)
+        endpointer.reset(no_speech_timeout=no_speech)
         frames: list[np.ndarray] = []
         pending = np.zeros(0, dtype=np.int16)
         while True:

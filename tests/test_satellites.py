@@ -86,7 +86,7 @@ def test_names_and_addresses():
 
 
 def test_a_question_to_the_office_unit(tmp_path):
-    audio = [talk(0.3, 0), talk(1.5, 3000), talk(1.2, 0)]   # "what time is it" then quiet
+    audio = [talk(0.3, 0), talk(1.5, 3000), talk(2.0, 0)]   # "what time is it" then quiet
     j, client, board, body = run_turn(tmp_path, "what's on my shopping list?", ["Milk and eggs, sir."], audio)
     names = [e for e, _ in board.events]
     assert names == ["RUN_START", "STT_START", "STT_VAD_START", "STT_VAD_END", "STT_END", "INTENT_START",
@@ -103,7 +103,7 @@ def test_a_question_to_the_office_unit(tmp_path):
 
 
 def test_a_question_back_keeps_the_unit_listening(tmp_path):
-    audio = [talk(1.5, 3000), talk(1.2, 0)]
+    audio = [talk(1.5, 3000), talk(2.0, 0)]
     *_, board, _ = run_turn(tmp_path, "set a timer", ["For how long, sir?"], audio)
     assert dict(board.events)["INTENT_END"]["continue_conversation"] == "1"
 
@@ -274,7 +274,7 @@ def test_answer_is_brought_up_to_near_full_volume_without_clipping():
 
 
 def test_never_mind_ends_the_conversation_without_an_answer(tmp_path):
-    audio = [talk(1.0, 3000), talk(1.2, 0)]
+    audio = [talk(1.0, 3000), talk(2.0, 0)]
     j, client, board, body = run_turn(tmp_path, "Never mind.", [], audio)
     names = [e for e, _ in board.events]
     assert names[-2:] == ["STT_END", "RUN_END"] and "TTS_END" not in names
@@ -345,13 +345,13 @@ def test_the_ring_is_left_to_the_firmware_during_a_conversation():
 
 
 def test_no_chime_after_an_ordinary_answer(tmp_path):
-    audio = [talk(1.5, 3000), talk(1.2, 0)]
+    audio = [talk(1.5, 3000), talk(2.0, 0)]
     *_, board, _ = run_turn(tmp_path, "what's on my shopping list?", ["Milk, sir."], audio, player_key=5)
     assert "PLAY" not in [e for e, _ in board.events]
 
 
 def test_a_falling_chime_when_you_say_stop(tmp_path):
-    audio = [talk(1.0, 3000), talk(1.2, 0)]
+    audio = [talk(1.0, 3000), talk(2.0, 0)]
     *_, board, _ = run_turn(tmp_path, "Stop.", [], audio, player_key=5)
     names = [e for e, _ in board.events]
     assert names[-2:] == ["RUN_END", "PLAY"]
@@ -431,7 +431,7 @@ def test_hey_jarvis_while_he_talks_starts_a_new_conversation(tmp_path):
         await unit.on_audio(talk(0.2, 3000))
         await unit.on_start("conv-2", 0, None, "Hey Jarvis")      # interrupted...
         await unit.on_stop()                                       # ...and the old run's stop arrives late
-        for chunk in [talk(1.5, 3000), talk(1.2, 0)]:
+        for chunk in [talk(1.5, 3000), talk(2.0, 0)]:
             await unit.on_audio(chunk)
         await unit._run
 
@@ -513,7 +513,7 @@ def test_the_unit_log_line_triggers_listening_again(tmp_path):
 
 
 def test_the_unit_can_be_told_to_stop_after_each_answer(tmp_path):
-    audio = [talk(1.5, 3000), talk(1.2, 0)]
+    audio = [talk(1.5, 3000), talk(2.0, 0)]
     j, client = make(tmp_path, ["Milk, sir."])
     j.settings.satellite_follow_up = False
     j.settings.satellites, j.settings.port = "office@192.168.1.50", 8000
@@ -531,3 +531,46 @@ def test_the_unit_can_be_told_to_stop_after_each_answer(tmp_path):
 
     asyncio.run(go())
     assert dict(board.events)["INTENT_END"]["continue_conversation"] == "0"
+
+
+class BlipHub(FakeHub):
+    """Speech-to-text that hears nothing in a short blip, and the question in the longer recording."""
+    def __init__(self):
+        super().__init__("")
+
+    async def speech(self):
+        stt, tts = await super().speech()
+
+        class STT:
+            def transcribe(self, pcm):
+                return "" if len(pcm) < 16_000 * 1.5 else "what's on my shopping list?"
+        return STT(), tts
+
+
+def test_a_blip_that_comes_out_as_nothing_keeps_it_listening(tmp_path):
+    j, client = make(tmp_path, ["Milk, sir."])
+    j.settings.satellites = "office@192.168.1.50"
+    j.settings.satellite_audio_base = "http://192.168.1.10:8000"
+    sats = Satellites(j, BlipHub())
+    sats.WAKE_SOUND_URL = "http://127.0.0.1:9/nothing.flac"
+    unit = sats.units[0]
+    unit.client = board = FakeBoard()
+
+    async def go():
+        await unit.on_start("conv-1", 0, None, "")
+        # a blip (his voice's tail), quiet long enough to end it, then the real question
+        for chunk in [talk(0.3, 3000), talk(2.0, 0), talk(1.8, 3000), talk(2.0, 0)]:
+            await unit.on_audio(chunk)
+        await unit._run
+
+    asyncio.run(go())
+    data = dict(board.events)
+    assert data["STT_END"] == {"text": "what's on my shopping list?"}
+    assert "PLAY" not in data                                   # no end sound: it didn't give up
+
+
+def test_a_one_second_pause_doesnt_end_your_turn(tmp_path):
+    j, _ = make(tmp_path, [])
+    ep = Satellites(j, FakeHub(""))._endpointer()                        # SPEECH_PAUSE, 1.6 s
+    frames = [np.full(1280, 3000, np.int16)] * 12 + [np.zeros(1280, np.int16)] * 13   # ~1 s talk, ~1 s pause
+    assert "end" not in [ep.update(f) for f in frames]

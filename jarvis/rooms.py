@@ -23,6 +23,7 @@ import numpy as np
 
 from .voice import FRAME_SAMPLES
 from .voice.endpoint import AudioEndpoint
+from .voice.endpointer import Endpointer
 
 log = logging.getLogger(__name__)
 HEARTBEAT_SECONDS = 15
@@ -299,7 +300,9 @@ class RoomHub:
             try:
                 wake, stt, tts = await self._engines()
                 s = self.j.settings
-                session = RoomSession(room, self.j.brain, wake, stt, tts, followup_seconds=s.followup_seconds)
+                session = RoomSession(room, self.j.brain, wake, stt, tts, followup_seconds=s.followup_seconds,
+                                      endpointer=Endpointer(silence_seconds=s.speech_pause,
+                                                            long_silence_seconds=s.speech_pause + 0.8))
                 self.rooms[rid] = (room, session, task)
                 log.info("Hands-free tab connected (%d open)", len(self.rooms))
                 await room.set_state("idle")

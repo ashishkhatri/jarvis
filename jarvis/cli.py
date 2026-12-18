@@ -384,8 +384,12 @@ def _voice(args) -> None:
     hour = datetime.now(ZoneInfo(s.timezone)).hour
     part = "morning" if hour < 12 else "afternoon" if hour < 18 else "evening"
     greeting = f"Good {part}, {s.user_name}. All systems are online."
+    from .voice.endpointer import Endpointer
+
     session = RoomSession(endpoint, j.brain, wake, stt, tts,
-                          followup_seconds=s.followup_seconds, greeting=greeting, pause=j.pause)
+                          followup_seconds=s.followup_seconds, greeting=greeting, pause=j.pause,
+                          endpointer=Endpointer(silence_seconds=s.speech_pause,
+                                                long_silence_seconds=s.speech_pause + 0.8))
     from .discord import make_discord_mute
     from .scheduler import Scheduler
 

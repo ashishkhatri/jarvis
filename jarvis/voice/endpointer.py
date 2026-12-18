@@ -28,7 +28,7 @@ class Endpointer:
         min_speech_db: float = -50.0,  # and never quieter than this
         start_frames: int = 2,         # consecutive loud frames to start speech
         min_speech_seconds: float = 0.32,  # less loud audio than this in a turn = just a noise
-        silence_seconds: float = 0.8,  # quiet after speech that ends a short turn
+        silence_seconds: float = 0.8,  # quiet after speech that ends a turn (Jarvis passes SPEECH_PAUSE, 1.6 s)
         long_silence_seconds: float = 1.6,  # ...and once you've been talking a while (a pause to think)
         long_after_seconds: float = 4.0,    # speech before a turn counts as long
         max_seconds: float = 60.0,     # hard cap on one utterance (20 s cut off long requests)
