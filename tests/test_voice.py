@@ -416,3 +416,38 @@ def test_a_long_opening_sentence_starts_at_its_first_comma():
     assert out[0][0] == "It's sixty-two degrees and partly cloudy in Pearland right now,"
     assert out[1][0].startswith("feeling like fifty-six degrees")
     assert phrases("I'll remind you at 4 PM to call the vet, sir.")[0][0].endswith("the vet, sir.")  # short tail: kept whole
+
+
+class LengthSTT:
+    """Says how much audio it was given, so a test can tell which transcription was used."""
+    def __init__(self):
+        self.lengths = []
+
+    def transcribe(self, audio):
+        self.lengths.append(len(audio))
+        return f"heard {len(audio) // FRAME_SAMPLES} frames"
+
+
+def _talk(frames):
+    ep = FakeEndpoint(frames)
+    stt, brain = LengthSTT(), FakeBrain(["Very good, sir."] * 3)
+    s = RoomSession(ep, brain, FakeWake(), stt, FakeTTS(), listen_timeout=3.0, followup_seconds=2.0)
+    asyncio.run(s.run())
+    return stt, brain
+
+
+def test_speech_to_text_starts_during_the_pause_and_is_used():
+    # wake word, 15 frames of speech, then quiet: transcription starts 3 frames into the pause,
+    # once only, and that is what's answered (the rest of the pause is quiet, so nothing's lost)
+    stt, brain = _talk(quiet(20) + [wake_frame()] + loud(15) + quiet(12) + quiet(30))
+    assert len(stt.lengths) == 1
+    assert brain.heard == [f"heard {stt.lengths[0] // FRAME_SAMPLES} frames"]
+    assert stt.lengths[0] < (1 + 15 + 12) * FRAME_SAMPLES     # made before the pause was over
+
+
+def test_carrying_on_after_a_short_pause_drops_the_early_guess():
+    # speech, a 4-frame pause (long enough to start early, too short to end), more speech, then the end
+    stt, brain = _talk(quiet(20) + [wake_frame()] + loud(10) + quiet(4) + loud(10) + quiet(12) + quiet(30))
+    assert len(stt.lengths) == 2                                # the dropped guess, then the real one
+    assert stt.lengths[1] > stt.lengths[0] + 10 * FRAME_SAMPLES  # the answer includes the second part
+    assert brain.heard == [f"heard {stt.lengths[1] // FRAME_SAMPLES} frames"]

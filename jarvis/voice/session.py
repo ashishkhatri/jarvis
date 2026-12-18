@@ -13,6 +13,11 @@ import numpy as np
 from . import FRAME_SAMPLES, FRAME_SECONDS, SAMPLE_RATE
 from .endpoint import AudioEndpoint
 from .endpointer import Endpointer, frame_dbfs
+
+# Speech-to-text starts this far into a pause, before the pause is long enough (0.8 s) to be
+# sure you've finished: on the server it takes ~1.5 s, so most of it is done by the time the
+# turn ends. If you carry on talking, that guess is dropped.
+EARLY_STT_FRAMES = max(1, round(0.24 / FRAME_SECONDS))
 from .engines import chime, phrases, with_pause
 
 log = logging.getLogger(__name__)
@@ -278,15 +283,44 @@ class RoomSession:
             peak_db, peak_score, since = -120.0, 0.0, now
         self._idle_peak = (peak_db, peak_score, since)
 
+    def _early_stt(self) -> None:
+        """Start transcribing once you've been quiet a moment; drop that if you carry on."""
+        early = getattr(self, "_early", None)
+        quiet = getattr(self.endpointer, "quiet_frames", 0)
+        if early is not None:
+            buf, _, task = early
+            if buf is not self.buffer or quiet < EARLY_STT_FRAMES or self.state not in (LISTENING, FOLLOWUP):
+                self._early = None          # you carried on (or the turn was thrown away)
+                self._early_busy = task     # it's still running: don't start another beside it
+            return
+        busy = getattr(self, "_early_busy", None)
+        if quiet != EARLY_STT_FRAMES or not self.buffer or (busy is not None and not busy.done()):
+            return
+        n = len(self.buffer)
+        audio = np.concatenate(self.buffer)
+        task = asyncio.ensure_future(asyncio.to_thread(self.stt.transcribe, audio))
+        # A dropped guess that failed is nobody's business; a used one raises in _finish_utterance.
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())
+        self._early = (self.buffer, n, task)
+
     async def _finish_utterance(self) -> None:
+        early = getattr(self, "_early", None)
+        self._early = None
+        if early is not None and early[0] is not self.buffer:
+            early = None
         audio = np.concatenate(self.buffer) if self.buffer else np.zeros(0, dtype=np.int16)
         self.buffer = []
         await self.endpoint.set_state("thinking")
         started = time.monotonic()
-        heard = strip_wake_phrase(await asyncio.to_thread(self.stt.transcribe, audio))
+        # Only quiet was heard after the early start (any sound would have dropped it), so its
+        # words are the whole turn's.
+        text = await early[2] if early is not None else await asyncio.to_thread(self.stt.transcribe, audio)
+        heard = strip_wake_phrase(text)
         ended = getattr(self.endpointer, "ended_by", "")
-        log.info("[%s] speech-to-text: %.1f s of audio in %.1f s%s", self.endpoint.name,
-                 len(audio) / SAMPLE_RATE, time.monotonic() - started, f" (turn ended by {ended})" if ended else "")
+        log.info("[%s] speech-to-text: %.1f s of audio, done %.1f s after the turn ended%s%s", self.endpoint.name,
+                 len(audio) / SAMPLE_RATE, time.monotonic() - started,
+                 " (started during the pause)" if early is not None else "",
+                 f" (turn ended by {ended})" if ended else "")
         if hasattr(self.endpointer, "ended_by"):
             self.endpointer.ended_by = ""
         if heard and is_hallucination(heard) and len(audio) < 4 * SAMPLE_RATE:
@@ -470,6 +504,8 @@ class RoomSession:
             log.info("[%s] speech started (background %.1f dBFS)", self.endpoint.name, self.endpointer.floor_db)
         elif event == "end":
             await self._finish_utterance()
+            return
+        self._early_stt()
 
     async def run(self) -> None:
         await self.endpoint.start()

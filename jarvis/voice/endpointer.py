@@ -53,6 +53,12 @@ class Endpointer:
         self._speech_frames = 0
         self._timeout_frames = round(no_speech_timeout / FRAME_SECONDS)
 
+    @property
+    def quiet_frames(self) -> int:
+        """How many frames of quiet since you last made a sound (0 while you're talking, or if what
+        was heard is too short to be speech: that's a noise, to be thrown away)."""
+        return self._quiet_run if self.started and self._speech_frames >= self.min_speech_frames else 0
+
     def _is_speech(self, db: float) -> bool:
         return db > max(self.floor_db + self.margin_db, self.min_speech_db)
 
