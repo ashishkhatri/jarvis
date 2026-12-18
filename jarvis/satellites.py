@@ -205,15 +205,17 @@ class Satellite:
             log.warning("[%s] room unit disconnected", self.name)
 
     async def _prefer_hey_jarvis(self, client) -> None:
-        """If the firmware lets you choose its wake word, choose "Hey Jarvis"."""
-        if await self._wake_word_by_voice_settings(client):
-            return
+        """If the firmware lets you choose its wake word, choose "Hey Jarvis". Also reads what
+        its speaker takes and how loud it's set."""
         try:
             entities, _ = await client.list_entities_services()
         except Exception as exc:
             log.info("[%s] couldn't list the unit's settings: %s", self.name, exc)
-            return
+            entities = []
         self._read_audio_formats(entities)
+        self._watch_volume(client, entities)
+        if await self._wake_word_by_voice_settings(client):
+            return
         for e in entities:
             options = list(getattr(e, "options", None) or [])
             name = (getattr(e, "name", "") or "").lower()
@@ -227,6 +229,29 @@ class Satellite:
                     log.info("[%s] wake word set to %r", self.name, choice)
                 else:
                     log.warning("[%s] this firmware has no Hey Jarvis wake word (only: %s)", self.name, ", ".join(options))
+
+    def _watch_volume(self, client, entities) -> None:
+        """Log the unit's speaker volume and mute when they're first reported and when they change:
+        an answer that streams fine but isn't heard is often just a quiet or muted speaker."""
+        players = {e.key: getattr(e, "name", "") for e in entities if hasattr(e, "supported_formats")}
+        if not players:
+            return
+        last: dict[int, tuple] = {}
+
+        def on_state(state) -> None:
+            key = getattr(state, "key", None)
+            if key not in players:
+                return
+            now = (round(float(getattr(state, "volume", 0) or 0) * 100), bool(getattr(state, "muted", False)),
+                   str(getattr(state, "state", "")))
+            if last.get(key) != now:
+                last[key] = now
+                log.info("[%s] speaker %r: volume %d%%%s, %s", self.name, players[key], now[0],
+                         ", MUTED" if now[1] else "", now[2])
+        try:
+            client.subscribe_states(on_state)
+        except Exception as exc:
+            log.info("[%s] couldn't watch the speaker's volume: %s", self.name, exc)
 
     def _read_audio_formats(self, entities) -> None:
         """Firmware made for Home Assistant plays only the format its announcement pipeline is set

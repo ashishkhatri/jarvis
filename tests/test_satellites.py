@@ -180,7 +180,7 @@ class _VoiceClient:
         self.config.active_wake_words = active
 
     async def list_entities_services(self):
-        raise AssertionError("not needed when the voice settings list the wake words")
+        return [], []
 
 
 def test_room_unit_is_told_to_listen_for_hey_jarvis():
