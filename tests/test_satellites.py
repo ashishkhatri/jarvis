@@ -487,13 +487,37 @@ def test_hey_jarvis_during_an_answer_starts_listening_again(tmp_path):
     assert unit.client.events == [("ACTION", {"name": "start_va", "data": {}})]
 
 
+def test_cutting_in_while_his_answer_is_still_playing_listens_again(tmp_path):
+    # Dec 19 log: "Wake word ignored" at 17:12:27, but his side of the conversation was still
+    # waiting for the answer to finish playing (until 17:12:31), so listening again was skipped
+    # and the session just ended.
+    j, _ = make(tmp_path, [])
+    j.settings.satellites = "office@192.168.1.50"
+    sats = Satellites(j, FakeHub(""))
+    unit = sats.units[0]
+    unit.client = _ActionBoard()
+    unit.services = {"start_va": UserService("start_va")}
+
+    async def go():
+        unit._run = answering = asyncio.ensure_future(asyncio.sleep(30))   # still playing his answer
+        await sats.listen_again(unit, interrupted=answering)
+        await asyncio.sleep(0)
+        newer = unit._run = asyncio.ensure_future(asyncio.sleep(30))      # the unit started one itself
+        await sats.listen_again(unit, interrupted=answering)
+        newer.cancel()
+        return answering.cancelled()
+
+    assert asyncio.run(go())                                               # the cut-off answer ended
+    assert unit.client.events == [("ACTION", {"name": "start_va", "data": {}})]   # and once only
+
+
 def test_the_unit_log_line_triggers_listening_again(tmp_path):
     j, _ = make(tmp_path, [])
     sats = Satellites(j, FakeHub(""))
     unit = Satellite(sats, "office", "192.168.1.43", "")
     called = []
 
-    async def listen_again(u):
+    async def listen_again(u, interrupted=None):
         called.append(u)
     sats.listen_again = listen_again
 

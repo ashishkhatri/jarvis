@@ -596,7 +596,7 @@ class Satellite:
                 # "Hey Jarvis" while he was answering: this firmware only stops him. Start listening
                 # again with its own start_va action, so it's an interruption, not just a stop.
                 if getattr(self.m.j.settings, "satellite_listen_after_interrupt", True):
-                    asyncio.ensure_future(self.m.listen_again(self))
+                    asyncio.ensure_future(self.m.listen_again(self, interrupted=self._run))
                 else:
                     log.info("[%s] interrupted: he stopped; say \"Hey Jarvis\" again to go on", self.name)
             # The same line over and over (a stuck speaker logs 15 a second) is shown once a minute.
@@ -853,14 +853,22 @@ class Satellites:
             self._wake_pcm = None
         return self._wake_pcm
 
-    async def listen_again(self, unit: Satellite) -> None:
+    async def listen_again(self, unit: Satellite, interrupted: asyncio.Task | None = None) -> None:
         """Start the unit listening again, after its firmware turned "Hey Jarvis" during an answer
         into just "stop": its own start_va action, which starts listening the way its wake word does.
         (An announcement that starts a conversation did this too, but left formatBCE's firmware
-        unable to hear its wake word afterwards.)"""
+        unable to hear its wake word afterwards.)
+
+        `interrupted` is the conversation that was running when you cut in. It's usually still
+        winding down (waiting for his answer to finish playing), so it's ended here; only a
+        different, newer conversation means the unit started listening by itself."""
         await asyncio.sleep(0.4)                       # let it finish stopping
-        if unit.client is None or (unit._run and not unit._run.done()):
-            return                                     # it started a conversation itself after all
+        if unit.client is None:
+            return
+        if unit._run is not None and unit._run is not interrupted and not unit._run.done():
+            return                                     # it started a new conversation itself after all
+        if interrupted is not None and not interrupted.done():
+            interrupted.cancel()                       # the answer you cut off
         start = unit.services.get("start_va")
         if start is None:
             log.warning("[%s] interrupted, but this firmware has no start_va action to listen again (has: %s)",
