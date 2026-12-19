@@ -414,14 +414,17 @@ class Satellite:
 
     def _watch_settings(self, client, entities) -> None:
         """Log what the unit's settings are set to (wake word sensitivity, DSP route...) when it
-        reports them and when they change, and set the wake word sensitivity if SATELLITE_WAKE_SENSITIVITY
-        says to ("slightly", "moderately" or "very"). The unit spots the wake word itself, so a
+        reports them and when they change, and set the wake word sensitivity (SATELLITE_WAKE_SENSITIVITY:
+        "slightly", "moderately" or "very") and the DSP route (SATELLITE_DSP_ROUTE: how the choice starts,
+        e.g. "asr to stt" or "comms") if .env says to. The unit spots the wake word itself, so a
         missed "Hey Jarvis" leaves no trace; these settings are what decide it."""
         selects = {e.key: (getattr(e, "name", ""), list(e.options)) for e in entities if getattr(e, "options", None)}
         if not selects:
             return
         settings = getattr(getattr(self.m, "j", None), "settings", None)
-        want = (getattr(settings, "satellite_wake_sensitivity", "") or "").strip().lower()
+        # setting name contains -> the choice wanted (matched by how it starts), from .env
+        wants = {"sensitiv": (getattr(settings, "satellite_wake_sensitivity", "") or "").strip().lower(),
+                 "dsp route": (getattr(settings, "satellite_dsp_route", "") or "").strip().lower()}
         last: dict[int, str] = {}
 
         def on_state(state) -> None:
@@ -433,11 +436,14 @@ class Satellite:
             if last.get(key) != value:
                 last[key] = value
                 log.info("[%s] %r is set to %r (choices: %s)", self.name, name, value, ", ".join(options))
-            if want and "sensitiv" in name.lower():
-                choice = next((o for o in options if o.lower().startswith(want)), None)
-                if choice and choice != value:
-                    _fire(client.select_command(key, choice))
-                    log.info("[%s] %r changed to %r", self.name, name, choice)
+            for part, want in wants.items():
+                if want and part in name.lower():
+                    choice = next((o for o in options if o.lower().startswith(want)), None)
+                    if choice is None:
+                        log.warning("[%s] %r has no choice starting %r", self.name, name, want)
+                    elif choice != value:
+                        _fire(client.select_command(key, choice))
+                        log.info("[%s] %r changed to %r", self.name, name, choice)
 
         self._listeners.append(on_state)
 

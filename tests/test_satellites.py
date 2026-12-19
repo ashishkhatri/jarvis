@@ -574,3 +574,27 @@ def test_a_one_second_pause_doesnt_end_your_turn(tmp_path):
     ep = Satellites(j, FakeHub(""))._endpointer()                        # SPEECH_PAUSE, 1.6 s
     frames = [np.full(1280, 3000, np.int16)] * 12 + [np.zeros(1280, np.int16)] * 13   # ~1 s talk, ~1 s pause
     assert "end" not in [ep.update(f) for f in frames]
+
+
+class _RouteClient(_LightClient):
+    async def list_entities_services(self):
+        return [SelectInfo(6, "DSP route", ["ASR to STT and wake word", "Comms to STT, ASR to wake word",
+                                            "ASR to wake word"])], []
+
+    def select_command(self, key, option):
+        self.commands.append((key, option))
+
+
+def test_dsp_route_is_set_from_the_settings(tmp_path):
+    j, _ = make(tmp_path, [])
+    j.settings.satellite_dsp_route = "asr to stt"
+    sats = Satellites(j, FakeHub(""))
+    unit = Satellite(sats, "office", "192.168.1.43", "")
+    client = _RouteClient()
+
+    async def go():
+        await unit._prefer_hey_jarvis(client)
+        client.on_state(_State(6, "Comms to STT, ASR to wake word"))
+        return client.commands
+
+    assert asyncio.run(go()) == [(6, "ASR to STT and wake word")]

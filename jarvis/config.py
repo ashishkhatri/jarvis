@@ -57,6 +57,7 @@ class Settings:
     speech_pause: float = 1.6           # seconds of quiet that end what you're saying (rooms, units, phone)
     satellite_listen_after_interrupt: bool = True    # "Hey Jarvis" during an answer: listen again (not just stop)
     satellite_follow_up: bool = True    # keep listening after every answer
+    satellite_dsp_route: str = ""       # which processed mic audio goes where on the unit, e.g. "asr to stt"
     satellite_end_sound: bool = True    # a falling chime when a conversation ends without an answer
     satellite_glow: bool = True         # dim blue LED ring while a unit hears someone talking
     satellite_volume: int = 90          # speaker volume Jarvis sets on each unit when it connects (0-100; -1: leave it)
@@ -174,6 +175,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         speech_pause=float(env.get("SPEECH_PAUSE", "1.6").strip() or 1.6),
         satellite_listen_after_interrupt=env.get("SATELLITE_LISTEN_AFTER_INTERRUPT", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellite_follow_up=env.get("SATELLITE_FOLLOW_UP", "1").strip().lower() not in ("0", "false", "no", "off"),
+        satellite_dsp_route=env.get("SATELLITE_DSP_ROUTE", "").strip().lower(),
         satellite_end_sound=env.get("SATELLITE_END_SOUND", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellite_glow=env.get("SATELLITE_GLOW", "1").strip().lower() not in ("0", "false", "no", "off"),
         satellite_audio_base=env.get("SATELLITE_AUDIO_BASE", "").strip().rstrip("/"),
