@@ -255,6 +255,8 @@ class Satellite:
         self.audio_format = "flac"   # what its speaker takes; read from the unit when it connects
         self.player_key = None       # its media player (for sounds outside an answer)
         self.services: dict = {}     # the firmware's API actions (start_va, stop_va...)
+        self.voice_db: float | None = None   # the level of whoever spoke last (follow-ups go by it)
+        self.woken_by_word = True    # this conversation was started by the wake word (not a follow-up)
         self.client = None
         self.connected = False
         self._run: asyncio.Task | None = None
@@ -621,6 +623,7 @@ class Satellite:
             self._run.cancel()
         self._audio = asyncio.Queue()
         self._heard_audio = False
+        self.woken_by_word = bool(wake_word_phrase)
         self._run = asyncio.create_task(self.m.converse(self, conversation_id or "", self._audio))
         log.info("[%s] wake word%s%s", self.name, f" ({wake_word_phrase})" if wake_word_phrase else "",
                  " (interrupting the conversation before)" if interrupted else "")
@@ -702,7 +705,8 @@ class Satellites:
         try:
             unit.send("RUN_START", {"conversation_id": conversation_id})
             unit.send("STT_START")
-            pcm = await self._listen(unit, audio, self._endpointer())
+            endpointer = self._endpointer(unit)
+            pcm = await self._listen(unit, audio, endpointer)
             if pcm is None:   # nobody spoke: the conversation's over
                 unit.send("ERROR", {"code": "stt-no-text-recognized", "message": "I didn't hear anything."})
                 unit.send("RUN_END")
@@ -724,12 +728,17 @@ class Satellites:
                 if left <= 0.5:
                     break
                 log.info("[%s] heard %r: still listening", unit.name, heard)
-                more = await self._listen(unit, audio, self._endpointer(), no_speech=left)
+                more = await self._listen(unit, audio, self._endpointer(unit), no_speech=left)
                 if more is None:
                     break
                 pcm = np.concatenate([pcm, more])
                 heard = await transcribe(pcm)
-            log.info("[%s] heard %r (%.1f s of speech)", unit.name, heard, len(pcm) / SAMPLE_RATE)
+            if endpointer.voice_db is not None:
+                unit.voice_db = endpointer.voice_db
+            bg = endpointer.background_db
+            log.info("[%s] heard %r (%.1f s of speech; voice %s dB, background %s dB)", unit.name, heard,
+                     len(pcm) / SAMPLE_RATE, f"{endpointer.voice_db:.0f}" if endpointer.voice_db is not None else "?",
+                     f"{bg:.0f}" if bg is not None else "?")
             unit.send("STT_END", {"text": heard})
             if not heard:
                 unit.send("RUN_END")
@@ -752,11 +761,18 @@ class Satellites:
             unit.send("ERROR", {"code": "jarvis-error", "message": str(exc)[:100]})
             unit.send("RUN_END")
 
-    def _endpointer(self):
+    def _endpointer(self, unit: Satellite | None = None):
+        """Ends a turn when the person who's talking stops: sound well below their own level (a TV
+        across the room) counts as background. A follow-up starts from their level last turn."""
         from .voice.endpointer import Endpointer
 
         pause = getattr(self.j.settings, "speech_pause", 1.6)
-        return Endpointer(silence_seconds=pause, long_silence_seconds=pause + 0.8)
+        margin = getattr(self.j.settings, "satellite_voice_margin", 14.0)
+        ep = Endpointer(silence_seconds=pause, long_silence_seconds=pause + 0.8,
+                        voice_margin_db=margin if margin > 0 else None)
+        if unit is not None and not unit.woken_by_word:
+            ep.voice_db = unit.voice_db               # a follow-up: their level from the last turn
+        return ep
 
     async def _listen(self, unit: Satellite, audio: asyncio.Queue, endpointer,
                       no_speech: float = 6.0) -> np.ndarray | None:

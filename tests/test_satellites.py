@@ -598,3 +598,41 @@ def test_dsp_route_is_set_from_the_settings(tmp_path):
         return client.commands
 
     assert asyncio.run(go()) == [(6, "ASR to STT and wake word")]
+
+
+def _frames(seconds, amp):
+    n = round(seconds / 0.08)
+    rng = np.random.default_rng(int(amp) + n)
+    return [(rng.normal(0, amp, 1280)).clip(-32768, 32767).astype(np.int16) for _ in range(n)]
+
+
+def test_a_tv_across_the_room_doesnt_keep_the_turn_going(tmp_path):
+    j, _ = make(tmp_path, [])
+    ep = Satellites(j, FakeHub(""))._endpointer()
+    ep.reset(no_speech_timeout=6.0)
+    you, tv = _frames(2.0, 4000), _frames(30.0, 600)       # the TV ~16 dB quieter, never pausing
+    events = [ep.update(f) for f in you + tv]
+    assert "end" in events
+    ended_at = events.index("end") * 0.08
+    assert ended_at < 2.0 + 2.0                              # ends ~1.6 s after you stop, not at 60 s
+    assert ep.voice_db is not None and ep.background_db < ep.voice_db - 10
+
+
+def test_without_voice_gating_the_tv_keeps_it_going(tmp_path):
+    j, _ = make(tmp_path, [])
+    j.settings.satellite_voice_margin = 0                    # off
+    ep = Satellites(j, FakeHub(""))._endpointer()
+    ep.reset(no_speech_timeout=6.0)
+    events = [ep.update(f) for f in _frames(2.0, 4000) + _frames(10.0, 600)]
+    assert "end" not in events                               # what happened before
+
+
+def test_the_tv_cant_start_a_follow_up(tmp_path):
+    j, _ = make(tmp_path, [])
+    sats = Satellites(j, FakeHub(""))
+    unit = sats.units[0] if sats.units else Satellite(sats, "office", "192.168.1.43", "")
+    unit.voice_db, unit.woken_by_word = -20.0, False         # you spoke at ~-20 dB last turn
+    ep = sats._endpointer(unit)
+    ep.reset(no_speech_timeout=3.0)
+    events = [ep.update(f) for f in _frames(4.0, 600)]       # only the TV
+    assert "speech_start" not in events and events[-1] == "timeout"

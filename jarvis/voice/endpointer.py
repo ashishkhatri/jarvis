@@ -32,6 +32,7 @@ class Endpointer:
         long_silence_seconds: float = 1.6,  # ...and once you've been talking a while (a pause to think)
         long_after_seconds: float = 4.0,    # speech before a turn counts as long
         max_seconds: float = 60.0,     # hard cap on one utterance (20 s cut off long requests)
+        voice_margin_db: float | None = None,  # set: sound this far below the speaker's own level is background
     ):
         self.margin_db = margin_db
         self.min_speech_db = min_speech_db
@@ -43,6 +44,10 @@ class Endpointer:
         self.max_frames = round(max_seconds / FRAME_SECONDS)
         self.min_speech_frames = max(1, round(min_speech_seconds / FRAME_SECONDS))
         self.floor_db = -60.0
+        # Follow the speaker's own level (room units): whoever woke it is close, a TV across the room
+        # is quieter, so it counts as background and doesn't keep the turn going.
+        self.voice_margin_db = voice_margin_db
+        self.voice_db: float | None = None     # the speaker's level: measured, or given from their last turn
         self.reset(no_speech_timeout=5.0)
 
     def reset(self, no_speech_timeout: float) -> None:
@@ -52,6 +57,8 @@ class Endpointer:
         self._frames = 0
         self._speech_frames = 0
         self._timeout_frames = round(no_speech_timeout / FRAME_SECONDS)
+        self._voice_levels: list[float] = []
+        self._quiet_levels: list[float] = []
 
     @property
     def quiet_frames(self) -> int:
@@ -60,7 +67,29 @@ class Endpointer:
         return self._quiet_run if self.started and self._speech_frames >= self.min_speech_frames else 0
 
     def _is_speech(self, db: float) -> bool:
-        return db > max(self.floor_db + self.margin_db, self.min_speech_db)
+        floor = max(self.floor_db + self.margin_db, self.min_speech_db)
+        if self.voice_margin_db is not None and self.voice_db is not None:
+            floor = max(floor, self.voice_db - self.voice_margin_db)
+        return db > floor
+
+    def _learn_voice(self, db: float, speech: bool) -> None:
+        """The speaker's level: the louder part of their first ~0.6 s of speech."""
+        if self.voice_margin_db is None:
+            return
+        if not speech:
+            self._quiet_levels.append(db)
+            return
+        if len(self._voice_levels) < 8:
+            self._voice_levels.append(db)
+            if len(self._voice_levels) == 8:
+                measured = float(np.percentile(self._voice_levels, 75))
+                # a follow-up keeps the louder of the two: the TV can't lower the bar
+                self.voice_db = measured if self.voice_db is None else max(self.voice_db, measured)
+
+    @property
+    def background_db(self) -> float | None:
+        """What counted as background during the turn (for the log)."""
+        return float(np.median(self._quiet_levels)) if self._quiet_levels else None
 
     def track_background(self, frame: np.ndarray) -> None:
         """Call on frames heard while idle so the background level stays current."""
@@ -75,7 +104,10 @@ class Endpointer:
         buffered and keep listening (the no-speech timeout keeps counting).
         """
         self._frames += 1
-        speech = self._is_speech(frame_dbfs(frame))
+        db = frame_dbfs(frame)
+        speech = self._is_speech(db)
+        if self.started or speech:
+            self._learn_voice(db, speech)
 
         if not self.started:
             self._loud_run = self._loud_run + 1 if speech else 0
