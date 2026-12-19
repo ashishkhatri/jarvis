@@ -67,7 +67,26 @@ class Transcriber:
             condition_on_previous_text=False,
             initial_prompt=("Names: " + ", ".join(names) + ".") if names else None,
         )
-        return " ".join(s.text.strip() for s in segments).strip()
+        kept = []
+        for seg in segments:
+            text = seg.text.strip()
+            if text and _invented(seg):
+                log.info("Speech-to-text: dropped %r (no speech %.2f, confidence %.2f): likely made up from noise",
+                         text, getattr(seg, "no_speech_prob", 0.0), getattr(seg, "avg_logprob", 0.0))
+                continue
+            kept.append(text)
+        return " ".join(kept).strip()
+
+
+def _invented(seg) -> bool:
+    """A segment Whisper made up from noise or silence (a subtitle credit, "Thank you for watching"):
+    by its own measure, probably nobody was speaking, or it's not sure of the words; or it's a web
+    address, which nobody says to Jarvis."""
+    no_speech = getattr(seg, "no_speech_prob", 0.0) or 0.0
+    confidence = getattr(seg, "avg_logprob", 0.0) or 0.0
+    if no_speech > 0.5 or (no_speech > 0.3 and confidence < -0.8) or confidence < -1.2:
+        return True
+    return bool(re.search(r"www\.|https?:|\.co\.uk|\.com\b", seg.text.lower()))
 
 
 # --- text to speech ------------------------------------------------------------
