@@ -59,6 +59,7 @@ class Endpointer:
         self._timeout_frames = round(no_speech_timeout / FRAME_SECONDS)
         self._voice_levels: list[float] = []
         self._quiet_levels: list[float] = []
+        self._last_speech = False
 
     @property
     def quiet_frames(self) -> int:
@@ -70,6 +71,12 @@ class Endpointer:
         floor = max(self.floor_db + self.margin_db, self.min_speech_db)
         if self.voice_margin_db is not None and self.voice_db is not None:
             floor = max(floor, self.voice_db - self.voice_margin_db)
+            # A TV goes up and down: its louder moments are still background. Anything up to 12 dB over
+            # the background's usual level (the last ~4 s of it) is too, but never closer than 4 dB
+            # to the speaker's own level.
+            recent = self._quiet_levels[-50:]
+            if len(recent) >= 12:
+                floor = max(floor, min(float(np.median(recent)) + 12.0, self.voice_db - 4.0))
         return db > floor
 
     def _learn_voice(self, db: float, speech: bool) -> None:
@@ -121,10 +128,16 @@ class Endpointer:
             return None
 
         if speech:
-            self._quiet_run = 0
+            # With voice gating, one loud frame in a pause (a bang, a TV spike) doesn't mean you're
+            # talking again: it takes two in a row.
+            if self.voice_margin_db is not None and self._quiet_run and not self._last_speech:
+                self._quiet_run += 1
+            else:
+                self._quiet_run = 0
             self._speech_frames += 1
         else:
             self._quiet_run += 1
+        self._last_speech = speech
         if self._frames >= self.max_frames:
             self.ended_by = f"the {self.max_frames * FRAME_SECONDS:.0f} s length limit"
             return "end"

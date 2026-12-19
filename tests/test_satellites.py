@@ -636,3 +636,27 @@ def test_the_tv_cant_start_a_follow_up(tmp_path):
     ep.reset(no_speech_timeout=3.0)
     events = [ep.update(f) for f in _frames(4.0, 600)]       # only the TV
     assert "speech_start" not in events and events[-1] == "timeout"
+
+
+def test_a_tv_that_goes_up_and_down_still_counts_as_background(tmp_path):
+    # Your voice ~-18 dB; the TV mostly ~-40 dB, but with louder moments up to ~-29 dB, above a
+    # fixed 14 dB margin under your voice. It mustn't keep the turn going.
+    j, _ = make(tmp_path, [])
+    ep = Satellites(j, FakeHub(""))._endpointer()
+    ep.reset(no_speech_timeout=6.0)
+    rng = np.random.default_rng(7)
+    tv = []
+    for i in range(round(30 / 0.08)):
+        amp = 1100 if rng.random() < 0.25 else 300           # a quarter of the frames are loud moments
+        tv.append(rng.normal(0, amp, 1280).astype(np.int16))
+    events = [ep.update(f) for f in _frames(2.0, 4000) + tv]
+    assert "end" in events and events.index("end") * 0.08 < 2.0 + 4.0
+
+
+def test_you_still_count_when_you_pause_mid_sentence(tmp_path):
+    j, _ = make(tmp_path, [])
+    ep = Satellites(j, FakeHub(""))._endpointer()
+    ep.reset(no_speech_timeout=6.0)
+    tv = lambda s: _frames(s, 300)                          # noqa: E731
+    events = [ep.update(f) for f in _frames(2.0, 4000) + tv(1.0) + _frames(2.0, 3000) + tv(1.0)]
+    assert "end" not in events                               # a 1 s pause with the TV on doesn't end it
