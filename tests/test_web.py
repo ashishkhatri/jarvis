@@ -127,7 +127,7 @@ def test_reminders_and_the_briefing_are_calendar_entries(tmp_path):
                                       "end_date": "2027-01-04"}).json()
     assert off["all_day"] and off["end_date"] == "2027-01-04"
     shown = c.get("/api/agenda?start=2026-12-21&days=1").json()["days"][0]["items"]
-    assert shown and not [i for i in shown if i["type"] == "time off"]      # not on the page; Jarvis still knows
+    assert not [i for i in shown if i["type"] in ("time off", "morning briefing")]   # not on the page; Jarvis still knows
     assert c.delete(f"/api/events/{bins['id']}").status_code == 200
 
 

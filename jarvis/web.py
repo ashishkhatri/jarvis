@@ -250,7 +250,8 @@ class WebService:
         out = []
         for i in range(max(1, min(days, 31))):
             d = date.fromordinal(first.toordinal() + i)
-            items = [i for i in agenda(self.m, self.tz, d, today) if i.get("type") != "time off"]  # Jarvis knows; the page doesn't show it
+            items = [i for i in agenda(self.m, self.tz, d, today)       # Jarvis knows these; the page doesn't show them
+                     if i.get("type") not in ("time off", "morning briefing")]
             out.append({"date": d.isoformat(), "heading": day_heading(d, today), "items": items})
         return {"start": first.isoformat(), "days": out, "approvals": len(self.m.pending_approvals()),
                 "calendars": [c["name"] for c in self.calendars()]}

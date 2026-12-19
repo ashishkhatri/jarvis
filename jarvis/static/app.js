@@ -202,7 +202,7 @@ function itemHtml(it, day) {
           ${sub ? `<div class="sub">${sub}</div>` : ""}</div></button>`;
 }
 const calFilter = { calendar: "", type: "", mine: "Ashish" };
-const TYPE_FILTERS = [["", "Everything"], ["event", "Events"], ["reminder", "Reminders"], ["morning briefing", "Briefing"]];
+const TYPE_FILTERS = [["", "Everything"], ["event", "Events"], ["reminder", "Reminders"]];
 const shown = (it) => (!calFilter.calendar || it.calendar === calFilter.calendar) && (!calFilter.type || it.type === calFilter.type);
 
 function promisesHtml(list) {
