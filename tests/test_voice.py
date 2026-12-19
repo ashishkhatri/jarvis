@@ -149,8 +149,6 @@ def test_stays_in_followup_until_timeout():
 
 def test_endpointer_events():
     e = Endpointer(silence_seconds=0.8)
-    for f in quiet(30):
-        e.track_background(f)
     e.reset(no_speech_timeout=5.0)
     events = [e.update(f) for f in loud(5) + quiet(11)]
     assert events.count("speech_start") == 1 and events[-1] == "end"
@@ -163,8 +161,6 @@ def test_a_long_request_isnt_cut_off():
     from jarvis.voice.session import FRAME_SECONDS
     def turn(frames):
         e = Endpointer()
-        for f in quiet(30):
-            e.track_background(f)
         e.reset(no_speech_timeout=5.0)
         for i, f in enumerate(frames):
             if e.update(f) == "end":
@@ -482,3 +478,29 @@ def test_segments_whisper_made_up_from_noise_are_dropped():
     assert _invented(Seg(" Sir.", 0.35, -0.95))                             # unsure and maybe no speech
     assert not _invented(Seg(" What time is it?", 0.02, -0.25))            # you, clearly
     assert not _invented(Seg(" Remind me to call the vet at 4 PM.", 0.1, -0.6))
+
+
+def test_speech_is_decided_by_silero_not_loudness():
+    # A loud non-speech noise (fan, TV hiss) mustn't count as talking: the detector decides,
+    # the level doesn't.
+    calls = []
+    never = lambda f: calls.append(f) or False
+    e = Endpointer(is_speech=never)
+    e.reset(no_speech_timeout=1.0)
+    events = [e.update(f) for f in loud(20)]
+    assert "speech_start" not in events and "timeout" in events and len(calls) == 20
+
+
+def test_silero_is_asked_about_each_frame_with_context(monkeypatch):
+    import sys, types
+    seen = []
+    vad = types.ModuleType("faster_whisper.vad")
+    vad.VadOptions = lambda **kw: kw
+    vad.get_speech_timestamps = lambda audio, opts: seen.append((len(audio), opts)) or [{"start": 0, "end": len(audio)}]
+    monkeypatch.setitem(sys.modules, "faster_whisper", types.ModuleType("faster_whisper"))
+    monkeypatch.setitem(sys.modules, "faster_whisper.vad", vad)
+    from jarvis.voice.endpointer import SileroSpeech
+    s = SileroSpeech()
+    assert all(s(f) for f in loud(10))
+    assert [n for n, _ in seen] == [1280 * min(i, 8) for i in range(1, 11)]   # up to 0.64 s of context
+    assert seen[0][1]["threshold"] == 0.5

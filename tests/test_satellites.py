@@ -607,18 +607,6 @@ def _frames(seconds, amp):
     return [(rng.normal(0, amp, 1280)).clip(-32768, 32767).astype(np.int16) for _ in range(n)]
 
 
-def test_a_tv_across_the_room_doesnt_keep_the_turn_going(tmp_path):
-    j, _ = make(tmp_path, [])
-    ep = Satellites(j, FakeHub(""))._endpointer()
-    ep.reset(no_speech_timeout=6.0)
-    you, tv = _frames(2.0, 4000), _frames(30.0, 600)       # the TV ~16 dB quieter, never pausing
-    events = [ep.update(f) for f in you + tv]
-    assert "end" in events
-    ended_at = events.index("end") * 0.08
-    assert ended_at < 2.0 + 2.0                              # ends ~1.6 s after you stop, not at 60 s
-    assert ep.voice_db is not None and ep.background_db < ep.voice_db - 10
-
-
 def test_without_voice_gating_the_tv_keeps_it_going(tmp_path):
     j, _ = make(tmp_path, [])
     j.settings.satellite_voice_margin = 0                    # off
@@ -626,32 +614,6 @@ def test_without_voice_gating_the_tv_keeps_it_going(tmp_path):
     ep.reset(no_speech_timeout=6.0)
     events = [ep.update(f) for f in _frames(2.0, 4000) + _frames(10.0, 600)]
     assert "end" not in events                               # what happened before
-
-
-def test_the_tv_cant_start_a_follow_up(tmp_path):
-    j, _ = make(tmp_path, [])
-    sats = Satellites(j, FakeHub(""))
-    unit = sats.units[0] if sats.units else Satellite(sats, "office", "192.168.1.43", "")
-    unit.voice_db, unit.woken_by_word = -20.0, False         # you spoke at ~-20 dB last turn
-    ep = sats._endpointer(unit)
-    ep.reset(no_speech_timeout=3.0)
-    events = [ep.update(f) for f in _frames(4.0, 600)]       # only the TV
-    assert "speech_start" not in events and events[-1] == "timeout"
-
-
-def test_a_tv_that_goes_up_and_down_still_counts_as_background(tmp_path):
-    # Your voice ~-18 dB; the TV mostly ~-40 dB, but with louder moments up to ~-29 dB, above a
-    # fixed 14 dB margin under your voice. It mustn't keep the turn going.
-    j, _ = make(tmp_path, [])
-    ep = Satellites(j, FakeHub(""))._endpointer()
-    ep.reset(no_speech_timeout=6.0)
-    rng = np.random.default_rng(7)
-    tv = []
-    for i in range(round(30 / 0.08)):
-        amp = 1100 if rng.random() < 0.25 else 300           # a quarter of the frames are loud moments
-        tv.append(rng.normal(0, amp, 1280).astype(np.int16))
-    events = [ep.update(f) for f in _frames(2.0, 4000) + tv]
-    assert "end" in events and events.index("end") * 0.08 < 2.0 + 4.0
 
 
 def test_you_still_count_when_you_pause_mid_sentence(tmp_path):

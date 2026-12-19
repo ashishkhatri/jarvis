@@ -293,9 +293,9 @@ class RoomSession:
         if now - since >= 30:
             frames = max(1, getattr(self, "_frames_seen", 0))
             load = getattr(self, "_busy_time", 0.0) / (frames * FRAME_SAMPLES / SAMPLE_RATE)
-            log.info("[%s] waiting: loudest %.0f dBFS, background %.0f dBFS, best wake-word score %.2f (needs %.2f); "
+            log.info("[%s] waiting: loudest %.0f dBFS, best wake-word score %.2f (needs %.2f); "
                      "listening takes %.0f%% of real time (over 100%% means it falls behind)",
-                     self.endpoint.name, peak_db, self.endpointer.floor_db, peak_score,
+                     self.endpoint.name, peak_db, peak_score,
                      getattr(self.wake, "threshold", 0.5), load * 100)
             self._busy_time, self._frames_seen = 0.0, 0
             peak_db, peak_score, since = -120.0, 0.0, now
@@ -475,7 +475,6 @@ class RoomSession:
             return
         if self.state == IDLE:
             self.preroll.append(frame)
-            self.endpointer.track_background(frame)
             tapped = getattr(self, "_wake_requested", False)
             hit = tapped or self.wake.process(frame)
             self._idle_stats(frame)
@@ -526,7 +525,7 @@ class RoomSession:
             if self.state == FOLLOWUP:
                 self.buffer = []
         elif event == "speech_start":
-            log.info("[%s] speech started (background %.1f dBFS)", self.endpoint.name, self.endpointer.floor_db)
+            log.info("[%s] speech started", self.endpoint.name)
         elif event == "end":
             await self._finish_utterance()
             return
