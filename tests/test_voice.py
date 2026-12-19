@@ -328,12 +328,6 @@ def test_paused_room_ignores_wake_word():
     assert brain.heard == [] and s.state == IDLE
 
 
-def test_whisper_hallucinations_are_ignored():
-    from jarvis.voice.session import is_hallucination
-    assert is_hallucination("Thanks for watching.") and is_hallucination(" you")
-    assert not is_hallucination("Thank you, Jarvis") and not is_hallucination("watch the oven")
-
-
 def test_blank_lines_between_sentences_dont_make_empty_sentences():
     from jarvis.voice.engines import speakable
     text = speakable("Tomorrow's drier, low of forty-four.\n\nAs for your week: nothing today.\n\n\nAnything else?")
@@ -456,30 +450,6 @@ def test_dismissals():
         assert is_dismissal(said), said
     for said in ("stop the music", "never mind the dentist, what's the weather", "thanks for that, what's tomorrow"):
         assert not is_dismissal(said), said
-
-
-def test_stock_phrases_heard_in_noise_are_dropped_however_long():
-    from jarvis.voice.session import is_hallucination
-    for said in ("Thank you for watching.", "Sir.", "you", "Thanks for watching!", "Bye bye."):
-        assert is_hallucination(said), said
-    for said in ("Yes, sir.", "What time is it?", "Thank you.", "So what's the weather?"):
-        assert not is_hallucination(said), said
-
-
-def test_segments_whisper_made_up_from_noise_are_dropped():
-    from jarvis.voice.engines import _invented
-
-    class Seg:
-        def __init__(self, text, no_speech, logprob):
-            self.text, self.no_speech_prob, self.avg_logprob = text, no_speech, logprob
-
-    assert _invented(Seg(" Subs by www.zeoranger.co.uk", 0.1, -0.4))        # a subtitle credit
-    assert not _invented(Seg(" What is www.zioranger.co.uk?", 0.1, -0.4))  # asking about a website
-    assert _invented(Seg(" Subtitles by the Amara.org community", 0.1, -0.4))
-    assert _invented(Seg(" Thank you for watching.", 0.7, -0.5))           # probably no speech
-    assert _invented(Seg(" Sir.", 0.35, -0.95))                             # unsure and maybe no speech
-    assert not _invented(Seg(" What time is it?", 0.02, -0.25))            # you, clearly
-    assert not _invented(Seg(" Remind me to call the vet at 4 PM.", 0.1, -0.6))
 
 
 def test_speech_is_decided_by_silero_not_loudness():

@@ -731,7 +731,7 @@ class Satellites:
     # -- a conversation turn -------------------------------------------------------------------
     async def converse(self, unit: Satellite, conversation_id: str, audio: asyncio.Queue) -> None:
         from .voice.endpointer import Endpointer
-        from .voice.session import is_hallucination, strip_wake_phrase
+        from .voice.session import strip_wake_phrase
 
         started = time.monotonic()
         try:
@@ -746,17 +746,8 @@ class Satellites:
                 return
             stt, tts = await self.hub.speech()
 
-            noise: list[str] = []   # what speech-to-text made up from noise, for the chat
-
             async def transcribe(pcm: np.ndarray) -> str:
-                raw = await asyncio.to_thread(stt.transcribe, pcm)
-                if getattr(raw, "dropped", ""):
-                    noise.append(raw.dropped)
-                text = strip_wake_phrase(raw).strip()
-                if text and is_hallucination(text):
-                    noise.append(text)
-                    return ""
-                return text
+                return strip_wake_phrase(await asyncio.to_thread(stt.transcribe, pcm)).strip()
 
             heard = await transcribe(pcm)
             # A blip that came out as nothing (the tail of his own voice, a click) isn't you
@@ -776,10 +767,6 @@ class Satellites:
             log.info("[%s] heard %r (%.1f s of audio, ended by %s)", unit.name, heard,
                      len(pcm) / SAMPLE_RATE, endpointer.ended_by or "?")
             unit.send("STT_END", {"text": heard})
-            if noise:
-                self.j.memory.log_heard(unit.session, " ".join(dict.fromkeys(noise)),
-                                        "Ignored: made up from background noise | Speech-to-text produced this from "
-                                        "noise, not from anything said, so it got no answer.")
             if not heard:
                 unit.send("RUN_END")
                 self._session_over_sound(unit)

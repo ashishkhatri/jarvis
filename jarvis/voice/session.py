@@ -45,15 +45,6 @@ def strip_wake_phrase(text: str) -> str:
 HEARTBEAT_SECONDS = 15 * 60  # a "still here" line in the log when nothing else is happening
 
 
-# Whisper invents these from silence or noise (it learned them from video subtitles).
-# What speech-to-text "hears" in noise or silence: stock phrases from the subtitles it was trained on.
-# Never a real request on their own, however long the recording.
-HALLUCINATIONS = {"thanks for watching", "thank you for watching", "thank you so much for watching",
-                  "thanks for watching and see you next time", "please subscribe", "subtitles by the amara.org community",
-                  "thank you for watching and see you next time", "see you next time", "bye bye",
-                  "you", "uh", "um", "hmm", "sir", "oh", "so"}
-
-
 LIVE_BACKLOG_FRAMES = 25  # ~2 s of unprocessed audio while waiting = fallen behind
 
 
@@ -64,10 +55,6 @@ def is_own_echo(heard: str, said: str) -> bool:
         return False
     spoken = set(re.findall(r"[a-z']+", said.lower()))
     return sum(w in spoken for w in words) / len(words) >= 0.8
-
-
-def is_hallucination(text: str) -> bool:
-    return re.sub(r"[^a-z' .]", "", text.lower()).strip(" .") in HALLUCINATIONS
 
 
 class RoomSession:
@@ -341,14 +328,6 @@ class RoomSession:
                  f" (turn ended by {ended})" if ended else "")
         if hasattr(self.endpointer, "ended_by"):
             self.endpointer.ended_by = ""
-        noise = getattr(text, "dropped", "") or ""
-        if heard and is_hallucination(heard):
-            log.info("[%s] ignoring %r (likely a mis-hearing of background noise)", self.endpoint.name, heard)
-            noise = (noise + " " + heard).strip()
-            heard = ""
-        if noise:
-            self._log_heard(noise, "Ignored: made up from background noise | Speech-to-text produced this from "
-                                   "noise, not from anything said, so it got no answer.")
         if heard and self.state == FOLLOWUP and self.turns and is_own_echo(heard, self.turns[-1][1]):
             log.info("[%s] ignoring %r (Jarvis's own voice picked up by the mic)", self.endpoint.name, heard)
             heard = ""

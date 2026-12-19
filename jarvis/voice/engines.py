@@ -67,37 +67,7 @@ class Transcriber:
             condition_on_previous_text=False,
             initial_prompt=("Names: " + ", ".join(names) + ".") if names else None,
         )
-        kept, dropped = [], []
-        for seg in segments:
-            text = seg.text.strip()
-            if text and _invented(seg):
-                log.info("Speech-to-text: dropped %r (no speech %.2f, confidence %.2f): likely made up from noise",
-                         text, getattr(seg, "no_speech_prob", 0.0), getattr(seg, "avg_logprob", 0.0))
-                dropped.append(text)
-                continue
-            kept.append(text)
-        return Heard(" ".join(kept).strip(), " ".join(dropped))
-
-
-class Heard(str):
-    """What was heard, and what was dropped as made up from noise (for the chat)."""
-    def __new__(cls, text: str, dropped: str = ""):
-        obj = super().__new__(cls, text)
-        obj.dropped = dropped
-        return obj
-
-
-def _invented(seg) -> bool:
-    """A segment Whisper made up from noise or silence: by its own measure, probably nobody was
-    speaking, or it's not sure of the words; or it's a subtitle credit ("Subs by www...", "Subtitles
-    by the Amara.org community"), which it learned from the subtitles it was trained on. A web
-    address alone isn't one: you can ask about a website."""
-    no_speech = getattr(seg, "no_speech_prob", 0.0) or 0.0
-    confidence = getattr(seg, "avg_logprob", 0.0) or 0.0
-    if no_speech > 0.5 or (no_speech > 0.3 and confidence < -0.8) or confidence < -1.2:
-        return True
-    return bool(re.search(r"\b(subs|subtitles|captions|captioning|transcribed|translated|transcription) by\b|amara\.org",
-                          seg.text.lower()))
+        return " ".join(seg.text.strip() for seg in segments).strip()
 
 
 # --- text to speech ------------------------------------------------------------
