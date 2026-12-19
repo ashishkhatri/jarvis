@@ -53,6 +53,7 @@ class Settings:
     email_folder: str = "INBOX"
     satellites: str = ""                # room units: "office@192.168.1.50, bedroom@192.168.1.51"
     satellite_key: str = ""             # their ESPHome API encryption key (api_key in its secrets)
+    satellite_wake_word: str = "jarvis"   # which of the unit's wake words: part of its name, e.g. "jarvis", "nabu"
     satellite_wake_sensitivity: str = ""  # "slightly", "moderately" or "very" sensitive; empty: leave it
     speech_pause: float = 1.6           # seconds of quiet that end what you're saying (rooms, units, phone)
     satellite_listen_after_interrupt: bool = True    # "Hey Jarvis" during an answer: listen again (not just stop)
@@ -171,6 +172,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         satellites=env.get("SATELLITES", "").strip(),
         satellite_key=env.get("SATELLITE_KEY", "").strip(),
         satellite_volume=int(env.get("SATELLITE_VOLUME", "90").strip() or 90),
+        satellite_wake_word=env.get("SATELLITE_WAKE_WORD", "").strip() or "jarvis",
         satellite_wake_sensitivity=env.get("SATELLITE_WAKE_SENSITIVITY", "").strip().lower(),
         speech_pause=float(env.get("SPEECH_PAUSE", "1.6").strip() or 1.6),
         satellite_listen_after_interrupt=env.get("SATELLITE_LISTEN_AFTER_INTERRUPT", "1").strip().lower() not in ("0", "false", "no", "off"),

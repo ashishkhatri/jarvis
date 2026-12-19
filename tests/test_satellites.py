@@ -716,3 +716,13 @@ def test_hey_jarvis_right_after_stop_still_works(tmp_path):
         return started
 
     assert asyncio.run(go())
+
+
+def test_the_wake_word_can_be_chosen(tmp_path):
+    from jarvis.satellites import _plain
+    j, _ = make(tmp_path, [])
+    sats = Satellites(j, FakeHub(""))
+    unit = Satellite(sats, "office", "192.168.1.43", "")
+    assert unit._wanted_wake_word() == "jarvis"
+    j.settings.satellite_wake_word = "Okay Nabu"
+    assert unit._wanted_wake_word() == "okaynabu" and "okaynabu" in _plain("okay_nabu")

@@ -245,6 +245,11 @@ class AudioStreams:
 
 
 # --- one room unit ------------------------------------------------------------------------------
+
+def _plain(name: str) -> str:
+    """'Hey Jarvis', 'hey_jarvis' and 'HeyJarvis' all as 'heyjarvis', for matching wake word names."""
+    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+
 class Satellite:
     def __init__(self, manager: "Satellites", name: str, host: str, key: str, port: int = 6053):
         self.m = manager
@@ -311,6 +316,11 @@ class Satellite:
                 pass
             log.warning("[%s] room unit disconnected", self.name)
 
+    def _wanted_wake_word(self) -> str:
+        """SATELLITE_WAKE_WORD: which of the unit's wake words to listen for (default Hey Jarvis)."""
+        settings = getattr(getattr(self.m, "j", None), "settings", None)
+        return _plain(getattr(settings, "satellite_wake_word", "") or "jarvis")
+
     async def _prefer_hey_jarvis(self, client) -> None:
         """If the firmware lets you choose its wake word, choose "Hey Jarvis". Also reads what
         its speaker takes and how loud it's set."""
@@ -353,12 +363,13 @@ class Satellite:
                 continue
             log.info("[%s] setting %r: %s", self.name, getattr(e, "name", ""), ", ".join(options))
             if "wake" in name and "sensitiv" not in name:
-                choice = next((o for o in options if "jarvis" in o.lower()), None)
+                wanted = self._wanted_wake_word()
+                choice = next((o for o in options if wanted in _plain(o)), None)
                 if choice:
                     client.select_command(e.key, choice)
                     log.info("[%s] wake word set to %r", self.name, choice)
                 else:
-                    log.warning("[%s] this firmware has no Hey Jarvis wake word (only: %s)", self.name, ", ".join(options))
+                    log.warning("[%s] this firmware has no %r wake word (only: %s)", self.name, wanted, ", ".join(options))
 
     def _set_volume(self, client, entities) -> None:
         """Firmware starts its speaker at 50%, quiet on a small speaker: set SATELLITE_VOLUME."""
@@ -560,9 +571,10 @@ class Satellite:
         active = list(getattr(config, "active_wake_words", None) or [])
         log.info("[%s] wake words on the unit: %s; listening for: %s", self.name,
                  ", ".join(names.values()), ", ".join(names.get(a, a) for a in active) or "none")
-        jarvis = next((w.id for w in words if "jarvis" in (w.wake_word or w.id).lower()), None)
+        wanted = self._wanted_wake_word()
+        jarvis = next((w.id for w in words if wanted in _plain(w.wake_word or w.id)), None)
         if jarvis is None:
-            log.warning("[%s] this firmware has no Hey Jarvis wake word (only: %s)", self.name,
+            log.warning("[%s] this firmware has no %r wake word (only: %s)", self.name, wanted,
                         ", ".join(names.values()))
             return True
         if active != [jarvis]:
