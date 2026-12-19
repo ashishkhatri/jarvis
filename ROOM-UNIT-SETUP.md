@@ -1,7 +1,7 @@
 # Setting up a room unit
 
-A room unit is a reSpeaker XVF3800 (with XIAO ESP32S3) plus a speaker. It listens for
-"Hey Jarvis" itself; Jarvis connects to it over the network, hears what you say after the wake
+A room unit is a reSpeaker XVF3800 (with XIAO ESP32S3) plus a speaker. It listens for its
+wake word itself; Jarvis connects to it over the network, hears what you say after the wake
 word, and streams his answer back to its speaker. Home Assistant isn't involved.
 
 Each unit takes about 20 minutes. You need a Windows PC with Chrome or Edge and a USB-C data
@@ -104,8 +104,14 @@ stays empty: firmware from the web installer has no encryption key. Then:
 pct exec <CTID> -- systemctl restart jarvis
 ```
 
-Jarvis sets up everything else himself when he connects: he picks **Hey Jarvis** as the wake
-word, sets the speaker volume, and sends his answers in the format the unit plays (FLAC).
+Jarvis sets up everything else himself when he connects: he picks the wake word set in
+`SATELLITE_WAKE_WORD` (default Hey Jarvis), sets the speaker volume, and sends his answers in the
+format the unit plays (FLAC).
+
+**Which wake word.** The unit's built-in "Hey Jarvis" model misses higher-pitched voices
+entirely, at any sensitivity (tested Dec 2026; others report it missing most tries).
+"Okay Nabu" is its best-trained wake word and hears everyone. To use it, put
+`SATELLITE_WAKE_WORD=nabu` in `.env` and restart Jarvis; it applies to every unit.
 
 ### 6. Check it
 
@@ -116,15 +122,16 @@ pct exec <CTID> -- journalctl -u jarvis --since "-2min" --no-pager | grep -iE "\
 You should see:
 
 - `room unit connected: respeaker-xvf3800-… at 192.168.1.44`
-- `wake word set to 'Hey Jarvis'`
+- `wake word set to 'Okay Nabu'` (or whichever you chose)
 - `the unit's speaker takes: flac …; sending flac`
 - `speaker volume set to 90%`
 
-Then say **"Hey Jarvis, what time is it?"**
+Then say **"Okay Nabu, what time is it?"** (or your wake word)
 
 ## Using it
 
-- **Wake word:** "Hey Jarvis". The ring lights up when it hears it, while you talk and while he
+- **Wake word:** the one in `SATELLITE_WAKE_WORD`. Saying it while he's talking stops him and
+  he listens for what you say next. The ring lights up when it hears it, while you talk and while he
   answers. Dark means it's idle and listening.
 - **Ending a conversation:** "never mind", "stop", "that's all", "stop listening" or "goodbye",
   on their own, end it without an answer. That's useful after he asks you a question, since he
@@ -149,7 +156,7 @@ Jarvis passes the unit's own log into his, as `[room] unit: …`. Look for these
 |---|---|---|
 | Nothing from the unit at all | Jarvis can't reach it | Check the address in `SATELLITES`, and that the unit is on Wi-Fi |
 | `Partial DMA write (0 of 3840 bytes)` over and over, and `respeaker_xvf3800 is marked FAILED` | The audio chip has the wrong firmware | Step 2 |
-| `this firmware has no Hey Jarvis wake word` | Different firmware | Reinstall it from the page in step 3 |
+| `this firmware has no '…' wake word` | Different firmware, or a name it doesn't have | The line `wake words on the unit:` lists what it has; set `SATELLITE_WAKE_WORD` to one of them |
 | No `[room] wake word` line when you say it | The unit isn't hearing it | Check it isn't muted (ring red), then the line above |
 | `Could not determine audio file type from URL or Content-Type` | His answer is in a format the unit won't play | Should not happen (he reads what it takes); send the `speaker takes` line |
 | He answers but it's quiet | Volume | Raise `SATELLITE_VOLUME` (up to 100) |
