@@ -1,6 +1,7 @@
 """Room units (ESPHome voice satellites), with a fake board standing in for aioesphomeapi."""
 
 import asyncio
+import time
 import struct
 
 import numpy as np
@@ -698,3 +699,42 @@ def test_made_up_text_is_in_the_chat_marked_as_ignored(tmp_path):
     rows = [(r["role"], r["content"]) for r in j.memory._query("SELECT role, content FROM messages ORDER BY id")]
     assert ("user", "Thank you for watching.") in rows
     assert any(c.startswith("[heard] Ignored: made up from background noise") for _, c in rows)
+
+
+def test_after_stop_it_doesnt_listen_for_a_reply(tmp_path):
+    j, _ = make(tmp_path, [])
+    j.settings.satellites = "office@192.168.1.50"
+    sats = Satellites(j, FakeHub(""))
+    sats._session_over_sound = lambda u: None
+    unit = sats.units[0]
+    unit.client = board = FakeBoard()
+    client = _EventClient()
+
+    async def go():
+        await unit._prefer_hey_jarvis(client)
+        call = type("Call", (), {"service": "esphome.wake_word_detected", "data": {"wake_word": "Stop"}})()
+        client.on_call(call)
+        await asyncio.sleep(0.5)
+        await unit.on_start("conv-1", 0, None, "")             # the unit going on to listen for a reply
+        return unit._run
+
+    run = asyncio.run(go())
+    assert run is None and board.events[-1] == ("RUN_END", {})  # closed straight away, no conversation
+    assert j.memory._query("SELECT content FROM messages WHERE role='user'")[0]["content"] == "Stop."
+
+
+def test_hey_jarvis_right_after_stop_still_works(tmp_path):
+    j, _ = make(tmp_path, [])
+    j.settings.satellites = "office@192.168.1.50"
+    sats = Satellites(j, FakeHub(""))
+    unit = sats.units[0]
+    unit.client = FakeBoard()
+    unit._stopped_at = time.monotonic()
+
+    async def go():
+        await unit.on_start("conv-2", 0, None, "Hey Jarvis")     # you, on purpose
+        started = unit._run is not None
+        unit._run.cancel()
+        return started
+
+    assert asyncio.run(go())

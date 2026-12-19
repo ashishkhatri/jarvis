@@ -391,8 +391,13 @@ class Satellite:
                                               "\"stop\" word cut his answer off (a throat-clear can set it off too).")
                     # "Stop" while he talks: the firmware stops him itself and doesn't tell Jarvis the
                     # conversation's over, so the end sound is played here.
+                    # It also counts as the end of the answer, so the unit would go on to listen for a
+                    # reply: that's closed too. "Stop" means the conversation's over.
+                    self._stopped_at = time.monotonic()
+
                     async def ended() -> None:
                         await asyncio.sleep(0.4)        # let it stop playing first
+                        await self.end_conversation("you said stop")
                         self.m._session_over_sound(self)
                     asyncio.ensure_future(ended())
         subscribe = getattr(client, "subscribe_service_calls", None) or getattr(client, "subscribe_home_assistant_actions", None)
@@ -627,6 +632,11 @@ class Satellite:
     async def on_start(self, conversation_id: str = "", flags: int = 0, audio_settings=None,
                        wake_word_phrase: str | None = None, *_args) -> int:
         """The board heard its wake word: take its audio over the API (port 0)."""
+        if not wake_word_phrase and time.monotonic() - getattr(self, "_stopped_at", -99.0) < 4.0:
+            # the unit going on to listen for a reply, right after you said "stop": not wanted
+            log.info("[%s] not listening for a reply: you said stop", self.name)
+            self.send("RUN_END")
+            return 0
         interrupted = bool(self._run and not self._run.done())
         if interrupted:
             self._run.cancel()
@@ -637,6 +647,22 @@ class Satellite:
         log.info("[%s] wake word%s%s", self.name, f" ({wake_word_phrase})" if wake_word_phrase else "",
                  " (interrupting the conversation before)" if interrupted else "")
         return 0
+
+    async def end_conversation(self, why: str) -> None:
+        """End whatever the unit is doing now: Jarvis's side, and the unit's own (its stop_va action)."""
+        if not (self._run and not self._run.done()):
+            return                                    # nothing running: nothing to stop
+        self._run.cancel()
+        log.info("[%s] conversation ended: %s", self.name, why)
+        self.send("RUN_END")
+        stop = self.services.get("stop_va")
+        if stop is not None and self.client is not None:
+            try:
+                done = self.client.execute_service(stop, {})
+                if inspect.isawaitable(done):
+                    await done
+            except Exception as exc:
+                log.info("[%s] couldn't stop the unit listening: %s", self.name, exc)
 
     async def on_audio(self, data: bytes, *_args) -> None:
         if self._audio is not None:
