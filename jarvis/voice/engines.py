@@ -88,14 +88,16 @@ class Heard(str):
 
 
 def _invented(seg) -> bool:
-    """A segment Whisper made up from noise or silence (a subtitle credit, "Thank you for watching"):
-    by its own measure, probably nobody was speaking, or it's not sure of the words; or it's a web
-    address, which nobody says to Jarvis."""
+    """A segment Whisper made up from noise or silence: by its own measure, probably nobody was
+    speaking, or it's not sure of the words; or it's a subtitle credit ("Subs by www...", "Subtitles
+    by the Amara.org community"), which it learned from the subtitles it was trained on. A web
+    address alone isn't one: you can ask about a website."""
     no_speech = getattr(seg, "no_speech_prob", 0.0) or 0.0
     confidence = getattr(seg, "avg_logprob", 0.0) or 0.0
     if no_speech > 0.5 or (no_speech > 0.3 and confidence < -0.8) or confidence < -1.2:
         return True
-    return bool(re.search(r"www\.|https?:|\.co\.uk|\.com\b", seg.text.lower()))
+    return bool(re.search(r"\b(subs|subtitles|captions|captioning|transcribed|translated|transcription) by\b|amara\.org",
+                          seg.text.lower()))
 
 
 # --- text to speech ------------------------------------------------------------

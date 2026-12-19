@@ -473,7 +473,9 @@ def test_segments_whisper_made_up_from_noise_are_dropped():
         def __init__(self, text, no_speech, logprob):
             self.text, self.no_speech_prob, self.avg_logprob = text, no_speech, logprob
 
-    assert _invented(Seg(" Subs by www.zeoranger.co.uk", 0.1, -0.4))        # a web address
+    assert _invented(Seg(" Subs by www.zeoranger.co.uk", 0.1, -0.4))        # a subtitle credit
+    assert not _invented(Seg(" What is www.zioranger.co.uk?", 0.1, -0.4))  # asking about a website
+    assert _invented(Seg(" Subtitles by the Amara.org community", 0.1, -0.4))
     assert _invented(Seg(" Thank you for watching.", 0.7, -0.5))           # probably no speech
     assert _invented(Seg(" Sir.", 0.35, -0.95))                             # unsure and maybe no speech
     assert not _invented(Seg(" What time is it?", 0.02, -0.25))            # you, clearly
