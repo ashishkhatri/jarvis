@@ -1,9 +1,5 @@
-"""Routines: things that happen on a schedule (the morning briefing, recurring reminders).
-
-Each routine has a time, a weekly pattern of days, plus per-date exceptions:
-- skip_dates:  dates it should NOT run even though the pattern says so
-- extra_dates: dates it SHOULD run even though the pattern doesn't include them
-All of it is changed by talking to Jarvis (see the routine tools below).
+"""The agenda: what's on each day, from the one calendar (see events.py), and the morning briefing's
+entry in it. Also day-of-week helpers and US federal holidays.
 """
 
 from __future__ import annotations
@@ -72,66 +68,18 @@ def holiday_name(day: date) -> str | None:
     return _HOLIDAYS.get(day)
 
 
-def runs_on(routine, day: date) -> bool:
-    iso = day.isoformat()
-    if iso in json.loads(routine["skip_dates"]):
-        return False
-    if iso in json.loads(routine["extra_dates"]):
-        return True
-    if routine["skip_holidays"] and holiday_name(day):
-        return False
-    return day.weekday() in parse_days(routine["days"])
-
-
-def describe(routine) -> str:
-    label = "Morning briefing" if routine["kind"] == "briefing" else f"Reminder: {routine['text']}"
-    parts = [f"#{routine['id']} {label}, {_clock12(routine['time'])} on {days_text(routine['days'])}"]
-    skips = json.loads(routine["skip_dates"])
-    extras = json.loads(routine["extra_dates"])
-    if skips:
-        parts.append(f"skipping {', '.join(skips)}")
-    if extras:
-        parts.append(f"also on {', '.join(extras)}")
-    if routine["skip_holidays"]:
-        parts.append("except US federal holidays")
-    if not routine["enabled"]:
-        parts.append("(paused)")
-    return "; ".join(parts)
-
-
-def _clock12(hhmm: str) -> str:
-    return datetime.combine(date.today(), parse_hhmm(hhmm)).strftime("%I:%M %p").lstrip("0")
-
-
 def agenda(memory, tz, day: date, today: date | None = None) -> list[dict]:
     return [item for _, item in timed_agenda(memory, tz, day, today)]
 
 
 def timed_agenda(memory, tz, day: date, today: date | None = None) -> list[tuple[str, dict]]:
-    """Everything on one local date as structured items: calendar events, routines, reminders.
-
-    Items are sorted all-day first, then by time. Calendar events are the user's appointments;
-    routines and reminders are things Jarvis says, kept separate so they aren't mistaken for events.
-    """
+    """Everything on one local date from the calendar: events, reminders, follow-ups, the briefing,
+    time off. Sorted all-day first, then by time. Each item says its type, so reminders aren't
+    mistaken for appointments, and whether it isn't happening (time off, a holiday, paused)."""
     from .events import day_occurrences, event_info
 
-    items: list[tuple[str, dict]] = []
-    for o in day_occurrences(memory, day, tz):
-        items.append(("" if o.all_day else o.start.strftime("%H:%M"), event_info(o, memory, today, with_day=False)))
-    for r in memory.routines(enabled_only=True):
-        if runs_on(r, day):
-            if r["kind"] == "briefing":
-                item = {"type": "morning briefing", "routine_id": r["id"], "time": _clock12(r["time"])}
-            else:
-                item = {"type": "repeating reminder", "routine_id": r["id"], "text": r["text"],
-                        "time": _clock12(r["time"]), "repeats": days_text(r["days"])}
-            items.append((r["time"], item))
-    for r in memory.pending_reminders(kind=None):
-        due = datetime.fromisoformat(r["due_utc"]).astimezone(tz)
-        if due.date() == day:
-            kind = "follow-up" if r["kind"] == "followup" else "reminder"
-            items.append((due.strftime("%H:%M"), {"type": kind, "reminder_id": r["id"], "text": r["text"],
-                                                  "time": due.strftime("%I:%M %p").lstrip("0")}))
+    items = [("" if o.all_day else o.start.strftime("%H:%M"), event_info(o, memory, today, with_day=False))
+             for o in day_occurrences(memory, day, tz)]
     return sorted(items, key=lambda x: x[0])   # ("HH:MM" or "" for all-day, item)
 
 
@@ -162,10 +110,19 @@ def agenda_text(memory, tz, start: date, days: int, today: date | None = None) -
 
 
 def ensure_briefing(memory, settings) -> None:
-    """Create the briefing routine from settings the first time Jarvis starts."""
-    if not any(r["kind"] == "briefing" for r in memory.routines()):
-        memory.add_routine("briefing", "Morning briefing", settings.briefing_time,
-                           normalise_days(settings.briefing_days))
+    """Put the morning briefing on the calendar from settings the first time Jarvis starts."""
+    if memory._query("SELECT 1 FROM events WHERE kind='briefing'"):
+        return
+    from .calendar_move import routine_rule
+    from .events import save_event
+
+    t = parse_hhmm(settings.briefing_time)
+    from datetime import timedelta
+
+    day = datetime.now(ZoneInfo(settings.timezone)).date() - timedelta(days=366)   # shows on past weeks too
+    start = datetime.combine(day, t)
+    save_event(memory, title="Morning briefing", start=start, end=start, all_day=False, tz=settings.timezone,
+               rrule=routine_rule(settings.briefing_days) or "FREQ=DAILY", kind="briefing")
 
 
 def _date(value: str) -> date:
@@ -175,8 +132,8 @@ def _date(value: str) -> date:
 def register_routine_tools(registry: ToolRegistry) -> None:
     @registry.register(
         "get_agenda",
-        "What's on for a date or range of dates: calendar events, routines and one-off "
-        "reminders. Use for questions like 'what's on next Tuesday' or 'my week'.",
+        "What's on for a date or range of dates: events, reminders, the morning briefing and time "
+        "off, with each entry's calendar and id. Use for 'what's on next Tuesday' or 'my week'.",
         {
             "type": "object",
             "properties": {
@@ -190,122 +147,3 @@ def register_routine_tools(registry: ToolRegistry) -> None:
         tz = ZoneInfo(ctx.settings.timezone)
         today = datetime.now(tz).date()
         return agenda_text(ctx.memory, tz, _date(date), max(1, min(int(days), 14)), today)
-
-    @registry.register(
-        "list_routines",
-        "Show scheduled routines: the morning briefing and recurring reminders, with their "
-        "days, times and any skipped or extra dates.",
-    )
-    def list_routines(ctx: ToolContext) -> str:
-        rows = ctx.memory.routines()
-        return "\n".join(describe(r) for r in rows) or "No routines."
-
-    @registry.register(
-        "add_recurring_reminder",
-        "Create a reminder that repeats, e.g. every Tuesday at 19:00 'take the bins out'.",
-        {
-            "type": "object",
-            "properties": {
-                "text": {"type": "string"},
-                "time": {"type": "string", "description": "Local time HH:MM, 24-hour"},
-                "days": {"type": "string", "description": "e.g. 'tue', 'mon,wed,fri', 'weekdays', 'weekends', 'daily'"},
-                "skip_holidays": {"type": "boolean", "description": "Skip US federal holidays", "default": False},
-            },
-            "required": ["text", "time", "days"],
-        },
-    )
-    def add_recurring_reminder(ctx: ToolContext, text: str, time: str, days: str, skip_holidays: bool = False) -> str:
-        parse_hhmm(time)
-        if not parse_days(days):
-            return f"Couldn't understand the days {days!r}."
-        rid = ctx.memory.add_routine("reminder", text, time, normalise_days(days))
-        if skip_holidays:
-            ctx.memory.update_routine(rid, skip_holidays=1)
-        return "Created " + describe(ctx.memory.get_routine(rid))
-
-    @registry.register(
-        "change_routine",
-        "Change a routine's regular time or days, or pause/resume it. Get ids from list_routines. "
-        "The morning briefing is a routine too.",
-        {
-            "type": "object",
-            "properties": {
-                "routine_id": {"type": "integer"},
-                "time": {"type": "string", "description": "New local time HH:MM (optional)"},
-                "days": {"type": "string", "description": "New days, e.g. 'weekdays' or 'mon,thu' (optional)"},
-                "enabled": {"type": "boolean", "description": "false to pause, true to resume (optional)"},
-                "skip_holidays": {"type": "boolean", "description": "Skip US federal holidays (optional)"},
-            },
-            "required": ["routine_id"],
-        },
-    )
-    def change_routine(ctx: ToolContext, routine_id: int, time: str | None = None,
-                       days: str | None = None, enabled: bool | None = None,
-                       skip_holidays: bool | None = None) -> str:
-        if ctx.memory.get_routine(routine_id) is None:
-            return f"No routine #{routine_id}."
-        fields = {}
-        if time:
-            parse_hhmm(time)
-            fields["time"] = time
-        if days is not None:
-            fields["days"] = normalise_days(days)
-        if enabled is not None:
-            fields["enabled"] = 1 if enabled else 0
-        if skip_holidays is not None:
-            fields["skip_holidays"] = 1 if skip_holidays else 0
-        ctx.memory.update_routine(routine_id, **fields)
-        return "Now: " + describe(ctx.memory.get_routine(routine_id))
-
-    @registry.register(
-        "routine_exception",
-        "Skip a routine on particular dates, or add it on dates it wouldn't normally run, or "
-        "undo either. Dates are ISO (YYYY-MM-DD); work them out from today's date. "
-        "action: 'skip', 'add', or 'clear' (remove any exception for those dates).",
-        {
-            "type": "object",
-            "properties": {
-                "routine_id": {"type": "integer"},
-                "action": {"type": "string", "enum": ["skip", "add", "clear"]},
-                "dates": {"type": "array", "items": {"type": "string"}},
-            },
-            "required": ["routine_id", "action", "dates"],
-        },
-    )
-    def routine_exception(ctx: ToolContext, routine_id: int, action: str, dates: list[str]) -> str:
-        r = ctx.memory.get_routine(routine_id)
-        if r is None:
-            return f"No routine #{routine_id}."
-        try:
-            isos = sorted({_date(d).isoformat() for d in dates})
-        except ValueError:
-            return f"Couldn't read the dates {dates!r}; use YYYY-MM-DD."
-        skips, extras = set(json.loads(r["skip_dates"])), set(json.loads(r["extra_dates"]))
-        today = datetime.now(ZoneInfo(ctx.settings.timezone)).date().isoformat()
-        for d in isos:
-            skips.discard(d)
-            extras.discard(d)
-            if action == "skip":
-                skips.add(d)
-            elif action == "add":
-                extras.add(d)
-        # Forget exceptions that are in the past.
-        skips = {d for d in skips if d >= today}
-        extras = {d for d in extras if d >= today}
-        ctx.memory.update_routine(routine_id, skip_dates=json.dumps(sorted(skips)),
-                                  extra_dates=json.dumps(sorted(extras)))
-        return "Now: " + describe(ctx.memory.get_routine(routine_id))
-
-    @registry.register(
-        "delete_routine",
-        "Delete a recurring reminder for good (pause the briefing with change_routine instead).",
-        {"type": "object", "properties": {"routine_id": {"type": "integer"}}, "required": ["routine_id"]},
-    )
-    def delete_routine(ctx: ToolContext, routine_id: int) -> str:
-        r = ctx.memory.get_routine(routine_id)
-        if r is None:
-            return f"No routine #{routine_id}."
-        if r["kind"] == "briefing":
-            return "The briefing can't be deleted; pause it with change_routine(enabled=false)."
-        ctx.memory.delete_routine(routine_id)
-        return f"Deleted routine #{routine_id}."

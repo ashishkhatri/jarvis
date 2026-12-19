@@ -32,8 +32,7 @@ class Clock:
 
 def setup(tmp_path, script, when):
     j, client = make(tmp_path, script)
-    for r in j.memory.routines():  # briefing paused unless a test turns it on
-        j.memory.update_routine(r["id"], enabled=0)
+    j.memory._exec("UPDATE events SET enabled=0 WHERE kind='briefing'")  # paused unless a test turns it on
     said = []
 
     async def announce(text):
@@ -44,7 +43,15 @@ def setup(tmp_path, script, when):
 
 
 def briefing_id(j):
-    return next(r["id"] for r in j.memory.routines() if r["kind"] == "briefing")
+    return j.memory._query("SELECT id FROM events WHERE kind='briefing'")[0]["id"]
+
+
+def set_briefing(j, hhmm, repeat):
+    """Turn the briefing on at this time and repeat (it's an entry in the calendar)."""
+    from jarvis.events import REPEATS, get_event, resave
+    h, m = (int(x) for x in hhmm.split(":"))
+    t = datetime(2026, 1, 5, h, m)
+    resave(j.memory, get_event(j.memory, briefing_id(j)), start=t, end=t, rrule=REPEATS.get(repeat, repeat), enabled=True)
 
 
 def utc_iso(dt):
@@ -96,7 +103,7 @@ def test_followup_waits_for_quiet_hours_to_end(tmp_path):
 def test_morning_briefing_once_per_day(tmp_path, monkeypatch):
     j, client, sch, said, clock = setup(tmp_path, ["Good morning, sir. Sunny and 60.", "Today, pay the plumber."],
                                         at(2026, 11, 26, 7, 29))
-    j.memory.update_routine(briefing_id(j), enabled=1, time="07:30", days="mon,tue,wed,thu,fri")  # Nov 26 2026 = Thu
+    set_briefing(j, "07:30", "weekdays")  # Nov 26 2026 = Thu
     j.memory.hold("Missed reminder while I was offline: pay the plumber")
     run(sch.tick())
     assert said == []
@@ -111,7 +118,7 @@ def test_morning_briefing_once_per_day(tmp_path, monkeypatch):
 
 def test_no_briefing_on_weekend_or_if_too_late(tmp_path):
     j, _, sch, said, clock = setup(tmp_path, [], at(2026, 11, 28, 8, 0))  # Saturday
-    j.memory.update_routine(briefing_id(j), enabled=1, time="07:30", days="weekdays")
+    set_briefing(j, "07:30", "weekdays")
     run(sch.tick())
     clock.t = at(2026, 11, 30, 12, 0)  # Monday, 4.5 h late: skipped
     run(sch.tick())
@@ -151,48 +158,42 @@ def test_weather_tools(tmp_path, monkeypatch):
     assert "61°F" in report and "partly cloudy" in report and "Today: light rain" in report
 
 
-def test_skip_and_extra_dates(tmp_path):
-    from jarvis.routines import runs_on
-    j, client, sch, said, clock = setup(tmp_path, ["Morning, sir."] * 6, at(2030, 11, 29, 7, 31))  # Friday (far future: past dates are pruned)
+def test_skipping_a_run_of_days_takes_a_range(tmp_path):
+    # Dec 19: the model wrote out the days to skip one by one and left Monday the 21st out, for the
+    # briefing and the standup both. Now it gives the first and last day and they're all worked out.
+    j, client, sch, said, clock = setup(tmp_path, ["Morning, sir."] * 6, at(2026, 12, 21, 7, 31))  # Monday
     bid = briefing_id(j)
-    j.memory.update_routine(bid, enabled=1, time="07:30", days="weekdays")
+    set_briefing(j, "07:30", "weekdays")
     ctx = j.context()
-    exc = j.registry.get("routine_exception")
-    # Skip Friday 29th, add Saturday 30th.
-    run(exc.run(ctx, {"routine_id": bid, "action": "skip", "dates": ["2030-11-29"]}))
-    out = run(exc.run(ctx, {"routine_id": bid, "action": "add", "dates": ["2030-11-30"]}))
-    assert "skipping 2030-11-29" in out and "also on 2030-11-30" in out
+    out = run(j.registry.get("cancel_event").run(ctx, {"event_id": bid, "from_date": "2026-12-16", "to_date": "2026-12-31"}))
+    assert "on 12 days" in out and "Mon 21 Dec" in out
     run(sch.tick())
-    assert said == []                      # skipped Friday
-    clock.t = at(2030, 11, 30, 7, 31)      # Saturday, added
+    assert said == []                      # Monday the 21st: skipped
+    clock.t = at(2027, 1, 4, 7, 31)        # after the range: back to normal
     run(sch.tick())
     assert len(said) == 1 and said[0].startswith("Morning, sir.")
-    # Clearing an exception restores the normal pattern.
-    run(exc.run(ctx, {"routine_id": bid, "action": "clear", "dates": ["2030-11-30"]}))
-    r = j.memory.get_routine(bid)
-    from datetime import date
-    assert not runs_on(r, date(2030, 11, 30)) and runs_on(r, date(2030, 12, 2))
 
 
 def test_recurring_reminder_and_change(tmp_path):
     j, _, sch, said, clock = setup(tmp_path, [], at(2026, 12, 1, 19, 0))  # Tuesday 7pm
     ctx = j.context()
-    out = run(j.registry.get("add_recurring_reminder").run(ctx, {"text": "take the bins out", "time": "19:00", "days": "tue"}))
-    assert "Tuesday" in out
+    out = run(j.registry.get("set_reminder").run(ctx, {"text": "take the bins out", "when": "2026-12-01T19:00",
+                                                       "repeat": "FREQ=WEEKLY;BYDAY=TU"}))
+    assert "Tuesday" in out and '"type": "reminder"' in out
     run(sch.tick())
     run(sch.tick())
     assert len(said) == 1 and "bins" in said[0]
-    rid = next(r["id"] for r in j.memory.routines() if r["kind"] == "reminder")
-    out = run(j.registry.get("change_routine").run(ctx, {"routine_id": rid, "days": "weekdays", "time": "18:30"}))
-    assert "6:30 PM on weekdays" in out
-    listing = run(j.registry.get("list_routines").run(ctx, {}))
-    assert "Morning briefing" in listing and "take the bins out" in listing
-    assert "can't be deleted" in run(j.registry.get("delete_routine").run(ctx, {"routine_id": briefing_id(j)}))
+    rid = j.memory._query("SELECT id FROM events WHERE kind='reminder'")[0]["id"]
+    out = run(j.registry.get("change_event").run(ctx, {"event_id": rid, "repeat": "weekdays", "start": "2026-12-02T18:30"}))
+    assert "every weekday" in out and "6:30 PM" in out
+    listing = run(j.registry.get("find_events").run(ctx, {"query": "bins"}))
+    assert "take the bins out" in listing
+    assert "can't be deleted" in run(j.registry.get("cancel_event").run(ctx, {"event_id": briefing_id(j)}))
 
 
 def test_routine_skipped_if_jarvis_was_off(tmp_path):
     j, _, sch, said, clock = setup(tmp_path, [], at(2026, 12, 1, 23, 0))
-    run(j.registry.get("add_recurring_reminder").run(j.context(), {"text": "stretch", "time": "12:00", "days": "daily"}))
+    run(j.registry.get("set_reminder").run(j.context(), {"text": "stretch", "when": "2026-12-01T12:00", "repeat": "daily"}))
     run(sch.tick())
     assert said == []  # 11 hours late: not announced at 11pm
 
@@ -201,9 +202,10 @@ def test_skip_holidays(tmp_path, monkeypatch):
     import jarvis.routines as routines
     monkeypatch.setattr(routines, "holiday_name", lambda d: "Thanksgiving" if d.isoformat() == "2026-11-26" else None)
     j, _, sch, said, clock = setup(tmp_path, [], at(2026, 11, 26, 9, 15))  # Thanksgiving, Thursday
-    out = run(j.registry.get("add_recurring_reminder").run(
-        j.context(), {"text": "daily meeting at 9:30", "time": "09:15", "days": "weekdays", "skip_holidays": True}))
-    assert "except US federal holidays" in out
+    out = run(j.registry.get("set_reminder").run(
+        j.context(), {"text": "daily meeting at 9:30", "when": "2026-11-23T09:15", "repeat": "weekdays",
+                      "skip_holidays": True}))
+    assert '"skips_holidays": true' in out
     run(sch.tick())
     assert said == []
     clock.t = at(2026, 11, 27, 9, 15)
@@ -211,16 +213,47 @@ def test_skip_holidays(tmp_path, monkeypatch):
     assert said and "daily meeting" in said[0]
 
 
+def test_time_off_pauses_work_and_nothing_else(tmp_path):
+    from datetime import date
+    from jarvis.events import save_event
+    from jarvis.routines import agenda
+    j, _, sch, said, clock = setup(tmp_path, [], at(2026, 12, 21, 9, 20))   # Monday
+    save_event(j.memory, title="Developer Standup", start=datetime(2026, 12, 1, 9, 30), end=datetime(2026, 12, 1, 10, 0),
+               all_day=False, tz="America/Chicago", rrule="FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", calendar="Work")
+    save_event(j.memory, title="Dentist", start=datetime(2026, 12, 21, 9, 30), end=datetime(2026, 12, 21, 10, 0),
+               all_day=False, tz="America/Chicago")
+    out = run(j.registry.get("add_time_off").run(j.context(), {"first_day": "2026-12-16", "last_day": "2027-01-04"}))
+    assert '"calendars_paused": ["Work"]' in out and "Developer Standup" in out
+    items = agenda(j.memory, CHI, date(2026, 12, 21), date(2026, 12, 21))
+    standup = next(i for i in items if i["title"] == "Developer Standup")
+    dentist = next(i for i in items if i["title"] == "Dentist")
+    assert standup["not_happening"] == "time off" and "not_happening" not in dentist
+    assert any(i["type"] == "time off" for i in items)
+    run(sch.tick())
+    assert said == ["Pardon me, sir. Dentist in 10 minutes."]               # no heads-up for the standup
+    after = agenda(j.memory, CHI, date(2027, 1, 5), date(2027, 1, 5))
+    assert "not_happening" not in next(i for i in after if i["title"] == "Developer Standup")
+
+
+def test_unknown_calendar_says_which_exist(tmp_path):
+    j, _ = make(tmp_path, [])
+    out = run(j.registry.get("add_event").run(j.context(), {"title": "x", "start": "2026-12-22T10:00", "calendar": "Wrok"}))
+    assert "Ashish, Household, Work" in out
+
+
 def test_agenda_tomorrow_includes_weekday_routine(tmp_path):
     from datetime import date
     from jarvis.routines import agenda_text
     j, _ = make(tmp_path, [])
-    j.memory.add_routine("reminder", "Daily meeting", "09:30", "mon,tue,wed,thu,fri")
+    j.memory._exec("UPDATE events SET enabled=0 WHERE kind='briefing'")
+    run(j.registry.get("set_reminder").run(j.context(), {"text": "Daily meeting", "when": "2026-11-02T09:30",
+                                                         "repeat": "weekdays"}))
     text = agenda_text(j.memory, CHI, date(2026, 11, 26), 3)
     assert text.startswith("Today, Thursday 26 November")  # "(Thanksgiving Day)" with holidays installed
     tomorrow = text[text.index("Tomorrow, Friday 27 November"):text.index("Saturday 28 November")]
-    assert '"text": "Daily meeting", "time": "9:30 AM"' in tomorrow
-    assert text.endswith("Saturday 28 November:\n  nothing scheduled")
+    assert '"type": "reminder"' in tomorrow and '"title": "Daily meeting"' in tomorrow and '"at": "9:30 AM"' in tomorrow
+    saturday = text[text.index("Saturday 28 November"):]
+    assert "Daily meeting" not in saturday
 
 
 def test_old_history_is_not_replayed(tmp_path):
@@ -261,5 +294,5 @@ def test_agenda_includes_calendar_events(tmp_path):
                all_day=True, tz="America/Chicago")
     text = agenda_text(j.memory, CHI, date(2026, 11, 26), 2)
     tomorrow = text[text.index("Tomorrow"):]
-    assert tomorrow.index('"title": "Mum\'s birthday", "all_day": true') < tomorrow.index("morning briefing") \
-        < tomorrow.index('"title": "Dentist", "start": "3:00 PM", "end": "4:00 PM"')
+    assert '"all_day": true' in tomorrow and '"start": "3:00 PM", "end": "4:00 PM"' in tomorrow
+    assert tomorrow.index("Mum's birthday") < tomorrow.index("morning briefing") < tomorrow.index("Dentist")

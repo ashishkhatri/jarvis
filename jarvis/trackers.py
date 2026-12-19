@@ -75,8 +75,8 @@ def ensure_schema(memory) -> None:
         if "next_override" not in cols:  # set_next_due: the user's own "next one is at..." (UTC)
             memory._db.execute("ALTER TABLE trackers ADD COLUMN next_override TEXT")
         # Was "...: the next one is allowed now", which reads wrongly in a list ("allowed now at 12:47 AM").
-        memory._db.execute("UPDATE reminders SET text=substr(text, 1, length(text) - 4) "
-                           "WHERE status='pending' AND text LIKE '%: the next one is allowed now'")
+        memory._db.execute("UPDATE events SET title=substr(title, 1, length(title) - 4) "
+                           "WHERE kind='reminder' AND title LIKE '%: the next one is allowed now'")
         memory._db.commit()
     _migrate_medications(memory)
 

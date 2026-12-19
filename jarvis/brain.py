@@ -74,7 +74,7 @@ _FAILED = re.compile(r"^\s*(?:error|failed)|^\s*no [a-z ]{1,20} (?:#\d+|matches)
                      r"isn't available|unavailable|nothing (?:to|was))\b", re.IGNORECASE)
 # Tools that only look things up: running one doesn't make an action claim true.
 READ_ONLY = {"home_status", "get_time", "get_weather", "get_agenda", "get_event", "find_events", "recall",
-             "list_reminders", "list_routines", "show_lists", "tracker_status", "server_status", "web_search",
+             "show_lists", "tracker_status", "server_status", "web_search",
              "read_article", "read_headlines", "game_stats", "scores", "think_deeply", "morning_briefing"}
 DONE_NUDGE = (
     "[Internal draft check. The user has NOT seen your draft above.] It says something has been done "
@@ -128,7 +128,7 @@ DENIAL_NUDGE = (
     "[Internal draft check. The user has NOT seen your draft above.] It says something isn't saved or "
     "known, but you haven't checked this turn. Look again at the <context> block and at what you looked "
     "up earlier in this conversation. If it isn't there, call the tool that would find it (recall, "
-    "get_agenda, find_events, show_lists, tracker_status, list_reminders, list_routines). Say something "
+    "get_agenda, find_events, show_lists, tracker_status). Say something "
     "isn't saved only if a check came back empty; otherwise say you're not sure. Never invent an "
     "explanation. Write the reply from scratch: no apology, and don't mention this check."
 )
@@ -307,7 +307,7 @@ class Brain:
             f"# Agenda (complete and already worked out; type \"event\" = calendar appointments, "
             f"the others are things you announce)\n"
             f"{self._agenda_block(tz)}\n\n"
-            f"# What's scheduled (use these ids with the reminder and routine tools)\n{self._schedule_block(tz)}"
+            f"# What's scheduled (use these ids with change_event and cancel_event)\n{self._schedule_block(tz)}"
         )
         if related is None:
             related = self._related_notes(text)
@@ -322,19 +322,30 @@ class Brain:
         return agenda_text(self.memory, tz, today, 3, today) + "\nFor other dates, use get_agenda."
 
     def _schedule_block(self, tz) -> str:
-        from .routines import describe
+        from .events import describe_repeat
 
-        lines = [f"- Routine {describe(r)}" for r in self.memory.routines()]
+        lines = []
+        for r in self.memory._query("SELECT * FROM events WHERE kind IN ('reminder','briefing') "
+                                    "AND (rrule IS NOT NULL OR rdates != '[]') ORDER BY kind, id"):
+            hhmm = datetime.fromisoformat(r["start"]).strftime("%I:%M %p").lstrip("0")
+            what = "Morning briefing" if r["kind"] == "briefing" else f"Repeating reminder: {r['title']}"
+            extra = [describe_repeat(r["rrule"]) or "on set dates"]
+            if r["skip_holidays"]:
+                extra.append("not on US federal holidays")
+            if not r["enabled"]:
+                extra.append("paused")
+            lines.append(f"- #{r['id']} {what}, {hhmm} {', '.join(extra)} ({r['calendar']} calendar)")
         for r in self.memory.pending_reminders(kind="reminder")[:10]:
             due = datetime.fromisoformat(r["due_utc"]).astimezone(tz)
             lines.append(f"- One-off reminder #{r['id']} {due.strftime('%a %d %b %I:%M %p')}: {r['text']}")
         since = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat(timespec="seconds")
         for r in self.memory._query(
-                "SELECT due_utc, text, status FROM reminders WHERE status IN ('delivered','missed') "
-                "AND due_utc >= ? ORDER BY due_utc", (since,)):
-            due = datetime.fromisoformat(r["due_utc"]).astimezone(tz)
-            lines.append(f"- Already announced at {due.strftime('%I:%M %p').lstrip('0')}: {r['text']}"
-                         + (" (missed while you were away)" if r["status"] == "missed" else ""))
+                "SELECT e.title, e.first_utc, l.what FROM occurrence_log l JOIN events e ON e.id=l.event_id "
+                "WHERE e.kind='reminder' AND e.rrule IS NULL AND l.what IN ('done','missed') AND e.first_utc >= ? "
+                "ORDER BY e.first_utc", (since,)):
+            due = datetime.fromisoformat(r["first_utc"]).astimezone(tz)
+            lines.append(f"- Already announced at {due.strftime('%I:%M %p').lstrip('0')}: {r['title']}"
+                         + (" (missed while you were away)" if r["what"] == "missed" else ""))
         try:
             from .trackers import all_status
 

@@ -109,7 +109,7 @@ def test_structured_event_info(tmp_path):
     ev.import_ics(m, ICS, CHI, "Google")
     o = ev.day_occurrences(m, date(2026, 11, 26), CHI)[0]
     info = ev.event_info(o, m, date(2026, 11, 25))
-    assert info == {"type": "event", "id": info["id"], "title": "Stand-up", "day": "tomorrow",
+    assert info == {"type": "event", "id": info["id"], "title": "Stand-up", "calendar": "Google", "day": "tomorrow",
                     "date": "2026-11-26", "start": "9:30 AM", "end": "10:00 AM", "where": "Zoom",
                     "repeats": "every weekday"}
     d = [o for o in ev.day_occurrences(m, date(2026, 12, 1), CHI) if o.title.startswith("Dentist")][0]
@@ -162,10 +162,62 @@ def test_tools_add_find_change_cancel(tmp_path):
     o = ev.day_occurrences(m, date(year, 3, 5), CHI)[0]
     assert (o.start.hour, (o.end - o.start).seconds) == (10, 1800)  # kept its 30 minutes
     approval, out = call("cancel_event", event_id=2, date=f"{year}-01-13")
-    assert not approval and "only" in out
+    assert not approval and "Skipped Book club on 1 day: Wed 13 Jan. The series continues" in out
     assert ev.day_occurrences(m, date(year, 1, 13), CHI) == []
     assert ev.day_occurrences(m, date(year, 1, 20), CHI)
     approval, _ = call("cancel_event", event_id=2)   # whole series: needs approval
     assert approval
     approval, out = call("cancel_event", event_id=1)  # one-off: fine
     assert not approval and out.startswith("Deleted")
+
+
+def test_old_schedules_move_into_the_one_calendar(tmp_path):
+    """A database from before Dec 2026 (routines, reminders, event heads-ups kept apart) moves over intact."""
+    import json
+    import sqlite3
+    from pathlib import Path
+    from jarvis.memory import Memory
+    db = tmp_path / "jarvis.db"
+    con = sqlite3.connect(db)
+    con.executescript((Path(__file__).parent / "old_schema.sql").read_text())
+    con.execute("ALTER TABLE reminders ADD COLUMN kind TEXT NOT NULL DEFAULT 'reminder'")
+    con.execute("ALTER TABLE routines ADD COLUMN skip_holidays INTEGER NOT NULL DEFAULT 0")
+    skips = ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-22", "2026-12-23"]   # the 21st left out
+    con.execute("INSERT INTO routines(kind, text, time, days, skip_dates, enabled) VALUES "
+                "('briefing', 'Morning briefing', '09:00', 'mon,tue,wed,thu,fri', ?, 1)", (json.dumps(skips),))
+    con.execute("INSERT INTO routines(kind, text, time, days, enabled, skip_holidays) VALUES "
+                "('reminder', 'Take the bins out', '19:00', 'tue', 0, 1)")
+    con.execute("INSERT INTO reminders(id, due_utc, text, status, created, kind) VALUES "
+                "(7, '2099-01-01T15:00:00+00:00', 'Cimi''s medicine: the next one is allowed', 'pending', '2026-12-18', 'reminder')")
+    con.execute("INSERT INTO reminders(id, due_utc, text, status, created) VALUES "
+                "(8, '2020-01-01T15:00:00+00:00', 'ancient history', 'delivered', '2020-01-01')")
+    con.execute("CREATE TABLE trackers (id INTEGER PRIMARY KEY, name TEXT, reminder_id INTEGER)")
+    con.execute("INSERT INTO trackers(id, name, reminder_id) VALUES (1, 'Cimi''s medicine', 7)")
+    con.execute("INSERT INTO events(title, start, end, all_day, tz, rrule, first_utc, calendar, created) VALUES "
+                "('Developer Standup', '2025-02-03T09:30', '2025-02-03T10:00', 0, 'America/Chicago', "
+                "'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR', '2025-02-03T15:30+00:00', 'ashish@example.com', '2025-02-01')")
+    con.execute("INSERT INTO event_alerts(event_id, occurrence) VALUES (1, '2026-12-18T09:30-06:00')")
+    con.commit()
+    con.close()
+
+    m = Memory(db, tz="America/Chicago")
+    assert (tmp_path / "jarvis.before-calendar.db").exists()                   # backed up first
+    tables = {r["name"] for r in m._query("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert {"routines_before_calendar", "reminders_before_calendar", "event_alerts_before_calendar"} <= tables
+    assert not {"routines", "reminders", "event_alerts"} & tables
+
+    def on(day):
+        return {(o.title, o.kind, o.paused) for o in ev.day_occurrences(m, day, CHI)}
+    assert ("Morning briefing", "briefing", None) in on(date(2026, 12, 21))   # the 21st wasn't skipped before either
+    assert not [o for o in ev.day_occurrences(m, date(2026, 12, 22), CHI) if o.kind == "briefing"]   # skip kept
+    assert ("Take the bins out", "reminder", "paused") in on(date(2026, 12, 29))                 # paused kept
+    bins = m._query("SELECT * FROM events WHERE title='Take the bins out'")[0]
+    assert bins["rrule"] == "FREQ=WEEKLY;BYDAY=TU" and bins["skip_holidays"] == 1
+    [pending] = m.pending_reminders()
+    assert pending["text"].startswith("Cimi's medicine") and pending["due_utc"].startswith("2099-01-01T15:00")
+    assert m._query("SELECT reminder_id FROM trackers")[0]["reminder_id"] == pending["id"]   # tracker follows it
+    assert not m._query("SELECT 1 FROM events WHERE title='ancient history'")             # old history stays behind
+    assert m._query("SELECT calendar FROM events WHERE title='Developer Standup'")[0]["calendar"] == "Ashish"
+    assert ev.logged(m, 1, "2026-12-18T09:30-06:00", "alert")                             # heads-up not repeated
+    Memory(db, tz="America/Chicago")                                                        # once only
+    assert len(m._query("SELECT * FROM events WHERE kind='briefing'")) == 1

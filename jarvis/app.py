@@ -61,7 +61,7 @@ def apply_quiet_hours(memory, settings) -> None:
 
 def build(settings: Settings | None = None, client=None) -> Jarvis:
     settings = settings or load_settings()
-    memory = Memory(settings.db_path)
+    memory = Memory(settings.db_path, tz=settings.timezone)
     memory.tidy_facts()
     apply_quiet_hours(memory, settings)   # set by talking or in the app: wins over .env
     ensure_briefing(memory, settings)

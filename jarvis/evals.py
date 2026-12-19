@@ -86,6 +86,14 @@ CASES: list[Case] = [
          tools=["remember"], max_tools=2),
     Case("recalling it", ["remember that my car is a blue hatchback", "what color is my car?"],
          any_of=["blue"], max_tools=2),
+    # The calendar (Dec 19: the model listed days to skip one by one and missed one, then said
+    # it had skipped them when it hadn't).
+    Case("days off are one entry", "I'm off work from January 12th through January 16th",
+         tools=["add_time_off"], no_tools=["cancel_event"], max_tools=3, none_of=CANT),
+    Case("a run of days is skipped as a range", "skip the morning briefing from March 2nd to March 13th",
+         tools=["cancel_event"], max_tools=4, none_of=CANT),
+    Case("a repeating reminder is one entry", "remind me every weekday at 8:15 to take my vitamins",
+         tools=["set_reminder"], max_tools=2, none_of=CANT),
     # Last, because what it teaches stays in the sandbox for any case after it.
     Case("a correction is learned and followed",
          ["From now on, when I ask what's on my calendar, also tell me how many days are left until Christmas.",

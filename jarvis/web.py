@@ -52,10 +52,8 @@ _ACTION_LABELS = {
     "delete_tracker": "Deleted a tracker", "merge_trackers": "Merged trackers", "tracker_status": "Checked a tracker",
     "add_to_list": "Added to a list", "check_off": "Ticked off", "remove_from_list": "Removed from a list",
     "show_lists": "Checked lists", "read_email": "Checked email", "delete_list": "Deleted a list",
-    "set_reminder": "Set a reminder", "cancel_reminder": "Cancelled a reminder", "change_reminder": "Changed a reminder",
-    "schedule_followup": "Scheduled a follow-up", "add_recurring_reminder": "Set a repeating reminder",
-    "change_routine": "Changed a repeating reminder", "delete_routine": "Deleted a repeating reminder",
-    "routine_exception": "Skipped a date", "list_reminders": "Checked reminders", "list_routines": "Checked routines",
+    "set_reminder": "Set a reminder", "add_time_off": "Added time off", "add_calendar": "Added a calendar",
+    "schedule_followup": "Scheduled a follow-up",
     "set_home_location": "Saved your location", "set_pronunciation": "Learned a spelling",
     "add_event": "Added to the calendar", "change_event": "Changed an event", "cancel_event": "Cancelled an event",
     "find_events": "Checked the calendar", "get_event": "Checked an event", "get_agenda": "Checked the agenda",
@@ -254,7 +252,13 @@ class WebService:
             d = date.fromordinal(first.toordinal() + i)
             out.append({"date": d.isoformat(), "heading": day_heading(d, today),
                         "items": agenda(self.m, self.tz, d, today)})
-        return {"start": first.isoformat(), "days": out, "approvals": len(self.m.pending_approvals())}
+        return {"start": first.isoformat(), "days": out, "approvals": len(self.m.pending_approvals()),
+                "calendars": [c["name"] for c in self.calendars()]}
+
+    def calendars(self) -> list:
+        from .events import calendars
+
+        return [dict(c) for c in calendars(self.m)]
 
     def next_up(self) -> dict:
         """The next timed thing today or in the next two days, for the phone widget."""
@@ -265,10 +269,11 @@ class WebService:
         for i in range(3):
             d = date.fromordinal(today.toordinal() + i)
             for hhmm, item in timed_agenda(self.m, self.tz, d, today):
-                if not hhmm or item.get("type") == "morning briefing" or (i == 0 and hhmm <= now.strftime("%H:%M")):
+                if (not hhmm or item.get("type") in ("morning briefing", "time off") or item.get("not_happening")
+                        or (i == 0 and hhmm <= now.strftime("%H:%M"))):
                     continue
-                what = item.get("title") or item.get("text") or item.get("type", "")
-                when = item.get("start") or item.get("time") or hhmm
+                what = item.get("title") or item.get("type", "")
+                when = item.get("start") or item.get("at") or hhmm
                 day = "" if i == 0 else day_heading(d, today).split(",")[0] + " "
                 return {"what": what, "when": f"{day}{when}", "kind": item.get("type", "")}
         return {"what": "", "when": "", "kind": ""}
@@ -288,24 +293,35 @@ class WebService:
                            ("monthly", "FREQ=MONTHLY"), ("yearly", "FREQ=YEARLY")):
             if repeat.upper() == rule:
                 repeat = name
-        return {"id": row["id"], "title": row["title"], "all_day": all_day,
+        if not all_day and row["tz"] != self.j.settings.timezone:   # shown in the user's own zone
+            start = start.replace(tzinfo=ZoneInfo(row["tz"])).astimezone(self.tz).replace(tzinfo=None)
+            end = end.replace(tzinfo=ZoneInfo(row["tz"])).astimezone(self.tz).replace(tzinfo=None)
+        return {"id": row["id"], "title": row["title"], "all_day": all_day, "kind": row["kind"],
                 "date": start.date().isoformat(), "end_date": end.date().isoformat(),
                 "start": "" if all_day else start.strftime("%H:%M"), "end": "" if all_day else end.strftime("%H:%M"),
                 "location": row["location"], "notes": row["notes"], "repeat": repeat,
                 "repeat_text": describe_repeat(row["rrule"]) or "", "alert_minutes": row["alert_minutes"],
-                "calendar": row["calendar"]}
+                "calendar": row["calendar"], "paused": not row["enabled"],
+                "skip_holidays": bool(row["skip_holidays"])}
 
     def save_event(self, data: dict, event_id: int | None = None) -> dict:
-        from .events import _repeat_rule, get_event, save_event
+        """Add or change any calendar entry: an event, a reminder, the briefing, time off."""
+        from .events import KINDS, _repeat_rule, calendar_named, get_event, save_event
 
-        title = (data.get("title") or "").strip()
-        need(title, "Give the event a title.")
+        old = get_event(self.m, event_id) if event_id else None
+        if event_id:
+            need(old, "No such entry.", 404)
+        kind = old["kind"] if old else (data.get("kind") or "event")
+        need(kind in KINDS, "Unknown kind of entry.")
+        title = (data.get("title") or "").strip() or ("Morning briefing" if kind == "briefing" else "")
+        need(title, "What should it say?")
         try:
             day = date.fromisoformat(data["date"])
             end_day = date.fromisoformat(data.get("end_date") or data["date"])
         except (KeyError, ValueError):
             raise ApiError(400, "Pick a date.") from None
-        all_day = bool(data.get("all_day"))
+        all_day = kind == "time_off" or (kind == "event" and bool(data.get("all_day")))
+        moment = kind in ("reminder", "followup", "briefing")   # said at a time: no end
         if all_day:
             need(end_day >= day, "The end date must be on or after the start date.")
             start = datetime.combine(day, datetime.min.time())
@@ -313,33 +329,38 @@ class WebService:
         else:
             try:
                 start = datetime.combine(day, datetime.strptime(data.get("start") or "", "%H:%M").time())
-                end = (datetime.combine(end_day, datetime.strptime(data["end"], "%H:%M").time())
-                       if data.get("end") else start + timedelta(hours=1))
+                end = start if moment else (
+                    datetime.combine(end_day, datetime.strptime(data["end"], "%H:%M").time())
+                    if data.get("end") else start + timedelta(hours=1))
             except (KeyError, ValueError):
                 raise ApiError(400, "Times look like 09:30.") from None
-            need(end > start, "The end must be after the start.")
+            need(moment or end > start, "The end must be after the start.")
         try:
-            rule = _repeat_rule(data.get("repeat") or None)
+            rule = _repeat_rule(data.get("repeat") or None) if kind != "time_off" else None
+            calendar = calendar_named(self.m, data.get("calendar") or (old["calendar"] if old else None))
         except ValueError as exc:
             raise ApiError(400, str(exc)) from None
         alert = data.get("alert_minutes")
         alert = None if alert in (None, "", "default") else int(alert)
-        old = get_event(self.m, event_id) if event_id else None
-        if event_id:
-            need(old, "No such event.", 404)
+        if old and old["tz"] != self.j.settings.timezone and not all_day:   # edited in the user's zone
+            start = start.replace(tzinfo=self.tz).astimezone(ZoneInfo(old["tz"])).replace(tzinfo=None)
+            end = end.replace(tzinfo=self.tz).astimezone(ZoneInfo(old["tz"])).replace(tzinfo=None)
         new_id = save_event(
             self.m, title=title, start=start, end=end, all_day=all_day,
             tz=old["tz"] if old else self.j.settings.timezone, location=data.get("location") or "",
             notes=data.get("notes") or "", rrule=rule,
             exdates=json.loads(old["exdates"]) if (old and rule and rule == old["rrule"]) else [],
-            alert_minutes=alert, calendar=old["calendar"] if old else "Jarvis",
-            uid=old["uid"] if old else None, event_id=event_id)
+            rdates=json.loads(old["rdates"]) if (old and rule == old["rrule"]) else [],
+            alert_minutes=alert, calendar=calendar, uid=old["uid"] if old else None, event_id=event_id,
+            kind=kind, skip_holidays=bool(data.get("skip_holidays")), enabled=not data.get("paused"))
         return self.event(new_id)
 
     def delete_event(self, event_id: int) -> None:
         from .events import delete_event, get_event
 
-        need(get_event(self.m, event_id), "No such event.", 404)
+        row = get_event(self.m, event_id)
+        need(row, "No such entry.", 404)
+        need(row["kind"] != "briefing", "The morning briefing can be paused but not deleted.")
         delete_event(self.m, event_id)
 
     def skip_event_day(self, event_id: int, day: str) -> None:
@@ -535,86 +556,6 @@ class WebService:
         except ValueError:
             raise ApiError(400, "Pick a date and time.") from None
         return (dt if dt.tzinfo else dt.replace(tzinfo=self.tz)).astimezone(UTC).isoformat(timespec="seconds")
-
-    def reminders(self) -> dict:
-        from .routines import days_text, describe
-
-        ones = [{"id": r["id"], "text": r["text"], "when": self._local_iso(r["due_utc"]), "kind": r["kind"]}
-                for r in self.m.pending_reminders(kind=None)]
-        routines = []
-        for r in self.m.routines():
-            routines.append({"id": r["id"], "kind": r["kind"], "text": r["text"], "time": r["time"],
-                             "days": r["days"], "days_text": days_text(r["days"]), "enabled": bool(r["enabled"]),
-                             "skip_holidays": bool(r["skip_holidays"]), "skip_dates": json.loads(r["skip_dates"]),
-                             "extra_dates": json.loads(r["extra_dates"]), "description": describe(r)})
-        return {"reminders": ones, "routines": routines}
-
-    def add_reminder(self, data: dict) -> None:
-        text = (data.get("text") or "").strip()
-        need(text, "What should the reminder say?")
-        due = self._utc_from_local(data.get("when") or "")
-        need(datetime.fromisoformat(due) > datetime.now(UTC), "That time has already passed.")
-        from .intents import to_you
-
-        self.m.add_reminder(due, to_you(text))
-
-    def update_reminder(self, reminder_id: int, data: dict) -> None:
-        row = self.m.get_reminder(reminder_id)
-        need(row is not None and row["status"] == "pending", "No such reminder.", 404)
-        self.m.update_reminder(reminder_id, text=data.get("text") or None,
-                               due_utc=self._utc_from_local(data["when"]) if data.get("when") else None)
-
-    def delete_reminder(self, reminder_id: int) -> None:
-        need(self.m.set_reminder_status(reminder_id, "cancelled"), "No such reminder.", 404)
-
-    def _routine_fields(self, data: dict) -> dict:
-        from .routines import normalise_days, parse_hhmm
-
-        fields = {}
-        if "time" in data:
-            try:
-                parse_hhmm(data["time"])
-            except (ValueError, TypeError):
-                raise ApiError(400, "Times look like 07:30.") from None
-            fields["time"] = data["time"]
-        if "days" in data:
-            try:
-                fields["days"] = normalise_days(data["days"])
-            except ValueError as exc:
-                raise ApiError(400, str(exc)) from None
-            need(fields["days"], "Pick at least one day.")
-        for key in ("enabled", "skip_holidays"):
-            if key in data:
-                fields[key] = int(bool(data[key]))
-        if "text" in data:
-            fields["text"] = (data["text"] or "").strip()
-        for key in ("skip_dates", "extra_dates"):
-            if key in data:
-                fields[key] = json.dumps(sorted({date.fromisoformat(d).isoformat() for d in data[key]}))
-        return fields
-
-    def add_routine(self, data: dict) -> None:
-        f = self._routine_fields({"time": data.get("time", ""), "days": data.get("days", ""),
-                                  "text": data.get("text", "")})
-        need(f.get("text"), "What should he remind you about?")
-        rid = self.m.add_routine("reminder", f["text"], f["time"], f["days"])
-        if data.get("skip_holidays"):
-            self.m.update_routine(rid, skip_holidays=1)
-
-    def update_routine(self, routine_id: int, data: dict) -> None:
-        row = self.m.get_routine(routine_id)
-        need(row, "No such routine.", 404)
-        fields = self._routine_fields(data)
-        if row["kind"] == "briefing":
-            fields.pop("text", None)
-        if fields:
-            self.m.update_routine(routine_id, **fields)
-
-    def delete_routine(self, routine_id: int) -> None:
-        row = self.m.get_routine(routine_id)
-        need(row, "No such routine.", 404)
-        need(row["kind"] != "briefing", "The morning briefing can be paused but not deleted.")
-        self.m.delete_routine(routine_id)
 
     # trackers -----------------------------------------------------------------------
     def trackers(self) -> list[dict]:
@@ -997,6 +938,9 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
         return Response(path.read_bytes(), media_type="application/octet-stream")
 
     # calendar
+    async def calendars_list(req, p):
+        return svc.calendars()
+
     async def agenda(req, p):
         return svc.agenda(req.query_params.get("start"), int(req.query_params.get("days", 7)))
 
@@ -1016,9 +960,6 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
         svc.skip_event_day(p["id"], (await body(req))["date"])
 
     # reminders, routines
-    async def reminders(req, p):
-        return svc.reminders()
-
     async def sources_list(req, p):
         return svc.sources()
 
@@ -1085,25 +1026,6 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
     async def promise_delete(req, p):
         svc.delete_promise(p["id"])
 
-    async def reminder_create(req, p):
-        svc.add_reminder(await body(req))
-
-    async def reminder_update(req, p):
-        svc.update_reminder(p["id"], await body(req))
-
-    async def reminder_delete(req, p):
-        svc.delete_reminder(p["id"])
-
-    async def routine_create(req, p):
-        svc.add_routine(await body(req))
-
-    async def routine_update(req, p):
-        svc.update_routine(p["id"], await body(req))
-
-    async def routine_delete(req, p):
-        svc.delete_routine(p["id"])
-
-    # trackers
     async def trackers(req, p):
         return svc.trackers()
 
@@ -1313,6 +1235,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
         Route("/api/logout", E(logout, public=True), methods=["POST"]),
         Route("/api/me", E(me)),
         Route("/api/agenda", E(agenda)),
+        Route("/api/calendars", E(calendars_list)),
         Route("/api/phone", E(phone)),
         Route("/api/quiet-hours", E(quiet_hours), methods=["GET", "POST"]),
         Route("/api/phone/next", E(phone_next)),
@@ -1345,13 +1268,6 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
         Route("/api/promises/{id:int}", E(promise_delete), methods=["DELETE"]),
         Route("/api/promises/{id:int}/done", E(promise_done), methods=["POST"]),
         Route("/api/promises/{id:int}/drop", E(promise_drop), methods=["POST"]),
-        Route("/api/reminders", E(reminders), methods=["GET"]),
-        Route("/api/reminders", E(reminder_create), methods=["POST"]),
-        Route("/api/reminders/{id:int}", E(reminder_update), methods=["PUT"]),
-        Route("/api/reminders/{id:int}", E(reminder_delete), methods=["DELETE"]),
-        Route("/api/routines", E(routine_create), methods=["POST"]),
-        Route("/api/routines/{id:int}", E(routine_update), methods=["PUT"]),
-        Route("/api/routines/{id:int}", E(routine_delete), methods=["DELETE"]),
         Route("/api/trackers", E(trackers), methods=["GET"]),
         Route("/api/trackers", E(tracker_create), methods=["POST"]),
         Route("/api/trackers/{id:int}", E(tracker_update), methods=["PUT"]),

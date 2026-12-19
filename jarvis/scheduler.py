@@ -19,7 +19,7 @@ from datetime import datetime, time, timedelta, timezone
 from typing import Awaitable, Callable
 from zoneinfo import ZoneInfo
 
-from .routines import parse_days, parse_hhmm, runs_on
+from .routines import parse_days
 
 def briefing_request(memory, now_utc, tz) -> str:
     """What to ask the model for the morning briefing, whether it's the scheduled one or asked for.
@@ -198,21 +198,23 @@ class Scheduler:
 
     async def _event_alerts(self) -> None:
         """Speak a heads-up before calendar events (per-event alert, else EVENT_ALERT_MINUTES)."""
-        from .events import occurrences, short_location
+        from .events import log_occurrence, logged, occurrences, short_location
 
         mem = self.j.memory
         default = self.j.settings.event_alert_minutes
-        biggest = max(default, mem._query("SELECT MAX(alert_minutes) AS m FROM events")[0]["m"] or 0)
+        biggest = max(default, mem._query("SELECT MAX(alert_minutes) AS m FROM events WHERE kind='event'")[0]["m"] or 0)
         local = self.now_local()
-        for o in occurrences(mem, local, local + timedelta(minutes=biggest + 1), self.tz):
+        for o in occurrences(mem, local, local + timedelta(minutes=biggest + 1), self.tz, kinds=("event",)):
+            if o.paused:
+                continue
             minutes = o.alert_minutes if o.alert_minutes is not None else (None if o.all_day else default)
             if minutes is None or minutes < 0 or (minutes == 0 and o.alert_minutes is None):
                 continue
             if not (o.start - timedelta(minutes=minutes) <= local < o.start):
                 continue
-            if mem._query("SELECT 1 FROM event_alerts WHERE event_id=? AND occurrence=?", (o.event_id, o.key)):
+            if logged(mem, o.event_id, o.key, "alert"):
                 continue
-            mem._exec("INSERT INTO event_alerts(event_id, occurrence) VALUES (?, ?)", (o.event_id, o.key))
+            log_occurrence(mem, o.event_id, o.key, "alert")
             await self._say(self._alert_text(o, local, short_location))
 
     def _alert_text(self, o, local, short_location) -> str:
@@ -242,21 +244,23 @@ class Scheduler:
             await self.announce(reply)
 
     async def _run_routines(self) -> None:
+        """Repeating reminders and the morning briefing whose time today has come."""
+        from .events import log_occurrence, logged, occurrences
+
         local = self.now_local()
-        today = local.date()
-        for r in self.j.memory.routines(enabled_only=True):
-            if r["last_run"] == today.isoformat() or not runs_on(r, today):
+        start = datetime.combine(local.date(), time(), self.tz)
+        for o in occurrences(self.j.memory, start, local + timedelta(minutes=1), self.tz,
+                             kinds=("reminder", "briefing")):
+            if not o.repeating or o.paused or o.start > local or logged(self.j.memory, o.event_id, o.key):
                 continue
-            due = datetime.combine(today, parse_hhmm(r["time"]), self.tz)
-            if local < due:
+            late = local - o.start > ROUTINE_GRACE   # Jarvis was off at the time
+            log_occurrence(self.j.memory, o.event_id, o.key, "missed" if late else "done")
+            if late:
                 continue
-            self.j.memory.update_routine(r["id"], last_run=today.isoformat())
-            if local - due > ROUTINE_GRACE:  # Jarvis was off at the time
-                continue
-            if r["kind"] == "briefing":
+            if o.kind == "briefing":
                 await self.briefing()
             else:
-                await self._say(f"Pardon the interruption, {self.j.settings.user_name}. A reminder: {r['text']}.")
+                await self._say(f"Pardon the interruption, {self.j.settings.user_name}. A reminder: {o.title}.")
 
     async def briefing(self) -> None:
         b = self.j.brain.briefing

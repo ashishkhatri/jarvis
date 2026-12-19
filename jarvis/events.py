@@ -1,9 +1,20 @@
-"""The calendar. Jarvis is the calendar of record: events live in his database.
+"""The calendar: the one store for everything on a schedule. Jarvis is the calendar of record.
 
-- Events have a start and end in local wall time plus a time zone, so a 9:00 weekly
-  meeting stays at 9:00 across daylight-saving changes.
-- Repeating events use the iCalendar RRULE format (the same as Google, Apple, Outlook),
-  expanded with python-dateutil. Skipped occurrences are kept in `exdates`.
+Every scheduled thing is an entry in the `events` table, with a kind:
+- event:     an appointment, meeting, birthday...
+- reminder:  something Jarvis says at a time (one-off or repeating)
+- followup:  Jarvis's own check-in about something you mentioned
+- briefing:  the morning briefing
+- time_off:  days off; entries on calendars that pause for time off don't happen then
+
+Each entry belongs to a calendar (see `calendars`: e.g. Ashish, Work, Household).
+
+- Start and end are local wall time plus a time zone, so a 9:00 weekly meeting stays at 9:00
+  across daylight-saving changes.
+- Repeats use the iCalendar format (RRULE, plus skipped dates `exdates` and added dates
+  `rdates`), the same as Google, Apple and Outlook, expanded with python-dateutil.
+- What has happened to an occurrence (reminder said, heads-up given, missed) is kept in
+  `occurrence_log`, so nothing is said twice.
 - Google (or any) calendars come in once via an .ics export (import_ics below).
 """
 
@@ -19,11 +30,15 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from dateutil.rrule import rrulestr
+from dateutil.rrule import rruleset, rrulestr
 
 log = logging.getLogger(__name__)
 UTC = timezone.utc
 FMT_TIMED = "%Y-%m-%dT%H:%M"
+
+
+KINDS = ("event", "reminder", "followup", "briefing", "time_off")
+DEFAULT_CALENDAR = "Ashish"
 
 
 @dataclass
@@ -36,6 +51,9 @@ class Occurrence:
     location: str
     repeating: bool
     alert_minutes: int | None
+    kind: str = "event"
+    calendar: str = DEFAULT_CALENDAR
+    paused: str | None = None   # why it isn't happening: "time off", "a holiday", "paused"
 
     @property
     def key(self) -> str:
@@ -62,45 +80,75 @@ def _rule(rrule: str, dtstart: datetime):
     return rrulestr("RRULE:" + rrule, dtstart=dtstart)
 
 
+def _starts(rrule: str | None, rdates: list[str], dtstart: datetime, all_day: bool):
+    """The repeat as one dateutil set: the rule plus any added dates."""
+    rs = rruleset()
+    if rrule:
+        rs.rrule(_rule(rrule, dtstart))
+    for d in rdates:
+        rs.rdate(_parse_local(d, all_day))
+    return rs
+
+
 def _span(start: datetime, end: datetime, rrule: str | None, exdates: list[str], tz: ZoneInfo,
-          all_day: bool) -> tuple[str, str | None]:
+          all_day: bool, rdates: list[str] | None = None) -> tuple[str, str | None]:
     """(first_utc, last_utc) for range queries. last_utc None = repeats forever."""
-    first = _aware(start, tz).astimezone(UTC).isoformat(timespec="minutes")
+    rdates = [_parse_local(d, all_day) for d in rdates or []]
+    first_local = min([start] + rdates)
+    first = _aware(first_local, tz).astimezone(UTC).isoformat(timespec="minutes")
     if not rrule:
-        return first, _aware(end, tz).astimezone(UTC).isoformat(timespec="minutes")
-    rule = _rule(rrule, start)
+        last = max([start] + rdates)
+        return first, _aware(last + (end - start), tz).astimezone(UTC).isoformat(timespec="minutes")
     if "UNTIL=" not in rrule.upper() and "COUNT=" not in rrule.upper():
         return first, None
     last = None
-    for last in rule:  # finite rule: walk to the end
+    for last in _rule(rrule, start):  # finite rule: walk to the end
         pass
-    last = last or start
+    last = max([last or start] + rdates)
     return first, _aware(last + (end - start), tz).astimezone(UTC).isoformat(timespec="minutes")
 
 
 def save_event(memory, *, title: str, start: datetime, end: datetime, all_day: bool, tz: str,
                location: str = "", notes: str = "", rrule: str | None = None,
                exdates: list[str] | None = None, alert_minutes: int | None = None,
-               calendar: str = "Jarvis", uid: str | None = None, event_id: int | None = None) -> int:
-    """Insert (or, with event_id, replace) an event. start/end are naive local times in tz."""
+               calendar: str = DEFAULT_CALENDAR, uid: str | None = None, event_id: int | None = None,
+               kind: str = "event", rdates: list[str] | None = None, skip_holidays: bool = False,
+               enabled: bool = True) -> int:
+    """Insert (or, with event_id, replace) an entry. start/end are naive local times in tz."""
+    if kind not in KINDS:
+        raise ValueError(f"Unknown kind {kind!r}.")
     zone = ZoneInfo(tz)
-    exdates = exdates or []
-    first, last = _span(start, end, rrule, exdates, zone, all_day)
+    exdates, rdates = exdates or [], rdates or []
+    first, last = _span(start, end, rrule, exdates, zone, all_day, rdates)
     row = (title, _fmt_local(start, all_day), _fmt_local(end, all_day), int(all_day), tz, location or "",
            notes or "", rrule or None, json.dumps(sorted(set(exdates))), alert_minutes, first, last,
-           calendar, uid)
+           calendar, uid, kind, json.dumps(sorted(set(rdates))), int(bool(skip_holidays)), int(bool(enabled)))
     if event_id is None:
         cur = memory._exec(
             """INSERT INTO events(title, start, end, all_day, tz, location, notes, rrule, exdates,
-               alert_minutes, first_utc, last_utc, calendar, uid, created)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               alert_minutes, first_utc, last_utc, calendar, uid, kind, rdates, skip_holidays, enabled, created)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             row + (datetime.now(UTC).isoformat(timespec="seconds"),))
         return cur.lastrowid
     memory._exec(
         """UPDATE events SET title=?, start=?, end=?, all_day=?, tz=?, location=?, notes=?, rrule=?,
-           exdates=?, alert_minutes=?, first_utc=?, last_utc=?, calendar=?, uid=? WHERE id=?""",
+           exdates=?, alert_minutes=?, first_utc=?, last_utc=?, calendar=?, uid=?, kind=?, rdates=?,
+           skip_holidays=?, enabled=? WHERE id=?""",
         row + (event_id,))
     return event_id
+
+
+def resave(memory, row, **changes) -> int:
+    """Save an existing entry with some fields changed (start/end as naive local datetimes)."""
+    all_day = changes.pop("all_day", bool(row["all_day"]))
+    fields = dict(
+        title=row["title"], start=_parse_local(row["start"], bool(row["all_day"])),
+        end=_parse_local(row["end"], bool(row["all_day"])), all_day=all_day, tz=row["tz"],
+        location=row["location"], notes=row["notes"], rrule=row["rrule"], exdates=json.loads(row["exdates"]),
+        alert_minutes=row["alert_minutes"], calendar=row["calendar"], uid=row["uid"], kind=row["kind"],
+        rdates=json.loads(row["rdates"]), skip_holidays=bool(row["skip_holidays"]), enabled=bool(row["enabled"]))
+    fields.update(changes)
+    return save_event(memory, event_id=row["id"], **fields)
 
 
 def get_event(memory, event_id: int):
@@ -110,7 +158,7 @@ def get_event(memory, event_id: int):
 
 def delete_event(memory, event_id: int) -> None:
     memory._exec("DELETE FROM events WHERE id=?", (event_id,))
-    memory._exec("DELETE FROM event_alerts WHERE event_id=?", (event_id,))
+    memory._exec("DELETE FROM occurrence_log WHERE event_id=?", (event_id,))
 
 
 def skip_occurrence(memory, row, local_start: str) -> None:
@@ -119,39 +167,124 @@ def skip_occurrence(memory, row, local_start: str) -> None:
     memory._exec("UPDATE events SET exdates=? WHERE id=?", (json.dumps(sorted(ex)), row["id"]))
 
 
+# --- what happened to each occurrence --------------------------------------------
+def logged(memory, event_id: int, key: str, what: str | None = None) -> bool:
+    if what is None:
+        return bool(memory._query("SELECT 1 FROM occurrence_log WHERE event_id=? AND occurrence=?", (event_id, key)))
+    return bool(memory._query("SELECT 1 FROM occurrence_log WHERE event_id=? AND occurrence=? AND what=?",
+                              (event_id, key, what)))
+
+
+def log_occurrence(memory, event_id: int, key: str, what: str) -> None:
+    """what: 'done' (said / given), 'missed' (Jarvis was off), 'alert' (heads-up given)."""
+    memory._exec("INSERT OR IGNORE INTO occurrence_log(event_id, occurrence, what, at) VALUES (?,?,?,?)",
+                 (event_id, key, what, datetime.now(UTC).isoformat(timespec="seconds")))
+
+
+# --- calendars -------------------------------------------------------------------
+def calendars(memory) -> list:
+    return memory._query("SELECT * FROM calendars ORDER BY name")
+
+
+def calendar_named(memory, name: str | None) -> str:
+    """The stored name for a calendar the user or model named (any case); the default if none given."""
+    if not name or not name.strip():
+        return DEFAULT_CALENDAR
+    for c in calendars(memory):
+        if c["name"].lower() == name.strip().lower():
+            return c["name"]
+    raise ValueError(f"No calendar called {name!r}. Calendars: "
+                     + ", ".join(c["name"] for c in calendars(memory)) + ".")
+
+
+def add_calendar(memory, name: str, pauses_for_time_off: bool = False) -> str:
+    name = " ".join(name.split())
+    if not name:
+        raise ValueError("A calendar needs a name.")
+    memory._exec("INSERT OR IGNORE INTO calendars(name, pauses_for_time_off) VALUES (?, ?)",
+                 (name, int(pauses_for_time_off)))
+    return name
+
+
 # --- expansion -----------------------------------------------------------------
-def occurrences(memory, start: datetime, end: datetime, user_tz: ZoneInfo) -> list[Occurrence]:
-    """Every event occurrence overlapping [start, end) (aware datetimes), sorted."""
+def _holiday(day: date) -> str | None:
+    from .routines import holiday_name
+
+    return holiday_name(day)
+
+
+def _expand(r, start: datetime, end: datetime, user_tz: ZoneInfo) -> list[tuple[datetime, datetime]]:
+    """One row's occurrences overlapping [start, end), as aware (start, end) in the user's zone."""
+    all_day = bool(r["all_day"])
+    zone = ZoneInfo(r["tz"])
+    ev_start = _parse_local(r["start"], all_day)
+    length = _parse_local(r["end"], all_day) - ev_start
+    rdates = json.loads(r["rdates"] or "[]") if "rdates" in r.keys() else []
+    if r["rrule"] or rdates:
+        skip = set(json.loads(r["exdates"]))
+        lo = (start.astimezone(zone).replace(tzinfo=None) - length - timedelta(days=1))
+        hi = end.astimezone(zone).replace(tzinfo=None)
+        try:
+            starts = _starts(r["rrule"], rdates, ev_start, all_day).between(
+                max(lo, min([ev_start] + [_parse_local(d, all_day) for d in rdates]) - timedelta(seconds=1)),
+                hi, inc=True)
+        except (ValueError, TypeError) as exc:
+            log.warning("Entry #%s has a repeat rule I can't read (%s): %s", r["id"], r["rrule"], exc)
+            starts = [ev_start]
+        starts = [x for x in starts if _fmt_local(x, all_day) not in skip]
+    else:
+        starts = [ev_start]
+    out = []
+    for st in starts:
+        if all_day:  # all-day entries are dates, the same everywhere: use the user's zone
+            a, b = _aware(st, user_tz), _aware(st + length, user_tz)
+        else:
+            a, b = _aware(st, zone).astimezone(user_tz), _aware(st + length, zone).astimezone(user_tz)
+        if a < end and (b > start or (a == b and a >= start)):
+            out.append((a, b))
+    return out
+
+
+def time_off_days(memory, start: datetime, end: datetime, user_tz: ZoneInfo) -> set[date]:
+    """Days off overlapping [start, end)."""
+    s_utc = (start - timedelta(days=1)).astimezone(UTC).isoformat(timespec="minutes")
+    e_utc = (end + timedelta(days=1)).astimezone(UTC).isoformat(timespec="minutes")
+    days: set[date] = set()
+    for r in memory._query("SELECT * FROM events WHERE kind='time_off' AND enabled=1 AND first_utc < ? "
+                           "AND (last_utc IS NULL OR last_utc > ?)", (e_utc, s_utc)):
+        for a, b in _expand(r, start - timedelta(days=1), end + timedelta(days=1), user_tz):
+            d = a.date()
+            while d < b.date() or d == a.date():
+                days.add(d)
+                d += timedelta(days=1)
+    return days
+
+
+def occurrences(memory, start: datetime, end: datetime, user_tz: ZoneInfo,
+                kinds: tuple[str, ...] | None = None) -> list[Occurrence]:
+    """Every occurrence overlapping [start, end) (aware datetimes), sorted. Ones that won't happen
+    (time off, a skipped holiday, paused) are included with `paused` saying why."""
     s_utc = start.astimezone(UTC).isoformat(timespec="minutes")
     e_utc = end.astimezone(UTC).isoformat(timespec="minutes")
     rows = memory._query(
-        "SELECT * FROM events WHERE first_utc < ? AND (last_utc IS NULL OR last_utc > ?)", (e_utc, s_utc))
+        "SELECT * FROM events WHERE first_utc <= ? AND (last_utc IS NULL OR last_utc >= ?)", (e_utc, s_utc))
+    if kinds:
+        rows = [r for r in rows if r["kind"] in kinds]
+    pausing = {c["name"] for c in calendars(memory) if c["pauses_for_time_off"]}
+    off = time_off_days(memory, start, end, user_tz) if any(r["calendar"] in pausing for r in rows) else set()
     out: list[Occurrence] = []
     for r in rows:
-        all_day = bool(r["all_day"])
-        zone = ZoneInfo(r["tz"])
-        ev_start = _parse_local(r["start"], all_day)
-        length = _parse_local(r["end"], all_day) - ev_start
-        if r["rrule"]:
-            skip = set(json.loads(r["exdates"]))
-            lo = (start.astimezone(zone).replace(tzinfo=None) - length - timedelta(days=1))
-            hi = end.astimezone(zone).replace(tzinfo=None)
-            try:
-                starts = _rule(r["rrule"], ev_start).between(max(lo, ev_start - timedelta(seconds=1)), hi, inc=True)
-            except (ValueError, TypeError) as exc:
-                log.warning("Event #%s has a repeat rule I can't read (%s): %s", r["id"], r["rrule"], exc)
-                starts = [ev_start]
-            starts = [x for x in starts if _fmt_local(x, all_day) not in skip]
-        else:
-            starts = [ev_start]
-        for st in starts:
-            if all_day:  # all-day events are dates, the same everywhere: use the user's zone
-                a, b = _aware(st, user_tz), _aware(st + length, user_tz)
-            else:
-                a, b = _aware(st, zone).astimezone(user_tz), _aware(st + length, zone).astimezone(user_tz)
-            if a < end and b > start:
-                out.append(Occurrence(r["id"], r["title"], a, b, all_day, r["location"],
-                                      bool(r["rrule"]), r["alert_minutes"]))
+        for a, b in _expand(r, start, end, user_tz):
+            paused = None
+            if not r["enabled"]:
+                paused = "paused"
+            elif r["kind"] != "time_off" and r["calendar"] in pausing and a.date() in off:
+                paused = "time off"
+            elif r["skip_holidays"] and _holiday(a.date()):
+                paused = "a holiday"
+            out.append(Occurrence(r["id"], r["title"], a, b, bool(r["all_day"]), r["location"],
+                                  bool(r["rrule"] or json.loads(r["rdates"] or "[]")), r["alert_minutes"],
+                                  r["kind"], r["calendar"], paused))
     out.sort(key=lambda o: (not o.all_day, o.start, o.title))
     return out
 
@@ -253,8 +386,11 @@ def day_label(day: date, today: date | None) -> str:
 
 def event_info(o: Occurrence, memory=None, today: date | None = None, full: bool = False,
                with_day: bool = True) -> dict:
-    """One occurrence as structured fields. full=True adds the address, notes and calendar."""
-    info: dict = {"type": "event", "id": o.event_id, "title": o.title}
+    """One occurrence as structured fields. full=True adds the address, notes and alert."""
+    info: dict = {"type": TYPE_NAMES.get(o.kind, o.kind), "id": o.event_id, "title": o.title,
+                  "calendar": o.calendar}
+    if o.paused:
+        info["not_happening"] = o.paused
     if with_day:
         info["day"] = day_label(o.start.date(), today)
         info["date"] = o.start.date().isoformat()
@@ -263,6 +399,8 @@ def event_info(o: Occurrence, memory=None, today: date | None = None, full: bool
         days = (o.end.date() - o.start.date()).days
         if days > 1:
             info["until"] = (o.end.date() - timedelta(days=1)).isoformat()
+    elif o.end == o.start:
+        info["at"] = clock12(o.start)          # a reminder or the briefing: a moment, not a span
     else:
         info["start"] = clock12(o.start)
         info["end"] = clock12(o.end) if o.end.date() == o.start.date() else \
@@ -277,10 +415,15 @@ def event_info(o: Occurrence, memory=None, today: date | None = None, full: bool
             info["location"] = row["location"]
         if row["notes"]:
             info["notes"] = row["notes"][:300]
-        info["calendar"] = row["calendar"]
-        if row["alert_minutes"] is not None:
+        if row["skip_holidays"]:
+            info["skips_holidays"] = True
+        if row["alert_minutes"] is not None and o.kind == "event":
             info["alert"] = "none" if row["alert_minutes"] < 0 else f"{row['alert_minutes']} minutes before"
     return info
+
+
+TYPE_NAMES = {"event": "event", "reminder": "reminder", "followup": "follow-up",
+              "briefing": "morning briefing", "time_off": "time off"}
 
 
 def to_json(items) -> str:
@@ -416,7 +559,7 @@ def _to_zone(naive: datetime, src: ZoneInfo, dst: ZoneInfo) -> datetime:
 def import_ics(memory, text: str, user_tz: ZoneInfo, calendar: str | None = None) -> dict:
     """Import one .ics file. Re-importing updates events (matched by UID) rather than duplicating."""
     name, raw = parse_ics(text, user_tz)
-    calendar = calendar or name
+    calendar = add_calendar(memory, calendar or name)
     masters = [e for e in raw if "RECURRENCE-ID" not in e]
     overrides = [e for e in raw if "RECURRENCE-ID" in e]
     stats = {"calendar": calendar, "events": 0, "repeating": 0, "skipped": 0}
@@ -528,6 +671,7 @@ def find_export(folders: list[Path]) -> Path | None:
 REPEATS = {
     "daily": "FREQ=DAILY",
     "weekdays": "FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR",
+    "weekends": "FREQ=WEEKLY;BYDAY=SA,SU",
     "weekly": "FREQ=WEEKLY",
     "biweekly": "FREQ=WEEKLY;INTERVAL=2",
     "fortnightly": "FREQ=WEEKLY;INTERVAL=2",
@@ -545,7 +689,7 @@ def _repeat_rule(repeat: str | None) -> str | None:
         r = r[6:]
     rule = REPEATS.get(r.lower(), r)
     if "FREQ=" not in rule.upper():
-        raise ValueError(f"I don't understand the repeat {repeat!r}. Use daily, weekdays, weekly, "
+        raise ValueError(f"I don't understand the repeat {repeat!r}. Use daily, weekdays, weekends, weekly, "
                          "biweekly, monthly, yearly or an RRULE like FREQ=WEEKLY;BYDAY=TU,TH.")
     return rule
 
@@ -558,16 +702,27 @@ def _when(value: str) -> tuple[datetime, bool]:
     return dt.replace(tzinfo=None, second=0, microsecond=0), False
 
 
+def _in_zone(naive_user: datetime, user_tz: ZoneInfo, row_tz: str, all_day: bool) -> datetime:
+    """A wall time the user gave (in their zone) as wall time in the entry's own zone."""
+    if all_day or str(user_tz.key) == row_tz:
+        return naive_user
+    return _to_zone(naive_user, user_tz, ZoneInfo(row_tz))
+
+
 def _next_info(memory, user_tz: ZoneInfo, event_id: int) -> dict:
     now = datetime.now(user_tz)
     nxt = [o for o in occurrences(memory, now - timedelta(hours=12), now + timedelta(days=400), user_tz)
            if o.event_id == event_id]
     if not nxt:
         row = get_event(memory, event_id)
-        return {"type": "event", "id": event_id, "title": row["title"] if row else "?", "next": "none upcoming"}
+        return {"id": event_id, "title": row["title"] if row else "?", "next": "none upcoming"}
     return event_info(nxt[0], memory, now.date(), full=True)
 
 
+CALENDAR_PROP = {"type": "string", "description": "Which calendar (leave out for the user's own). "
+                                                  "get_agenda and find_events show each entry's calendar."}
+REPEAT_PROP = {"type": "string", "description": "daily, weekdays, weekends, weekly, biweekly, monthly, yearly, "
+                                                "or an RRULE such as FREQ=WEEKLY;BYDAY=TU,TH;COUNT=6"}
 EVENT_PROPS = {
     "title": {"type": "string"},
     "start": {"type": "string", "description": "Local start, YYYY-MM-DDTHH:MM, or YYYY-MM-DD for all day"},
@@ -575,11 +730,24 @@ EVENT_PROPS = {
     "duration_minutes": {"type": "integer", "description": "Used if no end is given (default 60)"},
     "location": {"type": "string"},
     "notes": {"type": "string"},
-    "repeat": {"type": "string", "description": "daily, weekdays, weekly, biweekly, monthly, yearly, "
-                                                "or an RRULE such as FREQ=WEEKLY;BYDAY=TU,TH;COUNT=6"},
+    "repeat": REPEAT_PROP,
     "alert_minutes": {"type": "integer", "description": "Spoken heads-up this many minutes before "
                                                         "(-1 for none). Leave out for the default."},
+    "calendar": CALENDAR_PROP,
 }
+
+
+def _says_what_was_wrong(func):
+    """A bad date, repeat or calendar name comes back as a plain message, not a failure."""
+    import functools
+
+    @functools.wraps(func)
+    def wrapper(*args, **kwargs):
+        try:
+            return func(*args, **kwargs)
+        except ValueError as exc:
+            return f"Error: {exc}"
+    return wrapper
 
 
 def register_calendar_tools(registry, memory) -> None:
@@ -589,12 +757,13 @@ def register_calendar_tools(registry, memory) -> None:
     @registry.register(
         "add_event",
         "Put an event on the user's calendar (you are their calendar of record). Use for "
-        "appointments, meetings, plans, birthdays. For a reminder with no event, use set_reminder.",
+        "appointments, meetings, plans, birthdays. For something to be reminded of, use set_reminder.",
         {"type": "object", "properties": EVENT_PROPS, "required": ["title", "start"]},
     )
+    @_says_what_was_wrong
     def add_event(ctx, title: str, start: str, end: str | None = None, duration_minutes: int | None = None,
                   location: str = "", notes: str = "", repeat: str | None = None,
-                  alert_minutes: int | None = None) -> str:
+                  alert_minutes: int | None = None, calendar: str | None = None) -> str:
         st, all_day = _when(start)
         if end:
             en, _ = _when(end)
@@ -606,13 +775,51 @@ def register_calendar_tools(registry, memory) -> None:
             return "Error: the end must be after the start."
         event_id = save_event(memory, title=title, start=st, end=en, all_day=all_day, tz=ctx.settings.timezone,
                               location=location, notes=notes, rrule=_repeat_rule(repeat),
-                              alert_minutes=alert_minutes)
+                              alert_minutes=alert_minutes, calendar=calendar_named(memory, calendar))
         return "Added: " + to_json(_next_info(memory, tz_of(ctx), event_id))
 
     @registry.register(
+        "set_reminder",
+        "Remind the user of something at a time, once or repeating ('every weekday at 8', 'every "
+        "other day'). 'when' is a local date and time in ISO format, e.g. 2026-11-26T15:00 (the "
+        "first time, for a repeating one). Work it out from the current time for 'in 20 minutes'.",
+        {
+            "type": "object",
+            "properties": {
+                "when": {"type": "string", "description": "Local time, ISO 8601, e.g. 2026-11-26T15:00"},
+                "text": {"type": "string", "description": "What to remind the user about."},
+                "repeat": REPEAT_PROP,
+                "skip_holidays": {"type": "boolean", "description": "For a repeating one: not on US federal holidays"},
+                "calendar": CALENDAR_PROP,
+            },
+            "required": ["when", "text"],
+        },
+    )
+    @_says_what_was_wrong
+    def set_reminder(ctx, when: str, text: str, repeat: str | None = None, skip_holidays: bool = False,
+                     calendar: str | None = None) -> str:
+        tz = tz_of(ctx)
+        try:
+            st, all_day = _when(when)
+        except ValueError:
+            return f"Could not read the time {when!r}. Use ISO format like 2026-11-26T15:00."
+        if all_day:
+            return "A reminder needs a time of day as well as a date."
+        rule = _repeat_rule(repeat)
+        if not rule and st.replace(tzinfo=tz) <= datetime.now(tz):
+            return "That time has already passed. Ask the user for a future time."
+        from .intents import to_you
+
+        rid = save_event(memory, title=to_you(text), start=st, end=st, all_day=False, tz=ctx.settings.timezone,
+                         rrule=rule, kind="reminder", skip_holidays=skip_holidays and bool(rule),
+                         calendar=calendar_named(memory, calendar))
+        return "Reminder set: " + to_json(_next_info(memory, tz, rid))
+
+    @registry.register(
         "find_events",
-        "Search the calendar by words in the title or location; returns ids and the next "
-        "occurrences. Use before changing or cancelling an event you don't have the id for.",
+        "Search the calendar (events, reminders, the briefing, time off) by words in the title or "
+        "location; returns ids and the next occurrences. Use before changing or cancelling something "
+        "you don't have the id for.",
         {
             "type": "object",
             "properties": {
@@ -622,18 +829,19 @@ def register_calendar_tools(registry, memory) -> None:
             "required": ["query"],
         },
     )
+    @_says_what_was_wrong
     def find_events(ctx, query: str, include_past: bool = False) -> str:
         tz = tz_of(ctx)
         now = datetime.now(tz)
         start = now - timedelta(days=365) if include_past else now - timedelta(hours=12)
         words = [w.lower() for w in re.findall(r"[\w']+", query) if len(w) > 1]
         hits = [o for o in occurrences(memory, start, now + timedelta(days=400), tz)
-                if all(w in (o.title + " " + o.location).lower() for w in words)]
+                if all(w in (o.title + " " + o.location + " " + TYPE_NAMES.get(o.kind, "")).lower() for w in words)]
         seen: dict[int, list[Occurrence]] = {}
         for o in hits:
             seen.setdefault(o.event_id, []).append(o)
         if not seen:
-            return f"No events matching {query!r}."
+            return f"Nothing on the calendar matching {query!r}."
         out = []
         for event_id, occ in list(seen.items())[:8]:
             info = event_info(occ[0], memory, now.date(), full=True)
@@ -644,81 +852,162 @@ def register_calendar_tools(registry, memory) -> None:
 
     @registry.register(
         "get_event",
-        "Every detail of one event: title, time, place and full address, repeat, notes, calendar, alert.",
+        "Every detail of one calendar entry: title, time, place and full address, repeat, notes, calendar, alert.",
         {"type": "object", "properties": {"event_id": {"type": "integer"}}, "required": ["event_id"]},
     )
+    @_says_what_was_wrong
     def get_event_tool(ctx, event_id: int) -> str:
         if get_event(memory, event_id) is None:
-            return f"No event #{event_id}."
+            return f"Nothing on the calendar with id #{event_id}."
         return to_json(_next_info(memory, tz_of(ctx), event_id))
 
     @registry.register(
         "change_event",
-        "Change an event: title, time, location, notes, repeat or alert. For a repeating event "
-        "this changes the whole series; to move just one occurrence, cancel that date with "
-        "cancel_event and add a one-off event.",
-        {"type": "object", "properties": {"event_id": {"type": "integer"}, **EVENT_PROPS},
+        "Change a calendar entry (an event, a reminder, the morning briefing): title, time, place, "
+        "notes, repeat, alert, calendar, or pause/resume it. For a repeating one this changes the "
+        "whole series; to move just one occurrence, cancel that date with cancel_event and add a one-off.",
+        {"type": "object", "properties": {
+            "event_id": {"type": "integer"}, **EVENT_PROPS,
+            "paused": {"type": "boolean", "description": "true to pause it, false to resume"},
+            "skip_holidays": {"type": "boolean", "description": "Not on US federal holidays"}},
          "required": ["event_id"]},
     )
+    @_says_what_was_wrong
     def change_event(ctx, event_id: int, title: str | None = None, start: str | None = None,
                      end: str | None = None, duration_minutes: int | None = None, location: str | None = None,
-                     notes: str | None = None, repeat: str | None = None, alert_minutes: int | None = None) -> str:
+                     notes: str | None = None, repeat: str | None = None, alert_minutes: int | None = None,
+                     calendar: str | None = None, paused: bool | None = None,
+                     skip_holidays: bool | None = None) -> str:
         row = get_event(memory, event_id)
         if row is None:
-            return f"No event #{event_id}."
+            return f"Nothing on the calendar with id #{event_id}."
+        tz = tz_of(ctx)
         all_day = bool(row["all_day"])
         st = _parse_local(row["start"], all_day)
         length = _parse_local(row["end"], all_day) - st
         if start:
             st, all_day = _when(start)
+            st = _in_zone(st, tz, row["tz"], all_day)
             if all_day and length < timedelta(days=1):
                 length = timedelta(days=1)
         if end:
             en, _ = _when(end)
-            en = en + timedelta(days=1) if all_day else en
+            en = en + timedelta(days=1) if all_day else _in_zone(en, tz, row["tz"], all_day)
         elif duration_minutes:
             en = st + timedelta(minutes=duration_minutes)
         else:
             en = st + length
         rrule = row["rrule"] if repeat is None else _repeat_rule(repeat)
-        save_event(memory, title=title or row["title"], start=st, end=en, all_day=all_day, tz=row["tz"],
-                   location=row["location"] if location is None else location,
-                   notes=row["notes"] if notes is None else notes, rrule=rrule,
-                   exdates=json.loads(row["exdates"]) if rrule else [],
-                   alert_minutes=row["alert_minutes"] if alert_minutes is None else alert_minutes,
-                   calendar=row["calendar"], uid=row["uid"], event_id=event_id)
-        return "Changed: " + to_json(_next_info(memory, tz_of(ctx), event_id))
+        changes = dict(start=st, end=en, all_day=all_day, rrule=rrule,
+                       exdates=json.loads(row["exdates"]) if rrule else [])
+        if title:
+            changes["title"] = title
+        for key, value in (("location", location), ("notes", notes), ("alert_minutes", alert_minutes),
+                           ("skip_holidays", skip_holidays)):
+            if value is not None:
+                changes[key] = value
+        if calendar:
+            changes["calendar"] = calendar_named(memory, calendar)
+        if paused is not None:
+            changes["enabled"] = not paused
+        resave(memory, row, **changes)
+        return "Changed: " + to_json(_next_info(memory, tz, event_id))
 
     def _deletes_series(args: dict) -> bool:
         row = get_event(memory, int(args.get("event_id", 0) or 0))
-        return bool(row and row["rrule"] and not args.get("date"))
+        repeating = bool(row and (row["rrule"] or json.loads(row["rdates"] or "[]")))
+        return repeating and not (args.get("date") or args.get("from_date"))
 
     @registry.register(
         "cancel_event",
-        "Cancel an event. For a repeating event, give 'date' to cancel just that day's "
-        "occurrence; without a date the whole series is deleted (that needs the user's approval).",
+        "Cancel a calendar entry (event or reminder). For a repeating one, give 'date' to skip one "
+        "day, or 'from_date' and 'to_date' to skip every occurrence in that range (both days "
+        "included); without dates the whole series is deleted (that needs the user's approval). "
+        "For days off from work, use add_time_off instead.",
         {
             "type": "object",
             "properties": {
                 "event_id": {"type": "integer"},
-                "date": {"type": "string", "description": "YYYY-MM-DD: cancel only this occurrence"},
+                "date": {"type": "string", "description": "YYYY-MM-DD: skip only this day"},
+                "from_date": {"type": "string", "description": "YYYY-MM-DD: first day to skip"},
+                "to_date": {"type": "string", "description": "YYYY-MM-DD: last day to skip"},
             },
             "required": ["event_id"],
         },
         needs_approval=_deletes_series,
     )
-    def cancel_event(ctx, event_id: int, date: str | None = None) -> str:
+    @_says_what_was_wrong
+    def cancel_event(ctx, event_id: int, date: str | None = None, from_date: str | None = None,
+                     to_date: str | None = None) -> str:
         row = get_event(memory, event_id)
         if row is None:
-            return f"No event #{event_id}."
-        if date and row["rrule"]:
-            day = _when(date)[0].date()
-            occ = [o for o in day_occurrences(memory, day, tz_of(ctx)) if o.event_id == event_id]
+            return f"Nothing on the calendar with id #{event_id}."
+        tz = tz_of(ctx)
+        repeating = bool(row["rrule"] or json.loads(row["rdates"] or "[]"))
+        first, last = (date, date) if date else (from_date, to_date or from_date)
+        if first and repeating:
+            d1, d2 = _when(first)[0].date(), _when(last)[0].date()
+            if d2 < d1:
+                return "The last day to skip is before the first."
+            lo = datetime.combine(d1, time(), tz)
+            occ = [o for o in occurrences(memory, lo, datetime.combine(d2, time(), tz) + timedelta(days=1), tz)
+                   if o.event_id == event_id and d1 <= o.start.date() <= d2]
             if not occ:
-                return f"Event #{event_id} doesn't happen on {day.isoformat()}."
-            all_day = bool(row["all_day"])
-            local = occ[0].start.astimezone(ZoneInfo(row["tz"])).replace(tzinfo=None)
-            skip_occurrence(memory, row, _fmt_local(local, all_day))
-            return f"Cancelled {row['title']} on {day.strftime('%a %d %b')} only; the series continues."
+                return f"{row['title']} doesn't happen between {d1.isoformat()} and {d2.isoformat()}."
+            ex = set(json.loads(row["exdates"]))
+            for o in occ:
+                ex.add(_fmt_local(o.start.astimezone(ZoneInfo(row["tz"])).replace(tzinfo=None), bool(row["all_day"])))
+            memory._exec("UPDATE events SET exdates=? WHERE id=?", (json.dumps(sorted(ex)), event_id))
+            days = ", ".join(o.start.strftime("%a %d %b").replace(" 0", " ") for o in occ)
+            return f"Skipped {row['title']} on {len(occ)} day{'s' if len(occ) != 1 else ''}: {days}. The series continues after."
+        if row["kind"] == "briefing":
+            return "The morning briefing can't be deleted; pause it with change_event (paused: true) instead."
         delete_event(memory, event_id)
-        return f"Deleted event #{event_id}: {row['title']}."
+        return f"Deleted #{event_id}: {row['title']}."
+
+    @registry.register(
+        "add_time_off",
+        "Record days off (a vacation, holiday from work, sick days). Entries on calendars that "
+        "pause for time off (like Work) don't happen on those days, so nothing has to be cancelled "
+        "day by day. Give the first and last day off.",
+        {
+            "type": "object",
+            "properties": {
+                "first_day": {"type": "string", "description": "YYYY-MM-DD"},
+                "last_day": {"type": "string", "description": "YYYY-MM-DD, the last day off"},
+                "title": {"type": "string", "description": "e.g. 'Christmas break' (optional)"},
+            },
+            "required": ["first_day", "last_day"],
+        },
+    )
+    @_says_what_was_wrong
+    def add_time_off(ctx, first_day: str, last_day: str, title: str = "") -> str:
+        tz = tz_of(ctx)
+        d1, d2 = _when(first_day)[0].date(), _when(last_day)[0].date()
+        if d2 < d1:
+            return "The last day off is before the first."
+        start = datetime.combine(d1, time())
+        eid = save_event(memory, title=title.strip() or "Time off", start=start,
+                         end=datetime.combine(d2, time()) + timedelta(days=1), all_day=True,
+                         tz=ctx.settings.timezone, kind="time_off")
+        lo = datetime.combine(d1, time(), tz)
+        paused = [o for o in occurrences(memory, lo, datetime.combine(d2, time(), tz) + timedelta(days=1), tz)
+                  if o.paused == "time off"]
+        names = sorted({o.title for o in paused})
+        pausing = [c["name"] for c in calendars(memory) if c["pauses_for_time_off"]]
+        return to_json({"added": "time off", "id": eid, "from": d1.isoformat(), "to": d2.isoformat(),
+                        "calendars_paused": pausing, "not_happening": len(paused),
+                        "of": names[:8]})
+
+    @registry.register(
+        "add_calendar",
+        "Create another calendar (e.g. for a person or a purpose). 'pauses_for_time_off': its "
+        "entries don't happen during the user's time off (like a Work calendar).",
+        {"type": "object", "properties": {"name": {"type": "string"},
+                                          "pauses_for_time_off": {"type": "boolean"}},
+         "required": ["name"]},
+    )
+    @_says_what_was_wrong
+    def add_calendar_tool(ctx, name: str, pauses_for_time_off: bool = False) -> str:
+        return f"Calendar {add_calendar(memory, name, pauses_for_time_off)!r} is ready. Calendars: " + \
+            ", ".join(c["name"] for c in calendars(memory)) + "."

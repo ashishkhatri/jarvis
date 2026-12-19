@@ -5,9 +5,9 @@ Tables
 - notes:     anything else worth keeping. Searched on demand (full-text search).
 - messages:  the conversation log, including tool calls, for context and debugging.
 - approvals: actions waiting for the user's OK.
-- reminders: scheduled reminders (delivered by the scheduler in Phase 5).
-- routines:  repeating reminders and the morning briefing.
-- events:    the calendar (Jarvis is the calendar of record; see events.py).
+- events:    the calendar: everything on a schedule (events, reminders, the briefing, time off;
+             see events.py), in calendars (`calendars`), with what happened to each
+             occurrence in `occurrence_log`.
 """
 
 from __future__ import annotations
@@ -60,24 +60,6 @@ CREATE TABLE IF NOT EXISTS approvals (
     created TEXT NOT NULL,
     decided TEXT
 );
-CREATE TABLE IF NOT EXISTS reminders (
-    id INTEGER PRIMARY KEY,
-    due_utc TEXT NOT NULL,
-    text TEXT NOT NULL,
-    status TEXT NOT NULL,         -- pending | delivered | cancelled | missed
-    created TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS routines (
-    id INTEGER PRIMARY KEY,
-    kind TEXT NOT NULL,           -- briefing | reminder
-    text TEXT NOT NULL,           -- what to remind about (reminder) or a label (briefing)
-    time TEXT NOT NULL,           -- local HH:MM
-    days TEXT NOT NULL,           -- e.g. mon,tue,wed or daily / weekdays / weekends
-    skip_dates TEXT NOT NULL DEFAULT '[]',   -- ISO dates to skip
-    extra_dates TEXT NOT NULL DEFAULT '[]',  -- ISO dates to run even if not a normal day
-    enabled INTEGER NOT NULL DEFAULT 1,
-    last_run TEXT                 -- ISO date it last ran
-);
 CREATE TABLE IF NOT EXISTS events (
     id INTEGER PRIMARY KEY,
     title TEXT NOT NULL,
@@ -87,20 +69,30 @@ CREATE TABLE IF NOT EXISTS events (
     tz TEXT NOT NULL,
     location TEXT NOT NULL DEFAULT '',
     notes TEXT NOT NULL DEFAULT '',
-    rrule TEXT,                   -- iCalendar RRULE (without "RRULE:") for repeating events
+    rrule TEXT,                   -- iCalendar RRULE (without "RRULE:") for repeating entries
     exdates TEXT NOT NULL DEFAULT '[]',  -- skipped occurrences (their local start)
     alert_minutes INTEGER,        -- spoken heads-up this many minutes before; NULL = default
     first_utc TEXT NOT NULL,      -- start of the first occurrence (UTC), for range queries
     last_utc TEXT,                -- end of the last occurrence (UTC); NULL = repeats forever
-    calendar TEXT NOT NULL DEFAULT 'Jarvis',
+    calendar TEXT NOT NULL DEFAULT 'Ashish',
     uid TEXT,                     -- iCalendar UID, so a re-import updates instead of duplicating
-    created TEXT NOT NULL
+    created TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT 'event',   -- event | reminder | followup | briefing | time_off
+    rdates TEXT NOT NULL DEFAULT '[]',    -- added occurrences (their local start)
+    skip_holidays INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1
 );
 CREATE INDEX IF NOT EXISTS events_range ON events(first_utc, last_utc);
-CREATE TABLE IF NOT EXISTS event_alerts (
+CREATE TABLE IF NOT EXISTS calendars (
+    name TEXT PRIMARY KEY,
+    pauses_for_time_off INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS occurrence_log (
     event_id INTEGER NOT NULL,
-    occurrence TEXT NOT NULL,
-    PRIMARY KEY (event_id, occurrence)
+    occurrence TEXT NOT NULL,     -- the occurrence's local start, minutes (Occurrence.key)
+    what TEXT NOT NULL,           -- done | missed | alert
+    at TEXT NOT NULL,
+    PRIMARY KEY (event_id, occurrence, what)
 );
 CREATE TABLE IF NOT EXISTS kv (
     key TEXT PRIMARY KEY,
@@ -124,21 +116,26 @@ def _fts_query(text: str) -> str | None:
 
 
 class Memory:
-    def __init__(self, path: Path | str):
+    def __init__(self, path: Path | str, tz: str = "UTC"):
         self.path = Path(path)
+        self.tz = tz   # the user's time zone: one-off reminders are stored in it
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._db = sqlite3.connect(self.path, check_same_thread=False)
         self._db.row_factory = sqlite3.Row
         self._db.execute("PRAGMA journal_mode=WAL")
+        cols = {r[1] for r in self._db.execute("PRAGMA table_info(events)")}
+        if cols and "kind" not in cols:   # a calendar from before everything moved into it
+            for col, decl in (("kind", "TEXT NOT NULL DEFAULT 'event'"), ("rdates", "TEXT NOT NULL DEFAULT '[]'"),
+                              ("skip_holidays", "INTEGER NOT NULL DEFAULT 0"), ("enabled", "INTEGER NOT NULL DEFAULT 1")):
+                self._db.execute(f"ALTER TABLE events ADD COLUMN {col} {decl}")
         self._db.executescript(SCHEMA)
-        cols = {r[1] for r in self._db.execute("PRAGMA table_info(reminders)")}
-        if "kind" not in cols:  # reminder | followup
-            self._db.execute("ALTER TABLE reminders ADD COLUMN kind TEXT NOT NULL DEFAULT 'reminder'")
-        rcols = {r[1] for r in self._db.execute("PRAGMA table_info(routines)")}
-        if "skip_holidays" not in rcols:
-            self._db.execute("ALTER TABLE routines ADD COLUMN skip_holidays INTEGER NOT NULL DEFAULT 0")
+        for name, pauses in (("Ashish", 0), ("Work", 1), ("Household", 0)):
+            self._db.execute("INSERT OR IGNORE INTO calendars(name, pauses_for_time_off) VALUES (?, ?)", (name, pauses))
         self._db.commit()
+        from .calendar_move import move_into_calendar
+
+        move_into_calendar(self)
 
     def _exec(self, sql: str, params: tuple = ()) -> sqlite3.Cursor:
         with self._lock:
@@ -328,73 +325,83 @@ class Memory:
             (status, result, now_utc(), approval_id),
         )
 
-    # --- reminders -------------------------------------------------------
-    def add_reminder(self, due_utc: str, text: str, kind: str = "reminder") -> int:
-        return self._exec(
-            "INSERT INTO reminders(due_utc, text, status, created, kind) VALUES (?, ?, 'pending', ?, ?)",
-            (due_utc, text.strip(), now_utc(), kind),
-        ).lastrowid
+    # --- one-off reminders and follow-ups (entries in the calendar) ---------------
+    # Trackers, quick commands and follow-ups set reminders through these. They live in the one
+    # calendar (`events`, kind reminder/followup); `due_utc` is the time in UTC.
+    def _one_offs(self, where: str = "", params: tuple = ()) -> list[dict]:
+        rows = self._query(
+            "SELECT e.id, e.first_utc AS due_utc, e.title AS text, e.kind FROM events e "
+            "WHERE e.kind IN ('reminder','followup') AND e.rrule IS NULL AND e.rdates='[]' AND e.enabled=1 "
+            "AND NOT EXISTS (SELECT 1 FROM occurrence_log l WHERE l.event_id=e.id AND l.what IN ('done','missed'))"
+            + where + " ORDER BY e.first_utc", params)
+        return [dict(r) for r in rows]
 
-    def pending_reminders(self, kind: str | None = "reminder") -> list[sqlite3.Row]:
+    def add_reminder(self, due_utc: str, text: str, kind: str = "reminder", calendar: str = "Ashish") -> int:
+        from zoneinfo import ZoneInfo
+
+        from .events import save_event
+
+        local = datetime.fromisoformat(due_utc).astimezone(ZoneInfo(self.tz)).replace(tzinfo=None, second=0,
+                                                                                      microsecond=0)
+        return save_event(self, title=text.strip(), start=local, end=local, all_day=False, tz=self.tz,
+                          kind=kind, calendar=calendar)
+
+    def pending_reminders(self, kind: str | None = "reminder") -> list[dict]:
         if kind is None:
-            return self._query(
-                "SELECT id, due_utc, text, kind FROM reminders WHERE status='pending' ORDER BY due_utc")
-        return self._query(
-            "SELECT id, due_utc, text, kind FROM reminders WHERE status='pending' AND kind=? ORDER BY due_utc",
-            (kind,),
-        )
+            return self._one_offs()
+        return self._one_offs(" AND e.kind=?", (kind,))
 
-    def due_reminders(self, now_utc_iso: str) -> list[sqlite3.Row]:
-        return self._query(
-            "SELECT id, due_utc, text, kind FROM reminders WHERE status='pending' AND due_utc<=? ORDER BY due_utc",
-            (now_utc_iso,),
-        )
+    def due_reminders(self, now_utc_iso: str) -> list[dict]:
+        now = datetime.fromisoformat(now_utc_iso).astimezone(timezone.utc).isoformat(timespec="minutes")
+        return self._one_offs(" AND e.first_utc<=?", (now,))
 
-    def get_reminder(self, reminder_id: int) -> sqlite3.Row | None:
-        rows = self._query("SELECT id, due_utc, text, kind, status FROM reminders WHERE id=?", (reminder_id,))
-        return rows[0] if rows else None
+    def get_reminder(self, reminder_id: int) -> dict | None:
+        rows = self._query("SELECT id, first_utc AS due_utc, title AS text, kind FROM events "
+                           "WHERE id=? AND kind IN ('reminder','followup')", (reminder_id,))
+        if not rows:
+            return None
+        log = self._query("SELECT what FROM occurrence_log WHERE event_id=? AND what IN ('done','missed')",
+                          (reminder_id,))
+        status = {"done": "delivered", "missed": "missed"}[log[0]["what"]] if log else "pending"
+        return {**dict(rows[0]), "status": status}
 
     def update_reminder(self, reminder_id: int, text: str | None = None, due_utc: str | None = None) -> bool:
-        row = self.get_reminder(reminder_id)
-        if row is None:
+        from zoneinfo import ZoneInfo
+
+        from .events import get_event, resave
+
+        row = get_event(self, reminder_id)
+        if row is None or row["kind"] not in ("reminder", "followup"):
             return False
-        self._exec("UPDATE reminders SET text=?, due_utc=? WHERE id=?",
-                   ((text or row["text"]).strip(), due_utc or row["due_utc"], reminder_id))
+        changes = {}
+        if text:
+            changes["title"] = text.strip()
+        if due_utc:
+            local = datetime.fromisoformat(due_utc).astimezone(ZoneInfo(row["tz"])).replace(tzinfo=None,
+                                                                                         second=0, microsecond=0)
+            changes.update(start=local, end=local)
+        resave(self, row, **changes)
         return True
 
     def reschedule_reminder(self, reminder_id: int, due_utc: str) -> None:
-        self._exec("UPDATE reminders SET due_utc=? WHERE id=?", (due_utc, reminder_id))
+        self.update_reminder(reminder_id, due_utc=due_utc)
 
     def set_reminder_status(self, reminder_id: int, status: str) -> bool:
-        return (
-            self._exec("UPDATE reminders SET status=? WHERE id=?", (status, reminder_id)).rowcount
-            > 0
-        )
+        """delivered / missed: logged against the occurrence; cancelled: removed."""
+        from .events import delete_event, get_event, log_occurrence
 
-    # --- routines (recurring briefings and reminders) ------------------------
-    def add_routine(self, kind: str, text: str, time: str, days: str) -> int:
-        return self._exec(
-            "INSERT INTO routines(kind, text, time, days) VALUES (?, ?, ?, ?)", (kind, text.strip(), time, days)
-        ).lastrowid
-
-    def routines(self, enabled_only: bool = False) -> list[sqlite3.Row]:
-        sql = "SELECT * FROM routines" + (" WHERE enabled=1" if enabled_only else "") + " ORDER BY id"
-        return self._query(sql)
-
-    def get_routine(self, routine_id: int) -> sqlite3.Row | None:
-        rows = self._query("SELECT * FROM routines WHERE id=?", (routine_id,))
-        return rows[0] if rows else None
-
-    def update_routine(self, routine_id: int, **fields) -> bool:
-        allowed = {"text", "time", "days", "skip_dates", "extra_dates", "enabled", "last_run", "skip_holidays"}
-        sets = {k: v for k, v in fields.items() if k in allowed}
-        if not sets:
+        row = get_event(self, reminder_id)
+        if row is None or row["kind"] not in ("reminder", "followup"):
             return False
-        cols = ", ".join(f"{k}=?" for k in sets)
-        return self._exec(f"UPDATE routines SET {cols} WHERE id=?", (*sets.values(), routine_id)).rowcount > 0
+        if status == "cancelled":
+            delete_event(self, reminder_id)
+            return True
+        from zoneinfo import ZoneInfo
 
-    def delete_routine(self, routine_id: int) -> bool:
-        return self._exec("DELETE FROM routines WHERE id=?", (routine_id,)).rowcount > 0
+        key = datetime.fromisoformat(row["start"]).replace(tzinfo=ZoneInfo(row["tz"])) \
+            .astimezone(ZoneInfo(self.tz)).isoformat(timespec="minutes")
+        log_occurrence(self, reminder_id, key, {"delivered": "done", "missed": "missed"}[status])
+        return True
 
     # --- small settings store (home location, last briefing, held messages) ----
     def get(self, key: str, default: str | None = None) -> str | None:

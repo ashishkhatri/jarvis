@@ -216,11 +216,12 @@ def test_promise_check_only_once_and_not_after_tools(tmp_path):
 
 def test_schedule_is_in_the_prompt(tmp_path):
     j, client = make(tmp_path, ["Yes, sir."])
-    j.memory.add_routine("reminder", "Daily meeting", "09:30", "mon,tue,wed,thu,fri")
+    run(j.registry.get("set_reminder").run(j.context(), {"text": "Daily meeting", "when": "2026-11-02T09:30",
+                                                         "repeat": "weekdays"}))
     j.memory.add_reminder("2099-01-01T15:00:00+00:00", "Call the vet")
     run(j.brain.respond("What's on?"))
     system = client.requests[0]["messages"][-1]["content"]
-    assert "Daily meeting, 9:30 AM on weekdays" in system and "Morning briefing" in system
+    assert "Repeating reminder: Daily meeting, 9:30 AM every weekday" in system and "Morning briefing" in system
     assert "Call the vet" in system
 
 

@@ -171,18 +171,22 @@ def _schedule(brain, name: str, tz, now: datetime, when: str) -> str:
     if when == "today" and now.hour < 4:
         now = now - timedelta(hours=now.hour + 1)
     day = _day_for(when, now)
-    items = [i for i in agenda(brain.memory, tz, day, now.date()) if i.get("type") != "morning briefing"]
+    everything = agenda(brain.memory, tz, day, now.date())
+    off = [i for i in everything if i.get("type") == "time off"]
+    items = [i for i in everything
+             if i.get("type") not in ("morning briefing", "time off") and not i.get("not_happening")]
     label = {0: "today", 1: "tomorrow"}.get((day - now.date()).days, f"on {DAYS[day.weekday()].title()}")
+    lead = f"You're off {label} ({off[0]['title']}). " if off else ""
     if not items:
-        return f"Nothing on your calendar {label}, {name}."
+        return f"{lead}Nothing on your calendar {label}, {name}."
     events, reminders = [], []
     for i in items:
         if i["type"] == "event":
             what = i["title"] + (" all day" if i.get("all_day") else f" at {i['start']}")
             events.append(what)
         else:
-            reminders.append(f"{i['text']} at {i['time']}")
-    parts = []
+            reminders.append(f"{i['title']} at {i.get('at') or i.get('start')}")
+    parts = [lead.strip()] if lead else []
     if events:
         parts.append(f"{label.capitalize()} you have {_and(events)}.")
     if reminders:

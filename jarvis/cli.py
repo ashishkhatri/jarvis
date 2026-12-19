@@ -589,7 +589,7 @@ def _import_calendar(args) -> None:
     from .routines import agenda_text
 
     s = load_settings()
-    m = Memory(s.db_path)
+    m = Memory(s.db_path, tz=s.timezone)
     tz = ZoneInfo(s.timezone)
     if args.remove:
         n = m._query("SELECT COUNT(*) AS n FROM events WHERE calendar=?", (args.remove,))[0]["n"]
@@ -617,7 +617,7 @@ def _facts(args) -> None:
     from .config import load_settings
     from .memory import Memory
 
-    m = Memory(load_settings().db_path)
+    _s = load_settings(); m = Memory(_s.db_path, tz=_s.timezone)
     if args.add:
         print(f"Added fact #{m.add_fact(' '.join(args.add))}")
     elif args.remove is not None:
@@ -636,7 +636,7 @@ def _common(args) -> None:
     from .memory import Memory
 
     s = load_settings()
-    m = Memory(s.db_path)
+    m = Memory(s.db_path, tz=s.timezone)
     since = (_dt.now(_tz.utc) - _td(days=args.days)).isoformat(timespec="seconds")
     rows = m._query("SELECT session, role, content FROM messages WHERE created >= ? AND session NOT IN "
                     "('selftest','bench','eval') ORDER BY id", (since,))
@@ -755,7 +755,7 @@ def _speak_check(args) -> None:
     from .voice.engines import phrases
 
     s = load_settings()
-    m = Memory(s.db_path)
+    m = Memory(s.db_path, tz=s.timezone)
     rows = m._query("SELECT session, content, created FROM messages WHERE role='assistant' "
                     "AND session NOT IN ('selftest','bench') ORDER BY id DESC LIMIT ?", (args.last,))
     leftovers = 0

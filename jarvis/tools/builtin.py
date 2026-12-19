@@ -119,36 +119,6 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
         return save_quiet_hours(ctx.memory, ctx.settings, start, end)
 
     @registry.register(
-        "set_reminder",
-        "Schedule a reminder. 'when' is a local date and time in ISO format, e.g. "
-        "2026-11-26T15:00. Work it out from the current time for relative requests "
-        "like 'in 20 minutes'.",
-        {
-            "type": "object",
-            "properties": {
-                "when": {"type": "string", "description": "Local time, ISO 8601, e.g. 2026-11-26T15:00"},
-                "text": {"type": "string", "description": "What to remind the user about."},
-            },
-            "required": ["when", "text"],
-        },
-    )
-    def set_reminder(ctx: ToolContext, when: str, text: str) -> str:
-        tz = ZoneInfo(ctx.settings.timezone)
-        try:
-            due = datetime.fromisoformat(when)
-        except ValueError:
-            return f"Could not read the time {when!r}. Use ISO format like 2026-11-26T15:00."
-        if due.tzinfo is None:
-            due = due.replace(tzinfo=tz)
-        if due <= datetime.now(tz):
-            return "That time has already passed. Ask the user for a future time."
-        from ..intents import to_you
-
-        rid = ctx.memory.add_reminder(due.astimezone(timezone.utc).isoformat(timespec="seconds"), to_you(text))
-        local = due.astimezone(tz).strftime("%A %I:%M %p").replace(" 0", " ")
-        return f"Reminder #{rid} set for {local}."
-
-    @registry.register(
         "schedule_followup",
         "Plan to check in with the user later about something they mentioned (an interview, "
         "a doctor's appointment, a delivery, a trip). 'when' is a local ISO time shortly after "
@@ -174,34 +144,6 @@ def register_builtin_tools(registry: ToolRegistry) -> None:
             return "That time has passed; no follow-up scheduled."
         fid = ctx.memory.add_reminder(due.astimezone(timezone.utc).isoformat(timespec="seconds"), about, kind="followup")
         return f"Follow-up #{fid} scheduled for {due.astimezone(tz).strftime('%A %H:%M')}."
-
-    @registry.register(
-        "list_reminders",
-        "List upcoming reminders.",
-    )
-    def list_reminders(ctx: ToolContext) -> str:
-        tz = ZoneInfo(ctx.settings.timezone)
-        rows = ctx.memory.pending_reminders()
-        if not rows:
-            return "No upcoming reminders."
-        out = []
-        for r in rows:
-            due = datetime.fromisoformat(r["due_utc"]).astimezone(tz)
-            out.append(f"#{r['id']} {due.strftime('%a %d %b %H:%M')}: {r['text']}")
-        return "\n".join(out)
-
-    @registry.register(
-        "cancel_reminder",
-        "Cancel a reminder by its id (get ids from list_reminders).",
-        {
-            "type": "object",
-            "properties": {"reminder_id": {"type": "integer"}},
-            "required": ["reminder_id"],
-        },
-    )
-    def cancel_reminder(ctx: ToolContext, reminder_id: int) -> str:
-        ok = ctx.memory.set_reminder_status(int(reminder_id), "cancelled")
-        return f"Reminder #{reminder_id} cancelled." if ok else f"No reminder #{reminder_id}."
 
     @registry.register(
         "set_pronunciation",

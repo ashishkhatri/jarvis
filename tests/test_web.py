@@ -101,34 +101,32 @@ def test_calendar_add_edit_skip_delete(tmp_path):
     assert c.get(f"/api/events/{ev['id']}").status_code == 404
 
 
-def test_reminders_and_routines(tmp_path):
+def test_reminders_and_the_briefing_are_calendar_entries(tmp_path):
     j, c = signed_in(tmp_path)
-    later = (datetime.now(CHI) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
-    assert c.post("/api/reminders", json={"text": "Call the vet", "when": later}).status_code == 200
-    data = c.get("/api/reminders").json()
-    [rem] = [r for r in data["reminders"] if r["text"] == "Call the vet"]
-    assert rem["when"] == later
-    c.put(f"/api/reminders/{rem['id']}", json={"text": "Call the vet about Cimi"})
-    assert c.get("/api/reminders").json()["reminders"][0]["text"] == "Call the vet about Cimi"
-    past = (datetime.now(CHI) - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M")
-    assert c.post("/api/reminders", json={"text": "x", "when": past}).status_code == 400
-    c.delete(f"/api/reminders/{rem['id']}")
-    assert c.get("/api/reminders").json()["reminders"] == []
-
-    assert c.post("/api/routines", json={"text": "Bins out", "time": "19:00", "days": "tue",
-                                         "skip_holidays": True}).status_code == 200
-    routines = c.get("/api/reminders").json()["routines"]
-    briefing = [r for r in routines if r["kind"] == "briefing"][0]
-    bins = [r for r in routines if r["text"] == "Bins out"][0]
-    assert bins["skip_holidays"] and bins["days"] == "tue"
-    c.put(f"/api/routines/{bins['id']}", json={"time": "20:00", "days": "tue,fri", "skip_dates": ["2030-01-01"]})
-    bins = [r for r in c.get("/api/reminders").json()["routines"] if r["id"] == bins["id"]][0]
-    assert bins["time"] == "20:00" and bins["days"] == "tue,fri" and bins["skip_dates"] == ["2030-01-01"]
-    assert c.put(f"/api/routines/{bins['id']}", json={"days": ""}).status_code == 400
-    assert c.delete(f"/api/routines/{briefing['id']}").status_code == 400  # briefing: pause, don't delete
-    c.put(f"/api/routines/{briefing['id']}", json={"enabled": False})
-    assert not [r for r in c.get("/api/reminders").json()["routines"] if r["kind"] == "briefing"][0]["enabled"]
-    assert c.delete(f"/api/routines/{bins['id']}").status_code == 200
+    assert [x["name"] for x in c.get("/api/calendars").json()] == ["Ashish", "Household", "Work"]
+    later = datetime.now(CHI) + timedelta(hours=2)
+    rem = c.post("/api/events", json={"kind": "reminder", "title": "Call the vet", "date": later.date().isoformat(),
+                                      "start": later.strftime("%H:%M")}).json()
+    assert rem["kind"] == "reminder" and rem["start"] == later.strftime("%H:%M") and rem["calendar"] == "Ashish"
+    assert j.memory.pending_reminders()[0]["text"] == "Call the vet"          # the scheduler sees it
+    c.put(f"/api/events/{rem['id']}", json={"title": "Call the vet about Cimi", "date": later.date().isoformat(),
+                                             "start": later.strftime("%H:%M"), "calendar": "household"})
+    assert j.memory.pending_reminders()[0]["text"] == "Call the vet about Cimi"
+    assert c.get(f"/api/events/{rem['id']}").json()["calendar"] == "Household"
+    bins = c.post("/api/events", json={"kind": "reminder", "title": "Bins out", "date": "2026-12-01", "start": "19:00",
+                                       "repeat": "FREQ=WEEKLY;BYDAY=TU", "skip_holidays": True}).json()
+    assert bins["skip_holidays"] and bins["repeat"] == "FREQ=WEEKLY;BYDAY=TU" and bins["repeat_text"] == "every week on Tuesday"
+    assert c.post("/api/events", json={"kind": "reminder", "title": "x", "date": "2026-12-01", "start": "19:00",
+                                       "calendar": "Nope"}).status_code == 400
+    briefing = j.memory._query("SELECT id FROM events WHERE kind='briefing'")[0]["id"]
+    assert c.delete(f"/api/events/{briefing}").status_code == 400          # briefing: pause, don't delete
+    b = c.get(f"/api/events/{briefing}").json()
+    c.put(f"/api/events/{briefing}", json={**b, "paused": True})
+    assert c.get(f"/api/events/{briefing}").json()["paused"]
+    off = c.post("/api/events", json={"kind": "time_off", "title": "Holidays", "date": "2026-12-16",
+                                      "end_date": "2027-01-04"}).json()
+    assert off["all_day"] and off["end_date"] == "2027-01-04"
+    assert c.delete(f"/api/events/{bins['id']}").status_code == 200
 
 
 def test_trackers(tmp_path):
@@ -383,7 +381,7 @@ def test_phone_app_setup_and_next_up(tmp_path):
     setup = c.get("/api/phone").json()
     assert setup["ntfy_url"] == "https://ntfy.example.com" and setup["ntfy_topic"] == "jarvis-test"
     later = (datetime.now(CHI) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M")
-    c.post("/api/reminders", json={"text": "Call the vet", "when": later})
+    c.post("/api/events", json={"kind": "reminder", "title": "Call the vet", "date": later[:10], "start": later[11:]})
     nxt = c.get("/api/phone/next").json()
     assert nxt["what"] == "Call the vet" and nxt["kind"] == "reminder" and nxt["when"]
 

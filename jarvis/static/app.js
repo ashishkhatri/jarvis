@@ -52,8 +52,12 @@ async function guarded(fn) { try { return await fn(); } catch (err) { if (err.me
 function openSheet({ title, fields = [], actions = [], note = "" }) {
   const sheet = $("#sheet");
   const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+  // A label can depend on the other fields (a function of their values), like "Date" / "First day off".
+  const start = Object.fromEntries(fields.map((f) => [f.name, f.value]));
+  const labelOf = (f, vals) => (typeof f.label === "function" ? f.label(vals) : f.label);
   const fieldHtml = (f) => {
     const id = `f-${f.name}`, v = f.value ?? "";
+    f = { ...f, label: labelOf(f, start) };
     let input;
     switch (f.type) {
       case "textarea": input = `<textarea id="${id}" rows="3" placeholder="${esc(f.placeholder)}">${esc(v)}</textarea>`; break;
@@ -89,7 +93,10 @@ function openSheet({ title, fields = [], actions = [], note = "" }) {
   };
   const refreshVisibility = () => {
     const v = values();
-    for (const f of fields) if (f.show) $(`[data-field="${f.name}"]`, sheet)?.classList.toggle("hidden", !f.show(v));
+    for (const f of fields) {
+      if (f.show) $(`[data-field="${f.name}"]`, sheet)?.classList.toggle("hidden", !f.show(v));
+      if (typeof f.label === "function") { const span = $(`[data-field="${f.name}"] > span`, sheet); if (span) span.textContent = f.label(v); }
+    }
   };
   // Handlers are assigned (not added) so each sheet replaces the previous one's.
   sheet.oninput = refreshVisibility;
@@ -184,17 +191,19 @@ function setBadge(n) { const b = $("#more-badge"); b.textContent = n; b.classLis
 
 // --- today / calendar --------------------------------------------------------------------------
 function itemHtml(it, day) {
-  if (it.type === "event") {
-    const time = it.all_day ? "All day" : esc(it.start);
-    const sub = [it.end && !it.all_day ? `until ${esc(it.end)}` : "", it.where ? esc(it.where) : "", it.repeats ? esc(it.repeats) : ""].filter(Boolean).join(" · ");
-    return `<button class="item" data-event="${it.id}" data-day="${day}"><div class="time">${time}</div><div class="what">${esc(it.title)}
-            ${sub ? `<div class="sub">${sub}</div>` : ""}</div></button>`;
-  }
-  const label = it.type === "morning briefing" ? "Morning briefing" : esc(it.text);
-  const attrs = it.routine_id ? `data-routine="${it.routine_id}"` : it.reminder_id ? `data-reminder="${it.reminder_id}"` : "";
-  return `<button class="item reminder" ${attrs}><div class="time">${esc(it.time)}</div><div class="what">${label}
-          <div class="sub">${esc(it.type)}${it.repeats ? " · " + esc(it.repeats) : ""}</div></div></button>`;
+  // Everything on the calendar: events, reminders, follow-ups, the briefing, time off.
+  const time = it.all_day ? "All day" : esc(it.start || it.at || "");
+  const label = it.type === "event" ? "" : it.type[0].toUpperCase() + it.type.slice(1);
+  const sub = [label, it.end && !it.all_day ? `until ${esc(it.end)}` : "", it.where ? esc(it.where) : "",
+    it.repeats ? esc(it.repeats) : "", it.calendar && it.calendar !== calFilter.mine ? esc(it.calendar) : "",
+    it.not_happening ? `not happening: ${esc(it.not_happening)}` : ""].filter(Boolean).join(" · ");
+  const cls = ["item", it.type === "event" ? "" : "reminder", it.not_happening ? "off" : ""].join(" ");
+  return `<button class="${cls}" data-event="${it.id}" data-day="${day}"><div class="time">${time}</div><div class="what">${esc(it.title)}
+          ${sub ? `<div class="sub">${sub}</div>` : ""}</div></button>`;
 }
+const calFilter = { calendar: "", type: "", mine: "Ashish" };
+const TYPE_FILTERS = [["", "Everything"], ["event", "Events"], ["reminder", "Reminders"], ["morning briefing", "Briefing"], ["time off", "Time off"]];
+const shown = (it) => (!calFilter.calendar || it.calendar === calFilter.calendar) && (!calFilter.type || it.type === calFilter.type);
 
 function promisesHtml(list) {
   const rows = list.map((p) => `<button class="item promise" data-promise="${p.id}"><div class="time">${esc(p.when_text ? p.when_text[0].toUpperCase() + p.when_text.slice(1) : "Briefing")}</div>
@@ -231,12 +240,16 @@ async function loadToday() {
     <button class="btn small" id="next-week">Later ›</button></div>`;
   if (data.approvals) html += `<button class="banner" id="approvals-banner">${data.approvals} action(s) waiting for your OK</button>`;
   if (!weekStart) html += promisesHtml(owed.promises);
+  calendarNames = data.calendars || calendarNames;
+  html += `<div class="weeknav"><select id="cal-filter"><option value="">All calendars</option>${calendarNames.map((c) => `<option ${c === calFilter.calendar ? "selected" : ""}>${esc(c)}</option>`).join("")}</select>
+    <select id="type-filter">${TYPE_FILTERS.map(([v, l]) => `<option value="${v}" ${v === calFilter.type ? "selected" : ""}>${l}</option>`).join("")}</select></div>`;
   data.days.forEach((d) => {
+    const items = d.items.filter(shown);
     html += `<div class="day ${d.date === todayISO() ? "today" : ""}"><h2>${esc(d.heading)}</h2>`;
-    html += d.items.length ? d.items.map((it) => itemHtml(it, d.date)).join("") : `<div class="empty">Nothing scheduled</div>`;
+    html += items.length ? items.map((it) => itemHtml(it, d.date)).join("") : `<div class="empty">Nothing scheduled</div>`;
     html += `</div>`;
   });
-  html += `<button class="fab" id="add-event" aria-label="Add event">＋</button>`;
+  html += `<button class="fab" id="add-event" aria-label="Add to the calendar">＋</button>`;
   const page = $("#page-today"); page.innerHTML = html;
   $("#prev-week").onclick = () => { weekStart = addDays(start, -7); loadToday(); };
   $("#next-week").onclick = () => { weekStart = addDays(start, 7); loadToday(); };
@@ -248,49 +261,58 @@ async function loadToday() {
     const p = owed.promises.find((x) => x.id === Number(b.dataset.promise)); if (p) promiseSheet(p, loadToday);
   }));
   $$("[data-event]", page).forEach((b) => (b.onclick = () => guarded(async () => eventSheet(await api(`/api/events/${b.dataset.event}`), b.dataset.day))));
-  $$("[data-routine]", page).forEach((b) => (b.onclick = () => guarded(async () => {
-    const r = (await api("/api/reminders")).routines.find((x) => x.id === Number(b.dataset.routine)); if (r) routineSheet(r, loadToday);
-  })));
-  $$("[data-reminder]", page).forEach((b) => (b.onclick = () => guarded(async () => {
-    const r = (await api("/api/reminders")).reminders.find((x) => x.id === Number(b.dataset.reminder)); if (r) reminderSheet(r, loadToday);
-  })));
+  $("#cal-filter").onchange = (e) => { calFilter.calendar = e.target.value; loadToday(); };
+  $("#type-filter").onchange = (e) => { calFilter.type = e.target.value; loadToday(); };
 }
+let calendarNames = [];
 
 const REPEAT_OPTIONS = [["", "Doesn't repeat"], ["daily", "Every day"], ["weekdays", "Every weekday"], ["weekly", "Every week"],
   ["biweekly", "Every 2 weeks"], ["monthly", "Every month"], ["yearly", "Every year"]];
 const ALERT_OPTIONS = [["", "Default heads-up"], ["-1", "No heads-up"], ["0", "At the start"], ["5", "5 minutes before"],
   ["10", "10 minutes before"], ["15", "15 minutes before"], ["30", "30 minutes before"], ["60", "1 hour before"], ["1440", "1 day before"]];
 
+const KIND_OPTIONS = [["event", "Event"], ["reminder", "Reminder"], ["time_off", "Time off"]];
+const KIND_NAMES = { event: "event", reminder: "reminder", followup: "follow-up", briefing: "morning briefing", time_off: "time off" };
+
 function eventSheet(ev, day) {
+  // One editor for everything on the calendar.
   const isNew = !ev;
-  ev = ev || { title: "", date: day, end_date: day, start: "09:00", end: "10:00", all_day: false, location: "", notes: "", repeat: "", alert_minutes: null };
+  ev = ev || { kind: "event", title: "", date: day, end_date: day, start: "09:00", end: "10:00", all_day: false, location: "", notes: "",
+    repeat: "", alert_minutes: null, calendar: calFilter.calendar || calFilter.mine, paused: false, skip_holidays: false };
   const repeatOptions = [...REPEAT_OPTIONS];
   if (ev.repeat && !repeatOptions.some(([v]) => v === ev.repeat)) repeatOptions.push([ev.repeat, ev.repeat_text || ev.repeat]);
+  const kindOf = (v) => (isNew ? v.kind : ev.kind);
+  const isEvent = (v) => kindOf(v) === "event", isOff = (v) => kindOf(v) === "time_off";
   const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
-    const payload = { ...v, alert_minutes: v.alert_minutes === "" ? null : Number(v.alert_minutes) };
-    if (!v.all_day) payload.end_date = v.date;
+    const payload = { ...v, kind: kindOf(v), alert_minutes: v.alert_minutes === "" || v.alert_minutes === undefined ? null : Number(v.alert_minutes) };
+    if (!(isEvent(v) && v.all_day) && !isOff(v)) payload.end_date = v.date;
     await (isNew ? post("/api/events", payload) : put(`/api/events/${ev.id}`, payload));
     toast(isNew ? "Added" : "Saved"); loadToday();
   } }];
   if (!isNew && ev.repeat) actions.push({ label: `Skip ${day}`, run: async () => { await post(`/api/events/${ev.id}/skip`, { date: day }); toast("Skipped that day"); loadToday(); } });
-  if (!isNew) actions.push({ label: ev.repeat ? "Delete series" : "Delete", danger: true, run: () => {
+  if (!isNew && ev.kind !== "briefing") actions.push({ label: ev.repeat ? "Delete series" : "Delete", danger: true, run: () => {
     confirmSheet(`Delete “${ev.title}”?`, ev.repeat ? "Every occurrence goes. To drop just one day, use Skip instead." : "", "Delete",
       async () => { await del(`/api/events/${ev.id}`); toast("Deleted"); loadToday(); });
     return true;
   } });
-  openSheet({ title: isNew ? "New event" : "Edit event", note: !isNew && ev.repeat ? `Repeats ${ev.repeat_text}. Changes apply to the whole series.` : "",
-    fields: [
-      { name: "title", label: "Title", value: ev.title, placeholder: "Dentist" },
-      { name: "all_day", label: "All day", type: "checkbox", value: ev.all_day },
-      { name: "date", label: "Date", type: "date", value: ev.date },
-      { name: "start", label: "Starts", type: "time", value: ev.start, show: (v) => !v.all_day },
-      { name: "end", label: "Ends", type: "time", value: ev.end, show: (v) => !v.all_day },
-      { name: "end_date", label: "Last day", type: "date", value: ev.end_date, show: (v) => v.all_day },
-      { name: "repeat", label: "Repeats", type: "select", value: ev.repeat, options: repeatOptions },
-      { name: "location", label: "Where", value: ev.location, placeholder: "Address or meeting link" },
-      { name: "alert_minutes", label: "Heads-up", type: "select", value: ev.alert_minutes ?? "", options: ALERT_OPTIONS },
-      { name: "notes", label: "Notes", type: "textarea", value: ev.notes },
-    ], actions });
+  const fields = [];
+  if (isNew) fields.push({ name: "kind", label: "What", type: "select", value: ev.kind, options: KIND_OPTIONS });
+  if (ev.kind !== "briefing") fields.push({ name: "title", label: "Title", value: ev.title, placeholder: "Dentist" });
+  fields.push(
+    { name: "calendar", label: "Calendar", type: "select", value: ev.calendar, options: calendarNames.map((c) => [c, c]) },
+    { name: "all_day", label: "All day", type: "checkbox", value: ev.all_day, show: isEvent },
+    { name: "date", label: (v) => (isOff(v) ? "First day off" : "Date"), type: "date", value: ev.date },
+    { name: "start", label: (v) => (isEvent(v) ? "Starts" : "Time"), type: "time", value: ev.start, show: (v) => !isOff(v) && !(isEvent(v) && v.all_day) },
+    { name: "end", label: "Ends", type: "time", value: ev.end, show: (v) => isEvent(v) && !v.all_day },
+    { name: "end_date", label: (v) => (isOff(v) ? "Last day off" : "Last day"), type: "date", value: ev.end_date, show: (v) => isOff(v) || (isEvent(v) && v.all_day) },
+    { name: "repeat", label: "Repeats", type: "select", value: ev.repeat, options: repeatOptions, show: (v) => !isOff(v) },
+    { name: "skip_holidays", label: "Not on US federal holidays", type: "checkbox", value: ev.skip_holidays, show: (v) => !isOff(v) && v.repeat },
+    { name: "location", label: "Where", value: ev.location, placeholder: "Address or meeting link", show: isEvent },
+    { name: "alert_minutes", label: "Heads-up", type: "select", value: ev.alert_minutes ?? "", options: ALERT_OPTIONS, show: isEvent },
+    { name: "notes", label: "Notes", type: "textarea", value: ev.notes, show: (v) => !isOff(v) });
+  if (!isNew) fields.push({ name: "paused", label: "Paused", type: "checkbox", value: ev.paused });
+  const what = isNew ? "New entry" : `Edit ${KIND_NAMES[ev.kind] || "entry"}`;
+  openSheet({ title: what, note: !isNew && ev.repeat ? `Repeats ${ev.repeat_text}. Changes apply to the whole series.` : "", fields, actions });
 }
 
 // --- chat ----------------------------------------------------------------------------------
@@ -585,39 +607,6 @@ async function loadTrackers(list) {
 }
 
 // --- more: reminders, routines, memory, approvals, settings ------------------------------------
-function reminderSheet(r, refresh) {
-  const isNew = !r;
-  r = r || { text: "", when: nowLocal() };
-  const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
-    await (isNew ? post("/api/reminders", v) : put(`/api/reminders/${r.id}`, v)); toast(isNew ? "Reminder set" : "Saved"); refresh();
-  } }];
-  if (!isNew) actions.push({ label: "Delete", danger: true, run: async () => { await del(`/api/reminders/${r.id}`); toast("Deleted"); refresh(); } });
-  openSheet({ title: isNew ? "New reminder" : "Edit reminder", fields: [
-    { name: "text", label: "Remind me to", value: r.text, placeholder: "call the vet" },
-    { name: "when", label: "When", type: "datetime", value: r.when },
-  ], actions });
-}
-function routineSheet(r, refresh) {
-  const isNew = !r;
-  r = r || { kind: "reminder", text: "", time: "08:00", days: "mon,tue,wed,thu,fri", enabled: true, skip_holidays: false, skip_dates: [], extra_dates: [] };
-  const days = (r.days === "daily" ? "mon,tue,wed,thu,fri,sat,sun" : r.days === "weekdays" ? "mon,tue,wed,thu,fri" : r.days === "weekends" ? "sat,sun" : r.days);
-  const fields = [];
-  if (r.kind !== "briefing") fields.push({ name: "text", label: "Remind me to", value: r.text });
-  fields.push(
-    { name: "time", label: "Time", type: "time", value: r.time },
-    { name: "days", label: "Days", type: "days", value: days },
-    { name: "skip_holidays", label: "Skip US federal holidays", type: "checkbox", value: r.skip_holidays });
-  if (!isNew) fields.push(
-    { name: "enabled", label: "On", type: "checkbox", value: r.enabled },
-    { name: "skip_dates", label: "Skip these dates", type: "dates", value: r.skip_dates },
-    { name: "extra_dates", label: "Also on these dates", type: "dates", value: r.extra_dates });
-  const actions = [{ label: isNew ? "Add" : "Save", primary: true, run: async (v) => {
-    await (isNew ? post("/api/routines", v) : put(`/api/routines/${r.id}`, v)); toast(isNew ? "Added" : "Saved"); refresh();
-  } }];
-  if (!isNew && r.kind !== "briefing") actions.push({ label: "Delete", danger: true, run: () => { confirmSheet(`Delete “${r.text}”?`, "", "Delete",
-    async () => { await del(`/api/routines/${r.id}`); toast("Deleted"); refresh(); }); return true; } });
-  openSheet({ title: r.kind === "briefing" ? "Morning briefing" : isNew ? "New repeating reminder" : "Repeating reminder", fields, actions });
-}
 function memorySheet(kind, item, refresh) {
   const isNew = !item, label = kind === "facts" ? "Key fact" : "Note";
   const actions = [{ label: isNew ? "Save" : "Save", primary: true, run: async (v) => {
@@ -634,7 +623,7 @@ let moreView = "";   // "" = the More menu; otherwise the key of the page open i
 const on = (sel, fn) => { const el = $(sel); if (el) el[el.tagName === "INPUT" && el.type === "checkbox" ? "onchange" : "onclick"] = fn; };
 const onSubmit = (sel, fn) => { const el = $(sel); if (el) el.onsubmit = fn; };
 async function loadMore() {
-  const [rem, mem, approvals, dev, src, ints, les] = await Promise.all([api("/api/reminders"), api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals"), api("/api/device-names"), api("/api/sources"), api("/api/interests"), api("/api/lessons")]);
+  const [mem, approvals, dev, src, ints, les] = await Promise.all([api(`/api/memory?q=${encodeURIComponent(memoryQuery)}`), api("/api/approvals"), api("/api/device-names"), api("/api/sources"), api("/api/interests"), api("/api/lessons")]);
   setBadge(approvals.length);
   const page = $("#page-more");
   // More is a short menu; each item opens its own page (moreView), with a way back.
@@ -642,10 +631,6 @@ async function loadMore() {
     approvals.length ? { key: "approvals", title: "Waiting for your OK", sub: `${approvals.length} waiting`, html: () => approvals.map((a) => `<div class="card" data-approval="${a.id}">
       <h3>${esc(a.tool.replace(/_/g, " "))}</h3><p>${esc(Object.entries(a.args || {}).map(([k, v]) => `${k}: ${typeof v === "object" ? JSON.stringify(v) : v}`).join(", "))}</p>
       <div class="row"><button class="btn primary ap-yes">Approve</button><button class="btn danger ap-no">Deny</button></div></div>`).join("") } : null,
-    { key: "reminders", title: "Reminders", add: "add-reminder", sub: rem.reminders.length ? `${rem.reminders.length} coming up` : "None", html: () => `    ${rem.reminders.length ? rem.reminders.map((r) => `<button class="item reminder" data-rem="${r.id}"><div class="time">${esc(shortDate(r.when.slice(0, 10)))}<br>${clock12(r.when.slice(11))}</div>
-      <div class="what">${esc(r.text)}${r.kind === "followup" ? `<div class="sub">follow-up</div>` : ""}</div></button>`).join("") : `<div class="empty">No one-off reminders.</div>`}` },
-    { key: "repeating", title: "Repeating", add: "add-routine", sub: `${rem.routines.length} set up`, html: () => `    ${rem.routines.map((r) => `<button class="item ${r.enabled ? "" : "off"}" data-rt="${r.id}"><div class="time">${clock12(r.time)}</div>
-      <div class="what">${r.kind === "briefing" ? "Morning briefing" : esc(r.text)}<div class="sub">${esc(r.days_text)}${r.skip_holidays ? " · not on holidays" : ""}${r.enabled ? "" : " · paused"}</div></div></button>`).join("")}` },
     { key: "facts", title: "Key facts", add: "add-fact", sub: `${mem.facts.length} Jarvis always knows`, html: () => `    ${mem.facts.map((f) => `<button class="item mem" data-fact="${f.id}"><div class="what">${esc(f.text)}</div></button>`).join("") || `<div class="empty">None yet.</div>`}` },
     { key: "notes", title: "Notes", add: "add-note", sub: "Search what Jarvis noted", html: () => `    <form id="note-search"><input placeholder="Search notes" value="${esc(memoryQuery)}"></form>
     ${mem.notes.map((n) => `<button class="item mem" data-note="${n.id}"><div class="what">${esc(n.text)}<div class="sub">${esc(n.created)}</div></div></button>`).join("") || `<div class="empty">No notes${memoryQuery ? " match" : ""}.</div>`}` },
@@ -693,12 +678,8 @@ async function loadMore() {
     $(".ap-yes", c).onclick = () => guarded(async () => { toast((await post(`/api/approvals/${id}/approve`)).result); refresh(); });
     $(".ap-no", c).onclick = () => guarded(async () => { toast((await post(`/api/approvals/${id}/deny`)).result); refresh(); });
   });
-  on("#add-reminder", () => reminderSheet(null, refresh));
-  on("#add-routine", () => routineSheet(null, refresh));
   on("#add-fact", () => memorySheet("facts", null, refresh));
   on("#add-note", () => memorySheet("notes", null, refresh));
-  $$("[data-rem]", page).forEach((b) => (b.onclick = () => reminderSheet(rem.reminders.find((r) => r.id === Number(b.dataset.rem)), refresh)));
-  $$("[data-rt]", page).forEach((b) => (b.onclick = () => routineSheet(rem.routines.find((r) => r.id === Number(b.dataset.rt)), refresh)));
   $$("[data-fact]", page).forEach((b) => (b.onclick = () => memorySheet("facts", mem.facts.find((f) => f.id === Number(b.dataset.fact)), refresh)));
   $$("[data-note]", page).forEach((b) => (b.onclick = () => memorySheet("notes", mem.notes.find((n) => n.id === Number(b.dataset.note)), refresh)));
   onSubmit("#note-search", (e) => { e.preventDefault(); memoryQuery = $("input", e.target).value.trim(); refresh(); });

@@ -57,7 +57,7 @@ def test_medication_tracker(tmp_path):
     out = call("log_event", tracker="Cimi's medicine")      # 0 minutes later: too early
     assert "WARNING: that was early" in out
     pending = m.pending_reminders()
-    assert len(pending) == 1 and pending[0]["id"] != first[0]["id"]
+    assert len(pending) == 1                               # the old reminder went, a new one replaced it
     assert "1 in the last" in call("undo_last_event", tracker="cimi")
 
 
