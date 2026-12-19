@@ -716,7 +716,7 @@ class Satellites:
 
             async def transcribe(pcm: np.ndarray) -> str:
                 text = strip_wake_phrase(await asyncio.to_thread(stt.transcribe, pcm)).strip()
-                return "" if text and is_hallucination(text) and len(pcm) < 4 * SAMPLE_RATE else text
+                return "" if text and is_hallucination(text) else text
 
             heard = await transcribe(pcm)
             # A blip that came out as nothing (the tail of his own voice, a click) isn't you

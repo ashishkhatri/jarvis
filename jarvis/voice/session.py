@@ -46,9 +46,12 @@ HEARTBEAT_SECONDS = 15 * 60  # a "still here" line in the log when nothing else 
 
 
 # Whisper invents these from silence or noise (it learned them from video subtitles).
+# What speech-to-text "hears" in noise or silence: stock phrases from the subtitles it was trained on.
+# Never a real request on their own, however long the recording.
 HALLUCINATIONS = {"thanks for watching", "thank you for watching", "thank you so much for watching",
                   "thanks for watching and see you next time", "please subscribe", "subtitles by the amara.org community",
-                  "you", "uh", "um", "hmm"}
+                  "thank you for watching and see you next time", "see you next time", "bye bye",
+                  "you", "uh", "um", "hmm", "sir", "oh", "so"}
 
 
 LIVE_BACKLOG_FRAMES = 25  # ~2 s of unprocessed audio while waiting = fallen behind
@@ -333,7 +336,7 @@ class RoomSession:
                  f" (turn ended by {ended})" if ended else "")
         if hasattr(self.endpointer, "ended_by"):
             self.endpointer.ended_by = ""
-        if heard and is_hallucination(heard) and len(audio) < 4 * SAMPLE_RATE:
+        if heard and is_hallucination(heard):
             log.info("[%s] ignoring %r (likely a mis-hearing of background noise)", self.endpoint.name, heard)
             heard = ""
         if heard and self.state == FOLLOWUP and self.turns and is_own_echo(heard, self.turns[-1][1]):

@@ -460,3 +460,11 @@ def test_dismissals():
         assert is_dismissal(said), said
     for said in ("stop the music", "never mind the dentist, what's the weather", "thanks for that, what's tomorrow"):
         assert not is_dismissal(said), said
+
+
+def test_stock_phrases_heard_in_noise_are_dropped_however_long():
+    from jarvis.voice.session import is_hallucination
+    for said in ("Thank you for watching.", "Sir.", "you", "Thanks for watching!", "Bye bye."):
+        assert is_hallucination(said), said
+    for said in ("Yes, sir.", "What time is it?", "Thank you.", "So what's the weather?"):
+        assert not is_hallucination(said), said
