@@ -387,6 +387,8 @@ class Satellite:
                 word = str(data.get("wake_word") or "")
                 log.info("[%s] the unit detected its wake word%s", self.name, f" ({word})" if word else "")
                 if word.strip().lower() == "stop":
+                    self.m.j.memory.log_heard(self.session, "Stop.", "Stopped him mid-answer | The unit's own "
+                                              "\"stop\" word cut his answer off (a throat-clear can set it off too).")
                     # "Stop" while he talks: the firmware stops him itself and doesn't tell Jarvis the
                     # conversation's over, so the end sound is played here.
                     async def ended() -> None:
@@ -721,9 +723,17 @@ class Satellites:
                 return
             stt, tts = await self.hub.speech()
 
+            noise: list[str] = []   # what speech-to-text made up from noise, for the chat
+
             async def transcribe(pcm: np.ndarray) -> str:
-                text = strip_wake_phrase(await asyncio.to_thread(stt.transcribe, pcm)).strip()
-                return "" if text and is_hallucination(text) else text
+                raw = await asyncio.to_thread(stt.transcribe, pcm)
+                if getattr(raw, "dropped", ""):
+                    noise.append(raw.dropped)
+                text = strip_wake_phrase(raw).strip()
+                if text and is_hallucination(text):
+                    noise.append(text)
+                    return ""
+                return text
 
             heard = await transcribe(pcm)
             # A blip that came out as nothing (the tail of his own voice, a click) isn't you
@@ -747,6 +757,10 @@ class Satellites:
                      len(pcm) / SAMPLE_RATE, f"{endpointer.voice_db:.0f}" if endpointer.voice_db is not None else "?",
                      f"{bg:.0f}" if bg is not None else "?")
             unit.send("STT_END", {"text": heard})
+            if noise:
+                self.j.memory.log_heard(unit.session, " ".join(dict.fromkeys(noise)),
+                                        "Ignored: made up from background noise | Speech-to-text produced this from "
+                                        "noise, not from anything said, so it got no answer.")
             if not heard:
                 unit.send("RUN_END")
                 self._session_over_sound(unit)
@@ -755,6 +769,7 @@ class Satellites:
 
             if is_dismissal(heard):   # "never mind", "stop", "that's all": stop listening, no answer
                 log.info("[%s] %r: done listening", unit.name, heard)
+                self.j.memory.log_heard(unit.session, heard, "Ended the conversation")
                 unit.send("RUN_END")
                 self._session_over_sound(unit)
                 return

@@ -683,3 +683,18 @@ def test_saying_stop_while_he_talks_plays_the_end_sound(tmp_path):
 
     asyncio.run(go())
     assert played == [unit]
+
+
+def test_a_dismissal_is_in_the_chat_with_what_became_of_it(tmp_path):
+    audio = [talk(1.0, 3000), talk(2.0, 0)]
+    j, client, board, body = run_turn(tmp_path, "Stop.", [], audio)
+    rows = j.memory._query("SELECT role, content FROM messages ORDER BY id")
+    assert [(r["role"], r["content"]) for r in rows][-2:] == [("user", "Stop."), ("tool", "[heard] Ended the conversation")]
+
+
+def test_made_up_text_is_in_the_chat_marked_as_ignored(tmp_path):
+    audio = [talk(1.5, 3000), talk(2.0, 0)]
+    j, client, board, body = run_turn(tmp_path, "Thank you for watching.", [], audio)
+    rows = [(r["role"], r["content"]) for r in j.memory._query("SELECT role, content FROM messages ORDER BY id")]
+    assert ("user", "Thank you for watching.") in rows
+    assert any(c.startswith("[heard] Ignored: made up from background noise") for _, c in rows)

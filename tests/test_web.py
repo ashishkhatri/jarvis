@@ -415,3 +415,19 @@ def test_quiet_hours_from_the_app_and_by_talking(tmp_path):
     j.settings.quiet_start, j.settings.quiet_end = "22:00", "07:00"
     apply_quiet_hours(j.memory, j.settings)
     assert (j.settings.quiet_start, j.settings.quiet_end) == ("23:00", "06:30")
+
+
+def test_the_chat_shows_what_became_of_things_heard_without_an_answer(tmp_path):
+    j, _ = make(tmp_path, [])
+    j.settings.web_password = "pw"
+    j.memory.log_heard("room:office", "Stop.", "Ended the conversation")
+    j.memory.log("room:office", "user", "What time is it?")
+    j.memory.log("room:office", "tool", "quick_command() -> It's 1:19 AM, sir.")
+    j.memory.log("room:office", "assistant", "It's 1:19 AM, sir.")
+    c = Client(create_web_app(j))
+    c.post("/api/login", json={"password": "pw"})
+    msgs = c.get("/api/history").json()["messages"]
+    stop = next(m for m in msgs if m["text"] == "Stop.")
+    assert stop["role"] == "user" and stop["actions"] == [{"label": "Ended the conversation", "detail": "Ended the conversation"}]
+    reply = next(m for m in msgs if m["role"] == "assistant")
+    assert [a["label"] for a in reply["actions"]] == ["Done without the model"]       # not mixed in

@@ -258,6 +258,11 @@ class RoomSession:
         await self.endpoint.set_state("listening")
         await self._chime()
 
+    def _log_heard(self, text: str, what_happened: str) -> None:
+        memory = getattr(self.brain, "memory", None)
+        if memory is not None and hasattr(memory, "log_heard"):
+            memory.log_heard(self.session_id, text, what_happened)
+
     def _go_idle(self) -> None:
         self.state = IDLE
         self.voice_approval = True   # the conversation's over
@@ -336,9 +341,14 @@ class RoomSession:
                  f" (turn ended by {ended})" if ended else "")
         if hasattr(self.endpointer, "ended_by"):
             self.endpointer.ended_by = ""
+        noise = getattr(text, "dropped", "") or ""
         if heard and is_hallucination(heard):
             log.info("[%s] ignoring %r (likely a mis-hearing of background noise)", self.endpoint.name, heard)
+            noise = (noise + " " + heard).strip()
             heard = ""
+        if noise:
+            self._log_heard(noise, "Ignored: made up from background noise | Speech-to-text produced this from "
+                                   "noise, not from anything said, so it got no answer.")
         if heard and self.state == FOLLOWUP and self.turns and is_own_echo(heard, self.turns[-1][1]):
             log.info("[%s] ignoring %r (Jarvis's own voice picked up by the mic)", self.endpoint.name, heard)
             heard = ""
@@ -353,6 +363,8 @@ class RoomSession:
             self.endpointer.reset(no_speech_timeout=self.followup_seconds)
             await self.endpoint.set_state("listening")
             return
+        if heard and is_dismissal(heard):
+            self._log_heard(heard, "Ended the conversation")
         if not heard or is_dismissal(heard):
             self._go_idle()
             await self.endpoint.set_state("idle")

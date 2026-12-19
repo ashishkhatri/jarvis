@@ -786,7 +786,24 @@ class WebService:
                 "source": _source(r["session"])}
         if role == "assistant":
             item["actions"] = self._actions(r)
+        elif role == "user":
+            notes = self._heard_notes(r)
+            if notes:
+                item["actions"] = notes
         return item
+
+    def _heard_notes(self, r) -> list[dict]:
+        """For something heard that got no answer: what became of it."""
+        rows = self.m._query("SELECT role, content FROM messages WHERE session=? AND id > ? ORDER BY id LIMIT 3",
+                             (r["session"], r["id"]))
+        out = []
+        for x in rows:
+            if x["role"] != "tool" or not x["content"].startswith("[heard] "):
+                break
+            body = x["content"][8:]
+            label, _, detail = body.partition(" | ")
+            out.append({"label": label, "detail": detail or label})
+        return out
 
     def _actions(self, r) -> list[dict]:
         """What Jarvis did for this reply: the tools it used, quick commands, and notes or promises saved."""
@@ -800,7 +817,7 @@ class WebService:
         rows = self.m._query("SELECT id, content FROM messages WHERE session=? AND id > ? AND id < ? "
                              "AND role='tool' ORDER BY id", (sid, prev, nxt))
         mine = [x["content"] for x in rows
-                if (x["id"] < rid) != x["content"].startswith("[memory]")]
+                if (x["id"] < rid) != x["content"].startswith("[memory]") and not x["content"].startswith("[heard] ")]
         return [a for a in (_action(c) for c in mine) if a]
 
     def history(self, before: int | None = None, after: int | None = None, around: int | None = None,

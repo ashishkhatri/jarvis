@@ -263,6 +263,14 @@ class Memory:
         return self._exec("DELETE FROM notes WHERE id=?", (note_id,)).rowcount > 0
 
     # --- conversation log ------------------------------------------------
+    def log_heard(self, session: str, text: str, what_happened: str) -> None:
+        """Something heard that got no answer, so the chat still shows it: what was heard, and a
+        label for what became of it ("Ended the conversation", "Ignored: ...")."""
+        if not (text or "").strip():
+            return
+        self.log(session, "user", text.strip())
+        self.log(session, "tool", f"[heard] {what_happened}")
+
     def log(self, session: str, role: str, content: str) -> None:
         self._exec(
             "INSERT INTO messages(session, role, content, created) VALUES (?, ?, ?, ?)",
