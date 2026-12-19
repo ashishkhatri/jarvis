@@ -660,3 +660,26 @@ def test_you_still_count_when_you_pause_mid_sentence(tmp_path):
     tv = lambda s: _frames(s, 300)                          # noqa: E731
     events = [ep.update(f) for f in _frames(2.0, 4000) + tv(1.0) + _frames(2.0, 3000) + tv(1.0)]
     assert "end" not in events                               # a 1 s pause with the TV on doesn't end it
+
+
+class _EventClient(_LightClient):
+    def subscribe_service_calls(self, cb):
+        self.on_call = cb
+
+
+def test_saying_stop_while_he_talks_plays_the_end_sound(tmp_path):
+    j, _ = make(tmp_path, [])
+    sats = Satellites(j, FakeHub(""))
+    unit = Satellite(sats, "office", "192.168.1.43", "")
+    played = []
+    sats._session_over_sound = lambda u: played.append(u)
+    client = _EventClient()
+
+    async def go():
+        await unit._prefer_hey_jarvis(client)
+        call = type("Call", (), {"service": "esphome.wake_word_detected", "data": {"wake_word": "Stop"}})()
+        client.on_call(call)
+        await asyncio.sleep(0.5)
+
+    asyncio.run(go())
+    assert played == [unit]

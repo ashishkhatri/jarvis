@@ -384,8 +384,15 @@ class Satellite:
             service = getattr(call, "service", "")
             if service == "esphome.wake_word_detected":
                 data = dict(getattr(call, "data", {}) or {})
-                log.info("[%s] the unit detected its wake word%s", self.name,
-                         f" ({data.get('wake_word')})" if data.get("wake_word") else "")
+                word = str(data.get("wake_word") or "")
+                log.info("[%s] the unit detected its wake word%s", self.name, f" ({word})" if word else "")
+                if word.strip().lower() == "stop":
+                    # "Stop" while he talks: the firmware stops him itself and doesn't tell Jarvis the
+                    # conversation's over, so the end sound is played here.
+                    async def ended() -> None:
+                        await asyncio.sleep(0.4)        # let it stop playing first
+                        self.m._session_over_sound(self)
+                    asyncio.ensure_future(ended())
         subscribe = getattr(client, "subscribe_service_calls", None) or getattr(client, "subscribe_home_assistant_actions", None)
         if subscribe is None:
             return
