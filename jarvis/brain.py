@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo
 
 from .approvals import ApprovalGate
 from .memory import Memory
+from .people import address as people_address
 from .tools import ToolContext, ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -256,6 +257,7 @@ class Brain:
         self.monitor = None                                  # server monitoring (set up in app.build)
         self.home = None                                     # Home Assistant (set up in app.build)
         self.briefing = None                                 # the morning briefing (set up in app.build)
+        self.voices = None                                   # telling voices apart (set up in app.build)
 
     # --- prompt ------------------------------------------------------------
     def _persona(self) -> str:
@@ -309,11 +311,31 @@ class Brain:
             f"{self._agenda_block(tz)}\n\n"
             f"# What's scheduled (use these ids with change_event and cancel_event)\n{self._schedule_block(tz)}"
         )
+        who = self._who_block()
+        if who:
+            out += "\n\n# Who's speaking\n" + who
         if related is None:
             related = self._related_notes(text)
         if related:
             out += "\n\n# Notes that may be relevant (from your memory)\n" + related
         return out
+
+    def _who_block(self) -> str:
+        """Who's talking, once Jarvis knows anyone's voice (people.py)."""
+        from . import people
+
+        p = people.current()
+        if p is None or self.voices is None or not self.voices.known():
+            return ""
+        if not p.known:
+            return ("A voice you don't recognise (a guest, or the TV). Help as usual, but you can't do "
+                    "anything that needs approval for them; say so if they ask.")
+        if p.owner:
+            return f"{p.name} (the user)."
+        return (f"{p.name}, not {people.owner_person(self.memory).name}. Address her or him as "
+                f"\"{p.address or p.name}\", not \"{self.settings.user_name}\". The agenda above is {p.name}'s; "
+                f"entries you add go on the {p.calendar} calendar unless another is named. Key facts and "
+                f"notes you save now are kept as {p.name}'s.")
 
     def _agenda_block(self, tz) -> str:
         from .routines import agenda_text
@@ -323,10 +345,18 @@ class Brain:
 
     def _schedule_block(self, tz) -> str:
         from .events import describe_repeat
+        from .people import calendars_shown
+
+        shown = calendars_shown(self.memory)   # the speaker's own calendars and shared ones
+
+        def theirs(calendar) -> bool:
+            return shown is None or calendar in shown
 
         lines = []
         for r in self.memory._query("SELECT * FROM events WHERE kind IN ('reminder','briefing') "
                                     "AND (rrule IS NOT NULL OR rdates != '[]') ORDER BY kind, id"):
+            if not theirs(r["calendar"]):
+                continue
             hhmm = datetime.fromisoformat(r["start"]).strftime("%I:%M %p").lstrip("0")
             what = "Morning briefing" if r["kind"] == "briefing" else f"Repeating reminder: {r['title']}"
             extra = [describe_repeat(r["rrule"]) or "on set dates"]
@@ -335,14 +365,16 @@ class Brain:
             if not r["enabled"]:
                 extra.append("paused")
             lines.append(f"- #{r['id']} {what}, {hhmm} {', '.join(extra)} ({r['calendar']} calendar)")
-        for r in self.memory.pending_reminders(kind="reminder")[:10]:
+        for r in [r for r in self.memory.pending_reminders(kind="reminder") if theirs(r["calendar"])][:10]:
             due = datetime.fromisoformat(r["due_utc"]).astimezone(tz)
             lines.append(f"- One-off reminder #{r['id']} {due.strftime('%a %d %b %I:%M %p')}: {r['text']}")
         since = (datetime.now(timezone.utc) - timedelta(hours=12)).isoformat(timespec="seconds")
         for r in self.memory._query(
-                "SELECT e.title, e.first_utc, l.what FROM occurrence_log l JOIN events e ON e.id=l.event_id "
+                "SELECT e.title, e.first_utc, l.what, e.calendar FROM occurrence_log l JOIN events e ON e.id=l.event_id "
                 "WHERE e.kind='reminder' AND e.rrule IS NULL AND l.what IN ('done','missed') AND e.first_utc >= ? "
                 "ORDER BY e.first_utc", (since,)):
+            if not theirs(r["calendar"]):
+                continue
             due = datetime.fromisoformat(r["first_utc"]).astimezone(tz)
             lines.append(f"- Already announced at {due.strftime('%I:%M %p').lstrip('0')}: {r['title']}"
                          + (" (missed while you were away)" if r["what"] == "missed" else ""))
@@ -446,11 +478,12 @@ class Brain:
     def _recent_actions(self, session: str, since: str, limit: int = 12) -> str:
         """The tool calls and results behind recent replies, which the chat history leaves out."""
         own = session in ("selftest", "bench")
+        where, theirs = self.memory._theirs()   # each person's own conversation (people.py)
         rows = self.memory._query(
             "SELECT content, created FROM messages WHERE role='tool' AND created >= ? "
             "AND content NOT LIKE '[promise check]%' AND content NOT LIKE 'quick_command()%' "
-            + ("AND session=? " if own else "AND session NOT IN ('selftest','bench') ")
-            + "ORDER BY id DESC LIMIT ?", (since, session, limit) if own else (since, limit))
+            + ("AND session=? " if own else "AND session NOT IN ('selftest','bench') ") + where.strip() + " "
+            + "ORDER BY id DESC LIMIT ?", ((since, session) if own else (since,)) + theirs + (limit,))
         tz = ZoneInfo(self.settings.timezone)
         out = []
         for r in reversed(rows):
@@ -528,6 +561,13 @@ class Brain:
         except (json.JSONDecodeError, ValueError) as exc:
             return f"Error: could not read the arguments ({exc}). Try again with valid JSON."
         if tool.requires_approval(args):
+            from . import people
+
+            who = people.current()
+            if who is not None and not who.known:
+                log.info("Not asking approval for %s: a voice Jarvis doesn't recognise", name)
+                return ("Not done: this needs approval, and you don't recognise this voice. Only someone "
+                        "whose voice you know can ask for it.")
             result = await self.gate.request(name, args)
             row = self.memory.pending_approvals()
             if row:
@@ -661,9 +701,14 @@ class Brain:
         answer = yes_or_no(text)
         if answer is None:
             return None  # talking about something else; the approval stays open for a moment
+        from . import people
+
+        if answer == "yes" and (who := people.current()) is not None and not who.known:
+            log.info("Approval #%s: a yes from a voice Jarvis doesn't recognise, not taken", approval_id)
+            return "I don't recognise your voice, so I can't take a yes for that."
         if answer == "yes" and not by_voice_ok:
             log.info("Approval #%s: spoken yes from a locked phone, not taken", approval_id)
-            return (f"Your phone is locked, {self.settings.user_name}, so I can't take a yes for that by voice. "
+            return (f"Your phone is locked, {people_address(self.settings)}, so I can't take a yes for that by voice. "
                     "Unlock it and tap Approve on the notification.")
         self.awaiting.pop(key, None)
         if answer == "yes":
@@ -672,17 +717,82 @@ class Brain:
             self.memory.log(session, "tool", f"[approval #{approval_id} approved] {result}")
             # Said in code, straight from the result. (The model would be reading house states from
             # before the action ran, and has told the user a door was still locked when it wasn't.)
-            return approval_outcome(result, self.settings.user_name)
+            return approval_outcome(result, people_address(self.settings))
         self.gate.deny(approval_id)
         log.info("Approval #%s denied by the user", approval_id)
         self.memory.log(session, "tool", f"[approval #{approval_id} denied]")
-        return f"Understood, {self.settings.user_name}. I've left it as it is."
+        return f"Understood, {people_address(self.settings)}. I've left it as it is."
 
     # --- main loop ---------------------------------------------------------
     async def respond(self, text: str, session: str = "default", channel: str = "text", notify=None,
-                      voice_approval: bool = True, log_user: bool = True) -> str:
+                      voice_approval: bool = True, log_user: bool = True, audio=None) -> str:
         """notify(text) is an optional async callback for interim messages (\"one moment...\").
-        voice_approval=False: a spoken "yes" can't approve anything (the phone is locked)."""
+        voice_approval=False: a spoken "yes" can't approve anything (the phone is locked).
+        audio: what was said (int16, 16 kHz), so Jarvis can tell who's talking (people.py)."""
+        from . import people
+
+        if audio is not None and self.voices is not None and session in self.voices.learning:
+            return await asyncio.to_thread(self._learning_voice, text, session, audio)
+        speaker = await asyncio.to_thread(self._speaker, session, audio)   # (the voice model is real work)
+        tokens = (people.CURRENT.set(speaker), people.AUDIO.set(audio))
+        try:
+            return await self._respond_as(text, session, channel, notify, voice_approval, log_user)
+        finally:
+            people.CURRENT.reset(tokens[0])
+            people.AUDIO.reset(tokens[1])
+
+    def _speaker(self, session: str, audio):
+        """Who's talking: by voice when Jarvis knows some; typed, or before any voice is known, the owner."""
+        from . import people
+
+        voices = self.voices
+        if audio is None or voices is None or not voices.known():
+            return people.owner_person(self.memory)
+        try:
+            person, score = voices.identify(audio, session)
+        except Exception:
+            log.exception("Couldn't tell who was talking")
+            return people.owner_person(self.memory)
+        log.info("Voice: %s (%s)", person.name if person.known else "not recognised",
+                 f"match {score:.2f}" if score is not None else "too short: the last speaker")
+        return person
+
+    def _learning_voice(self, text: str, session: str, audio) -> str:
+        """Learning someone's voice: what they say is a sample, not a request (see learn_voice)."""
+        from . import people
+        from .voice.session import is_dismissal
+
+        state = self.voices.learning[session]
+        learner = people.person_named(self.memory, state.name)
+        token = people.CURRENT.set(learner)            # what's said is logged as theirs
+        try:
+            return self._learning_turn(text, session, audio, state)
+        finally:
+            people.CURRENT.reset(token)
+
+    def _learning_turn(self, text: str, session: str, audio, state) -> str:
+        from . import people
+        from .voice.session import is_dismissal
+
+        self.memory.log(session, "user", text)
+        if is_dismissal(text):
+            self.voices.learning.pop(session, None)
+            reply = f"Alright, I've stopped learning {state.name}'s voice."
+        else:
+            name, left = self.voices.learn(session, audio)
+            person = people.person_named(self.memory, name)
+            if left < 0:
+                reply = "A little longer, please. Say a whole sentence."
+            elif left:
+                reply = f"Got it. {left} more." if left > 1 else "Got it. One more."
+            else:
+                to = (person.address or person.name) if person and not person.owner else self.settings.user_name
+                reply = f"Thank you, {to}. I'll know your voice from now on."
+        self.memory.log(session, "assistant", reply)
+        return reply
+
+    async def _respond_as(self, text: str, session: str, channel: str, notify, voice_approval: bool,
+                          log_user: bool) -> str:
         self._turn = {"model": [], "tools": []}
         started = time.monotonic()
         try:
@@ -763,10 +873,10 @@ class Brain:
         finally:
             producer.cancel()
         if not parts:
-            return f"Sorry, {self.settings.user_name}, I couldn't put the briefing together just now."
+            return f"Sorry, {people_address(self.settings)}, I couldn't put the briefing together just now."
         self.memory.log(session, "assistant", "\n\n".join(parts))
         if notify:
-            return unspoken or f"That's the briefing, {self.settings.user_name}."
+            return unspoken or f"That's the briefing, {people_address(self.settings)}."
         return "\n\n".join(parts)
 
     async def prepare_messages(self, text: str, session: str, channel: str) -> list[dict]:
@@ -863,7 +973,7 @@ class Brain:
                 return quick
             if not online:  # it needs the model, and the model isn't there: keep it for when it's back
                 self.hold_for_model(said, session)
-                reply = (f"I can't reach my thinking model on your PC right now, {self.settings.user_name}, so I've "
+                reply = (f"I can't reach my thinking model on your PC right now, {people_address(self.settings)}, so I've "
                          "kept that and I'll take care of it as soon as it's back.")
                 log.warning("Model at %s isn't reachable; kept the message for later", self.settings.llm_base_url)
                 self.memory.log(session, "assistant", reply)
@@ -877,7 +987,7 @@ class Brain:
 
                 age = self.briefing.outside_age()
                 if notify and (age is None or age > timedelta(hours=REUSE_HOURS)):  # only when it must read every site
-                    await notify(f"Good morning, {self.settings.user_name}. One moment while I gather everything.")
+                    await notify(f"Good morning, {people_address(self.settings)}. One moment while I gather everything.")
                 material = await self.briefing.material()
                 self.briefing.given()
                 return await self._briefing_in_parts(messages[0], material, session, notify)
@@ -988,7 +1098,7 @@ class Brain:
                     # Still claiming it after being told: never send a false "done".
                     log.warning("Reply still claimed an action that didn't run; replacing it: %r", reply)
                     self.memory.log(session, "tool", f"[action check] withheld: {reply}")
-                    reply = (f"I haven't actually done that, {self.settings.user_name}. Nothing ran. "
+                    reply = (f"I haven't actually done that, {people_address(self.settings)}. Nothing ran. "
                              "Say the word and I'll try it properly.")
                     break
                 if reply and not tools_used and not nudged and _PROMISE.search(reply) \

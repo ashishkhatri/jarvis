@@ -77,9 +77,11 @@ def timed_agenda(memory, tz, day: date, today: date | None = None) -> list[tuple
     time off. Sorted all-day first, then by time. Each item says its type, so reminders aren't
     mistaken for appointments, and whether it isn't happening (time off, a holiday, paused)."""
     from .events import day_occurrences, event_info
+    from .people import calendars_shown
 
+    shown = calendars_shown(memory)   # during a turn: the speaker's own calendars and shared ones
     items = [("" if o.all_day else o.start.strftime("%H:%M"), event_info(o, memory, today, with_day=False))
-             for o in day_occurrences(memory, day, tz)]
+             for o in day_occurrences(memory, day, tz) if shown is None or o.calendar in shown]
     return sorted(items, key=lambda x: x[0])   # ("HH:MM" or "" for all-day, item)
 
 

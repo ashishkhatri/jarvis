@@ -1,6 +1,6 @@
 [project]
 name = "jarvis"
-version = "0.21.5"
+version = "0.22.0"
 description = "A personal assistant you own: persona, memory, tools, approvals."
 requires-python = ">=3.11,<3.13"
 dependencies = [
@@ -24,6 +24,7 @@ voice = [
     "piper-tts>=1.3",
     "kokoro-onnx>=0.4",
     "aioesphomeapi>=30",   # room units (ESPHome voice satellites)
+    "sherpa-onnx>=1.10",   # telling voices apart (speaker recognition)
 ]
 
 [project.scripts]

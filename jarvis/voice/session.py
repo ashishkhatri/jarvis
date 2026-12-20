@@ -354,7 +354,7 @@ class RoomSession:
             try:
                 extra = {} if getattr(self, "voice_approval", True) else {"voice_approval": False}
                 reply = await self.brain.respond(heard, session=self.session_id, channel="voice",
-                                                 notify=self._say, **extra)
+                                                 notify=self._say, audio=audio, **extra)
             except Exception:
                 log.exception("brain failed")
                 reply = "Sorry, I can't reach my thinking at the moment."

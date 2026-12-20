@@ -715,7 +715,7 @@ class WebService:
     def _rows(self, where: str, params: list, order: str, limit: int, source: str | None) -> list:
         src, sp = self._source_sql(source)
         return self.m._query(
-            f"SELECT id, session, role, content, created FROM messages WHERE role IN ('user','assistant') "
+            f"SELECT id, session, role, content, created, person FROM messages WHERE role IN ('user','assistant') "
             f"AND {src} AND {where} ORDER BY id {order} LIMIT ?", (*sp, *params, limit))
 
     def _item(self, r) -> dict:
@@ -726,6 +726,8 @@ class WebService:
             text = text.split(",")[0]
         item = {"id": r["id"], "role": "auto" if auto else role, "text": text, "at": r["created"],
                 "source": _source(r["session"])}
+        if "person" in r.keys() and r["person"]:
+            item["who"] = r["person"]   # someone other than the owner was talking (people.py)
         if role == "assistant":
             item["actions"] = self._actions(r)
         elif role == "user":
@@ -828,7 +830,7 @@ class WebService:
         heard = (await asyncio.to_thread(stt.transcribe, audio)).strip()
         if not heard:
             return {"heard": "", "reply": "", "audio": None}
-        reply = await self.j.brain.respond(heard, session=PHONE_SESSION, channel="voice")
+        reply = await self.j.brain.respond(heard, session=PHONE_SESSION, channel="voice", audio=audio)
         speech, rate = await asyncio.to_thread(tts.synthesize, speakable(reply))
         return {"heard": heard, "reply": reply,
                 "audio": base64.b64encode(wav_bytes(speech, rate)).decode() if speech.size else None}

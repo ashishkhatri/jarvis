@@ -80,7 +80,7 @@ class FakeBrain:
         self.replies = list(replies)
         self.heard = []
 
-    async def respond(self, text, session, channel, notify=None):
+    async def respond(self, text, session, channel, notify=None, audio=None):
         assert channel == "voice" and session == "room:test"
         self.heard.append(text)
         return self.replies.pop(0)
@@ -371,7 +371,7 @@ def test_tap_to_talk_listens_without_the_wake_word():
 
 def test_a_locked_phone_conversation_tells_the_brain_no_spoken_approvals():
     class Brain(FakeBrain):
-        async def respond(self, text, session, channel, notify=None, voice_approval=True):
+        async def respond(self, text, session, channel, notify=None, voice_approval=True, audio=None):
             self.approval = voice_approval
             return await super().respond(text, session, channel, notify)
     frames = quiet(5) + loud(15) + quiet(12) + quiet(30)

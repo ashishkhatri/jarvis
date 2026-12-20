@@ -187,9 +187,12 @@ def calendars(memory) -> list:
 
 
 def calendar_named(memory, name: str | None) -> str:
-    """The stored name for a calendar the user or model named (any case); the default if none given."""
+    """The stored name for a calendar the user or model named (any case); if none is given, the
+    calendar of whoever is talking (people.py), else the default."""
     if not name or not name.strip():
-        return DEFAULT_CALENDAR
+        from .people import default_calendar
+
+        return default_calendar(memory) or DEFAULT_CALENDAR
     for c in calendars(memory):
         if c["name"].lower() == name.strip().lower():
             return c["name"]

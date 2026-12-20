@@ -352,7 +352,7 @@ function msgNode(m, extra = "") {
     wrap.appendChild(acts);
   }
   const meta = document.createElement("div"); meta.className = "msg-meta";
-  meta.textContent = [timeLabel(at), m.source && m.source !== "Typed" ? m.source : ""].filter(Boolean).join(" · ");
+  meta.textContent = [m.who || "", timeLabel(at), m.source && m.source !== "Typed" ? m.source : ""].filter(Boolean).join(" · ");
   meta.title = at.toLocaleString();
   wrap.appendChild(meta);
   return wrap;

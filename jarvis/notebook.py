@@ -246,16 +246,21 @@ class Notebook:
 
     # --- past conversations ------------------------------------------------------
     def exchanges(self, where: str = "", params: tuple = (), limit: int = 50, order: str = "DESC") -> list[dict]:
-        """What the user said and what Jarvis answered, as pairs, from every device."""
+        """What the user said and what Jarvis answered, as pairs, from every device (during a turn,
+        only the conversations the person talking may use, like their notes: people.py)."""
+        from .people import visible_owners
+
         marks = ",".join("?" * len(SKIP_SESSIONS))
+        owners = visible_owners()
+        whose = f"AND u.person IN ({','.join('?' * len(owners))})" if owners is not None else ""
         rows = self.memory._query(
             f"""SELECT u.id, u.session, u.content AS said, u.created,
                    (SELECT a.content FROM messages a WHERE a.session = u.session AND a.role = 'assistant'
                     AND a.id > u.id ORDER BY a.id LIMIT 1) AS reply
                 FROM messages u
-                WHERE u.role = 'user' AND u.content NOT LIKE '[%' AND u.session NOT IN ({marks}) {where}
+                WHERE u.role = 'user' AND u.content NOT LIKE '[%' AND u.session NOT IN ({marks}) {whose} {where}
                 ORDER BY u.id {order} LIMIT ?""",
-            (*SKIP_SESSIONS, *params, limit))
+            (*SKIP_SESSIONS, *(owners or ()), *params, limit))
         return [dict(r) for r in rows]
 
     async def _exchange_vectors(self, backfill: int = 0) -> dict[int, list[float]]:

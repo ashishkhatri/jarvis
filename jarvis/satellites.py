@@ -792,7 +792,7 @@ class Satellites:
                 self._session_over_sound(unit)
                 return
             unit.send("INTENT_START")
-            await self._answer(unit, conversation_id, heard, tts)
+            await self._answer(unit, conversation_id, heard, tts, pcm)
             log.info("[%s] turn took %.1f s to start speaking", unit.name, time.monotonic() - started)
         except asyncio.CancelledError:
             raise
@@ -939,7 +939,7 @@ class Satellites:
         except Exception as exc:
             log.info("[%s] couldn't play the done-listening sound: %s", unit.name, exc)
 
-    async def _answer(self, unit: Satellite, conversation_id: str, heard: str, tts) -> None:
+    async def _answer(self, unit: Satellite, conversation_id: str, heard: str, tts, pcm=None) -> None:
         from .voice.engines import phrases, trim_silence, with_pause
 
         sid, stream = self.streams.open(getattr(tts, "sample_rate", 0))
@@ -971,7 +971,7 @@ class Satellites:
             await speak(text)
 
         try:
-            reply = await self.j.brain.respond(heard, session=unit.session, channel="voice", notify=notify)
+            reply = await self.j.brain.respond(heard, session=unit.session, channel="voice", notify=notify, audio=pcm)
             begin(reply, more_to_come=False)
             await speak(reply)
         finally:

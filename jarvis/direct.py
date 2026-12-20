@@ -18,6 +18,7 @@ from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from .intents import _and, _c, _core, clock
+from .people import address
 
 log = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ async def direct_reply(brain, text: str, session: str) -> str | None:
     s = brain.settings
     tz = ZoneInfo(s.timezone)
     now = datetime.now(tz)
-    name = s.user_name
+    name = address(s)
     low = text.strip().lower()
 
     if not core and re.search(r"\b(?:hey|hi|hello|jarvis)\b", low):  # just "Hey Jarvis"

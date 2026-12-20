@@ -106,6 +106,10 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     briefing.brain = brain
     brain.profile = load_profile(settings)
     brain.notebook = Notebook(settings, memory, client)
+    from .voices import make_voices, register_voice_tools
+
+    brain.voices = make_voices(memory, settings)
+    register_voice_tools(registry, brain)
     brain.notebook.home = home
     brain.notebook.think_off = brain.profile.get("think_off", {})
     register_deep_tools(registry, brain)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 
+from ..people import address
 from . import ToolContext, ToolRegistry
 
 log = logging.getLogger(__name__)
@@ -33,7 +34,7 @@ def register_deep_tools(registry: ToolRegistry, brain) -> None:
         notify = ctx.extras.get("notify")
         if notify:
             try:
-                await notify("One moment, sir. Let me think that through.")
+                await notify(f"One moment, {address(ctx.settings)}. Let me think that through.")
             except Exception:
                 log.exception("notify failed")
         s = brain.settings

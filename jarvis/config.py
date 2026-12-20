@@ -53,6 +53,7 @@ class Settings:
     email_folder: str = "INBOX"
     satellites: str = ""                # room units: "office@192.168.1.50, bedroom@192.168.1.51"
     satellite_key: str = ""             # their ESPHome API encryption key (api_key in its secrets)
+    voice_match: float = 0.5   # how alike a voice must be to one Jarvis knows (0-1) to count as theirs
     satellite_wake_word: str = "jarvis"   # which of the unit's wake words: part of its name, e.g. "jarvis", "nabu"
     satellite_wake_sensitivity: str = ""  # "slightly", "moderately" or "very" sensitive; empty: leave it
     speech_pause: float = 1.6           # seconds of quiet that end what you're saying (rooms, units, phone)
@@ -172,6 +173,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         satellites=env.get("SATELLITES", "").strip(),
         satellite_key=env.get("SATELLITE_KEY", "").strip(),
         satellite_volume=int(env.get("SATELLITE_VOLUME", "90").strip() or 90),
+        voice_match=float(env.get("VOICE_MATCH", "0.5") or 0.5),
         satellite_wake_word=env.get("SATELLITE_WAKE_WORD", "").strip() or "jarvis",
         satellite_wake_sensitivity=env.get("SATELLITE_WAKE_SENSITIVITY", "").strip().lower(),
         speech_pause=float(env.get("SPEECH_PAUSE", "1.6").strip() or 1.6),

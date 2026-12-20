@@ -136,6 +136,10 @@ Then say **"Okay Nabu, what time is it?"** (or your wake word)
 - **Ending a conversation:** "never mind", "stop", "that's all", "stop listening" or "goodbye",
   on their own, end it without an answer. That's useful after he asks you a question, since he
   keeps listening for your reply.
+- **Who's talking:** say "learn my voice, I'm <name>" (with how to address you, if you're not
+  the owner), then three sentences when he asks. After that he knows you on every unit and the
+  phone: your own calendar, your own memory and conversation. A voice he doesn't know can't do
+  anything that needs approval. `VOICE_MATCH` tunes how alike a voice must be.
 - **Mic off:** the **Mute** button. The mics are cut in hardware until you press it again.
 
 ## Settings (in `.env`)

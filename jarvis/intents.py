@@ -18,6 +18,8 @@ import re
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from .people import address
+
 _LEAD = re.compile(r"^(?:(?:hey|hi|ok|okay|so|um|uh|and|but|well|jarvis|please|alright|right)\b[,.!]?\s*)+", re.I)
 _ASK = re.compile(r"^(?:(?:can|could|would|will) you (?:please )?|please )", re.I)
 _TAIL = re.compile(r"(?:,?\s+(?:please|now|right now|then|jarvis|sir|for me|thanks|thank you))+$", re.I)
@@ -129,7 +131,7 @@ def _list_add(memory, settings, raw_items: str, raw_list: str, said_list: bool) 
         create_list(memory, lname)
         lst = find_list(memory, lname)
     added = add_items(memory, lst["id"], items)
-    name = settings.user_name
+    name = address(settings)
     if new:
         return f"Started {_your(lst)} with {_and(added)}, {name}."
     if not added:
@@ -172,7 +174,7 @@ def _list_change(memory, settings, raw_items: str, raw_list: str, remove: bool) 
         else:
             memory._exec("UPDATE list_items SET done=1 WHERE id=?", (hits[0]["id"],))
         done.append(hits[0]["text"])
-    name = settings.user_name
+    name = address(settings)
     if not done:
         return f"I couldn't find {_and(missing)} on {_your(lst)}, {name}."
     out = f"{'Took' if remove else 'Ticked'} {_and(done)} off {_your(lst)}, {name}."
@@ -290,7 +292,7 @@ def _tracker_log(memory, settings, core: str, tz, now: datetime) -> str | None:
     t = memory._query("SELECT * FROM trackers WHERE id=?", (t["id"],))[0]
     status = spoken_status(memory, t, tz)
     nxt = status.split(". ", 1)[1] if ". " in status else ""
-    out = f"Logged {t['name']} at {clock(when or now)}, {settings.user_name}."
+    out = f"Logged {t['name']} at {clock(when or now)}, {address(settings)}."
     if early:
         out += f" Careful, that was early: the next one wasn't allowed until {_clock(early, tz)}."
     return f"{out} {nxt}".strip()
@@ -383,7 +385,7 @@ def _remind(memory, settings, what: str, when: datetime, tz, now: datetime) -> s
         return None
     what = to_you(what)
     memory.add_reminder(when.astimezone(_tz.utc).isoformat(timespec="seconds"), what)
-    return f"I'll remind you at {_clock(when.astimezone(_tz.utc), tz)} to {what}, {settings.user_name}."
+    return f"I'll remind you at {_clock(when.astimezone(_tz.utc), tz)} to {what}, {address(settings)}."
 
 
 def fast_reply(text: str, settings, memory=None, now: datetime | None = None) -> str | None:
@@ -391,7 +393,7 @@ def fast_reply(text: str, settings, memory=None, now: datetime | None = None) ->
     core = _core(text)
     tz = ZoneInfo(settings.timezone)
     now = (now or datetime.now(tz)).astimezone(tz)
-    name = settings.user_name
+    name = address(settings)
     if TIME.match(core):
         return f"It's {clock(now)}, {name}."
     if DATE.match(core):

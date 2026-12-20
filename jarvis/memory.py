@@ -23,12 +23,14 @@ SCHEMA = """
 CREATE TABLE IF NOT EXISTS facts (
     id INTEGER PRIMARY KEY,
     text TEXT NOT NULL,
-    created TEXT NOT NULL
+    created TEXT NOT NULL,
+    owner TEXT NOT NULL DEFAULT ''   -- whose: '' = the owner's, else the person's name (people.py)
 );
 CREATE TABLE IF NOT EXISTS notes (
     id INTEGER PRIMARY KEY,
     text TEXT NOT NULL,
-    created TEXT NOT NULL
+    created TEXT NOT NULL,
+    owner TEXT NOT NULL DEFAULT ''
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
     text, content='notes', content_rowid='id'
@@ -48,7 +50,8 @@ CREATE TABLE IF NOT EXISTS messages (
     session TEXT NOT NULL,
     role TEXT NOT NULL,          -- user | assistant | tool
     content TEXT NOT NULL,
-    created TEXT NOT NULL
+    created TEXT NOT NULL,
+    person TEXT NOT NULL DEFAULT ''   -- who was talking: '' = the owner, else their name (people.py)
 );
 CREATE INDEX IF NOT EXISTS messages_session ON messages(session, id);
 CREATE TABLE IF NOT EXISTS approvals (
@@ -85,7 +88,21 @@ CREATE TABLE IF NOT EXISTS events (
 CREATE INDEX IF NOT EXISTS events_range ON events(first_utc, last_utc);
 CREATE TABLE IF NOT EXISTS calendars (
     name TEXT PRIMARY KEY,
-    pauses_for_time_off INTEGER NOT NULL DEFAULT 0
+    pauses_for_time_off INTEGER NOT NULL DEFAULT 0,
+    owner TEXT NOT NULL DEFAULT ''   -- '' = the owner's, 'shared' = everyone's, else a person's name
+);
+CREATE TABLE IF NOT EXISTS people (
+    name TEXT PRIMARY KEY,
+    address TEXT NOT NULL DEFAULT '',   -- how Jarvis addresses them ("ma'am"); '' = the owner's setting
+    calendar TEXT NOT NULL,
+    owner INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS voice_samples (
+    id INTEGER PRIMARY KEY,
+    person TEXT NOT NULL,
+    vec BLOB NOT NULL,                  -- float32 speaker embedding, unit length (voices.py)
+    seconds REAL NOT NULL,
+    created TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS occurrence_log (
     event_id INTEGER NOT NULL,
@@ -129,9 +146,19 @@ class Memory:
             for col, decl in (("kind", "TEXT NOT NULL DEFAULT 'event'"), ("rdates", "TEXT NOT NULL DEFAULT '[]'"),
                               ("skip_holidays", "INTEGER NOT NULL DEFAULT 0"), ("enabled", "INTEGER NOT NULL DEFAULT 1")):
                 self._db.execute(f"ALTER TABLE events ADD COLUMN {col} {decl}")
+        have = {r[1] for r in self._db.execute("PRAGMA table_info(messages)")}
+        if have and "person" not in have:
+            self._db.execute("ALTER TABLE messages ADD COLUMN person TEXT NOT NULL DEFAULT ''")
+        for table in ("facts", "notes", "calendars"):   # whose (people.py), for databases from before
+            have = {r[1] for r in self._db.execute(f"PRAGMA table_info({table})")}
+            if have and "owner" not in have:
+                self._db.execute(f"ALTER TABLE {table} ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
+                if table == "calendars":
+                    self._db.execute("UPDATE calendars SET owner='shared' WHERE name='Household'")
         self._db.executescript(SCHEMA)
-        for name, pauses in (("Ashish", 0), ("Work", 1), ("Household", 0)):
-            self._db.execute("INSERT OR IGNORE INTO calendars(name, pauses_for_time_off) VALUES (?, ?)", (name, pauses))
+        for name, pauses, owner in (("Ashish", 0, ""), ("Work", 1, ""), ("Household", 0, "shared")):
+            self._db.execute("INSERT OR IGNORE INTO calendars(name, pauses_for_time_off, owner) VALUES (?, ?, ?)",
+                             (name, pauses, owner))
         self._db.commit()
         from .calendar_move import move_into_calendar
 
@@ -166,13 +193,16 @@ class Memory:
         return len(wa & wb) / max(1, len(wa | wb)) >= 0.6 or wa <= wb or wb <= wa
 
     def add_fact(self, text: str) -> int:
-        """Save a key fact; an older version of the same fact is replaced, not duplicated."""
-        text = text.strip()
-        for row in self.list_facts():
+        """Save a key fact, as the speaker's (people.py); an older version of the same fact of
+        theirs is replaced, not duplicated."""
+        from .people import memory_owner
+
+        text, owner = text.strip(), memory_owner()
+        for row in self._query("SELECT id, text FROM facts WHERE owner=? ORDER BY id", (owner,)):
             if self._same_fact(row["text"], text):
                 self._exec("UPDATE facts SET text=?, created=? WHERE id=?", (text, now_utc(), row["id"]))
                 return row["id"]
-        return self._exec("INSERT INTO facts(text, created) VALUES (?, ?)", (text, now_utc())).lastrowid
+        return self._exec("INSERT INTO facts(text, created, owner) VALUES (?, ?, ?)", (text, now_utc(), owner)).lastrowid
 
     def tidy_facts(self) -> int:
         """Merge duplicate key facts already saved (keeps the newest wording). Returns how many went."""
@@ -196,8 +226,19 @@ class Memory:
         return [f for f in self.list_facts()
                 if any(w and w in f["text"].lower() for w in words)]
 
+    def _whose(self, alias: str = "") -> tuple[str, tuple]:
+        """SQL limiting facts or notes to those the person speaking may use (people.py)."""
+        from .people import visible_owners
+
+        owners = visible_owners()
+        if owners is None:
+            return "", ()
+        col = f"{alias}.owner" if alias else "owner"
+        return f" AND {col} IN ({','.join('?' * len(owners))})", owners
+
     def list_facts(self) -> list[sqlite3.Row]:
-        return self._query("SELECT id, text FROM facts ORDER BY id")
+        where, params = self._whose()
+        return self._query("SELECT id, text, owner FROM facts WHERE 1=1" + where + " ORDER BY id", params)
 
     _NOT_NAMES = {"The", "A", "An", "He", "She", "They", "It", "His", "Her", "Their", "This", "That",
                   "User", "Users", "Jarvis", "I", "When", "If", "And", "But", "Or", "On", "In", "At",
@@ -230,30 +271,36 @@ class Memory:
         return self._exec("UPDATE notes SET text=? WHERE id=?", (text.strip(), note_id)).rowcount > 0
 
     def list_notes(self, limit: int = 200) -> list[sqlite3.Row]:
-        return self._query("SELECT id, text, created FROM notes ORDER BY id DESC LIMIT ?", (limit,))
+        where, params = self._whose()
+        return self._query("SELECT id, text, created, owner FROM notes WHERE 1=1" + where
+                           + " ORDER BY id DESC LIMIT ?", params + (limit,))
 
     def remove_fact(self, fact_id: int) -> bool:
         return self._exec("DELETE FROM facts WHERE id=?", (fact_id,)).rowcount > 0
 
     # --- notes -----------------------------------------------------------
     def add_note(self, text: str) -> int:
+        from .people import memory_owner
+
         return self._exec(
-            "INSERT INTO notes(text, created) VALUES (?, ?)", (text.strip(), now_utc())
+            "INSERT INTO notes(text, created, owner) VALUES (?, ?, ?)", (text.strip(), now_utc(), memory_owner())
         ).lastrowid
 
     def search_notes(self, query: str, limit: int = 5) -> list[sqlite3.Row]:
         q = _fts_query(query)
         if not q:
             return []
+        where, params = self._whose("n")
         return self._query(
             """SELECT n.id, n.text, n.created FROM notes_fts f
                JOIN notes n ON n.id = f.rowid
-               WHERE notes_fts MATCH ? ORDER BY bm25(notes_fts) LIMIT ?""",
-            (q, limit),
+               WHERE notes_fts MATCH ?""" + where + " ORDER BY bm25(notes_fts) LIMIT ?",
+            (q,) + params + (limit,),
         )
 
     def get_note(self, note_id: int) -> sqlite3.Row | None:
-        rows = self._query("SELECT id, text, created FROM notes WHERE id=?", (note_id,))
+        where, params = self._whose()
+        rows = self._query("SELECT id, text, created FROM notes WHERE id=?" + where, (note_id,) + params)
         return rows[0] if rows else None
 
     def delete_note(self, note_id: int) -> bool:
@@ -269,29 +316,40 @@ class Memory:
         self.log(session, "tool", f"[heard] {what_happened}")
 
     def log(self, session: str, role: str, content: str) -> None:
+        from .people import memory_owner
+
         self._exec(
-            "INSERT INTO messages(session, role, content, created) VALUES (?, ?, ?, ?)",
-            (session, role, content, now_utc()),
+            "INSERT INTO messages(session, role, content, created, person) VALUES (?, ?, ?, ?, ?)",
+            (session, role, content, now_utc(), memory_owner()),
         )
+
+    def _theirs(self) -> tuple[str, tuple]:
+        """SQL keeping a conversation to the person talking now (each has their own thread)."""
+        from .people import current, memory_owner
+
+        return ("", ()) if current() is None else (" AND person=?", (memory_owner(),))
 
     def recent_messages(self, session: str, limit: int, since: str | None = None) -> list[sqlite3.Row]:
         """Most recent user/assistant turns for a session, oldest first (optionally only after `since`)."""
+        where, params = self._theirs()
         rows = self._query(
             """SELECT role, content, created FROM messages
-               WHERE session=? AND role IN ('user','assistant') AND created >= ?
-               ORDER BY id DESC LIMIT ?""",
-            (session, since or "", limit),
+               WHERE session=? AND role IN ('user','assistant') AND created >= ?""" + where
+            + " ORDER BY id DESC LIMIT ?",
+            (session, since or "") + params + (limit,),
         )
         return list(reversed(rows))
 
     def recent_conversation(self, limit: int, since: str, skip_sessions=("selftest", "bench")) -> list[sqlite3.Row]:
-        """The latest user/assistant turns from every device, oldest first: one conversation with the user."""
+        """The latest user/assistant turns from every device, oldest first: one conversation with
+        whoever is talking (each person has their own, people.py)."""
         marks = ",".join("?" * len(skip_sessions))
+        where, params = self._theirs()
         rows = self._query(
             f"""SELECT role, content, created FROM messages
-               WHERE role IN ('user','assistant') AND created >= ? AND session NOT IN ({marks})
-               ORDER BY id DESC LIMIT ?""",
-            (since, *skip_sessions, limit),
+               WHERE role IN ('user','assistant') AND created >= ? AND session NOT IN ({marks})""" + where
+            + " ORDER BY id DESC LIMIT ?",
+            (since, *skip_sessions) + params + (limit,),
         )
         return list(reversed(rows))
 
@@ -299,7 +357,7 @@ class Memory:
         """User and assistant messages from every conversation, newest first, older than before_id."""
         marks = ",".join("?" * len(skip_sessions))
         return self._query(
-            f"""SELECT id, session, role, content, created FROM messages
+            f"""SELECT id, session, role, content, created, person FROM messages
                 WHERE role IN ('user','assistant') AND id < ? AND session NOT IN ({marks})
                 ORDER BY id DESC LIMIT ?""",
             (before_id or 2**62, *skip_sessions, limit),
@@ -330,16 +388,19 @@ class Memory:
     # calendar (`events`, kind reminder/followup); `due_utc` is the time in UTC.
     def _one_offs(self, where: str = "", params: tuple = ()) -> list[dict]:
         rows = self._query(
-            "SELECT e.id, e.first_utc AS due_utc, e.title AS text, e.kind FROM events e "
+            "SELECT e.id, e.first_utc AS due_utc, e.title AS text, e.kind, e.calendar FROM events e "
             "WHERE e.kind IN ('reminder','followup') AND e.rrule IS NULL AND e.rdates='[]' AND e.enabled=1 "
             "AND NOT EXISTS (SELECT 1 FROM occurrence_log l WHERE l.event_id=e.id AND l.what IN ('done','missed'))"
             + where + " ORDER BY e.first_utc", params)
         return [dict(r) for r in rows]
 
-    def add_reminder(self, due_utc: str, text: str, kind: str = "reminder", calendar: str = "Ashish") -> int:
+    def add_reminder(self, due_utc: str, text: str, kind: str = "reminder", calendar: str | None = None) -> int:
+        """A one-off reminder (or follow-up), on the speaker's calendar unless another is given."""
         from zoneinfo import ZoneInfo
 
-        from .events import save_event
+        from .events import calendar_named, save_event
+
+        calendar = calendar_named(self, calendar)
 
         local = datetime.fromisoformat(due_utc).astimezone(ZoneInfo(self.tz)).replace(tzinfo=None, second=0,
                                                                                       microsecond=0)

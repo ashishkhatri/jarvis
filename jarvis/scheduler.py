@@ -111,7 +111,7 @@ class Scheduler:
                 mem.hold(f"Missed reminder while I was offline: {r['text']}")
                 continue
             mem.set_reminder_status(r["id"], "delivered")
-            name = self.j.settings.user_name
+            name = self._for_whom(r.get("calendar"))
             if late > timedelta(minutes=5):
                 await self._say(f"{name.capitalize()}, earlier you asked me to remind you: {r['text']}.")
             else:
@@ -134,6 +134,13 @@ class Scheduler:
         if self._last_alert_check is None or now - self._last_alert_check >= timedelta(seconds=55):
             self._last_alert_check = now
             await self._event_alerts()
+
+    def _for_whom(self, calendar: str | None) -> str:
+        """Who a reminder is for, to say it to: on someone else's own calendar, them by name (the
+        room is shared); otherwise the owner, as JARVIS_USER_NAME."""
+        rows = self.j.memory._query("SELECT owner FROM calendars WHERE name=?", (calendar or "",))
+        owner = rows[0]["owner"] if rows else ""
+        return owner if owner not in ("", "shared") else self.j.settings.user_name
 
     async def _check_servers(self, monitor) -> None:
         """Speak up when a server problem starts or ends. Critical ones can't wait for morning."""
@@ -260,7 +267,7 @@ class Scheduler:
             if o.kind == "briefing":
                 await self.briefing()
             else:
-                await self._say(f"Pardon the interruption, {self.j.settings.user_name}. A reminder: {o.title}.")
+                await self._say(f"Pardon the interruption, {self._for_whom(o.calendar)}. A reminder: {o.title}.")
 
     async def briefing(self) -> None:
         b = self.j.brain.briefing
