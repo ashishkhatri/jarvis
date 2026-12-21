@@ -445,7 +445,8 @@ def test_claiming_to_switch_things_without_doing_it_gets_a_second_look(tmp_path)
     j, client = make(tmp_path, ["I've turned off the Ashish Light in the Den and the Garage Light.",
                                 [("get_time", {})], "Done, sir."])
     # a look at the time isn't turning anything off: the claim isn't sent
-    assert "haven't actually done that" in run(j.brain.respond("turn off all the lights"))
+    reply = run(j.brain.respond("turn off all the lights"))
+    assert reply.startswith("I nearly told you \u201cI've turned off the Ashish Light") and "nothing was done" in reply
     for answer in ["The back door is closed, sir.", "Closed, sir.", "Locked and closed, sir."]:
         sub = tmp_path / str(abs(hash(answer)))
         sub.mkdir()
@@ -458,7 +459,7 @@ def test_a_claimed_action_that_never_ran_is_never_sent(tmp_path):
     j, client = make(tmp_path, ["The front door is unlocked now, sir.",
                                 "I've unlocked the front door, sir."])  # still claiming it after the check
     reply = run(j.brain.respond("Yes."))
-    assert "haven't actually done that" in reply and "Nothing ran" in reply
+    assert reply == "I nearly told you \u201cI've unlocked the front door, sir.\u201d, sir, but that isn't true: nothing was done. Say the word and I'll do it properly."
     assert "NOTHING has changed" in client.requests[1]["messages"][-1]["content"]
 
 
@@ -489,12 +490,12 @@ def test_a_house_command_with_no_action_cannot_be_answered_as_done(tmp_path):
     # "unlock the front door." -> "Front door unlocked, sir." with no tool at all
     j, client = make(tmp_path, ["Front door unlocked, sir.", "Front door unlocked, sir."])
     reply = run(j.brain.respond("unlock the front door."))
-    assert "haven't actually done that" in reply
+    assert "nothing ran" in reply or "nothing was done" in reply
     # "Yes" to "shall I run it?" -> "Running the toggle script now, sir." with no tool
     j2dir = tmp_path / "b"; j2dir.mkdir()
     j2, c2 = make(j2dir, ["Running the toggle script now, sir.", "Running the toggle script now, sir."])
     j2.memory.log("default", "assistant", "Would you like me to run it now to unlock the door?")
-    assert "haven't actually done that" in run(j2.brain.respond("Yes."))
+    assert run(j2.brain.respond("Yes.")) == "I haven't done that, sir: nothing ran. Say the word and I'll do it properly."
 
 
 def test_honest_answers_to_a_command_pass(tmp_path):

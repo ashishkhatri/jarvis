@@ -103,6 +103,26 @@ _DO_ASK = re.compile(r"\b(?:shall i|should i|want me to|would you like me to|do 
                      r"\b(?:turn|switch|unlock|lock|open|close|run|start|activate|toggle|dim|arm|disarm)\b",
                      re.IGNORECASE)
 # Replies that don't claim it was done: questions, refusals, "it's already locked".
+def _withheld(reply: str, address: str) -> str:
+    """What to say instead of a reply that claims something was done when nothing ran: which
+    claim it was, so it's clear what didn't happen."""
+    m = _DONE_CLAIM.search(reply)
+    if m:
+        sentences = re.split(r"(?<=[.!?])\s+", reply)
+        pos = 0
+        for s in sentences:
+            start = reply.find(s, pos)
+            if start <= m.start() < start + len(s):
+                claim = s.strip()
+                break
+            pos = start + len(s)
+        else:
+            claim = m.group(0)
+        return (f"I nearly told you \u201c{claim}\u201d, {address}, but that isn't true: nothing was done. "
+                "Say the word and I'll do it properly.")
+    return f"I haven't done that, {address}: nothing ran. Say the word and I'll do it properly."
+
+
 _NOT_DONE = re.compile(r"\?\s*$|\b(?:haven't|have not|didn't|did not|can't|cannot|couldn't|could not|unable|"
                        r"already|isn't|is not|aren't|wasn't|won't|not able|no (?:such|device)|nothing ran)\b",
                        re.IGNORECASE)
@@ -547,6 +567,60 @@ class Brain:
             return ""
         return "\n".join(f"- #{r['id']}: {r['text']}" for r in rows)
 
+    # Arguments that are times or free text, not the name of a thing.
+    _NOT_NAMES = {"when", "date", "time", "start", "end", "due", "due_local", "at", "every", "per", "text",
+                  "note", "notes", "message", "body", "content", "reason", "url", "question", "lesson",
+                  "situation", "source", "phrase", "description", "summary", "answer", "month", "from", "to"}
+
+    def _taught_about(self, raw_args: str) -> str:
+        """Lessons and notes about the things a tool call names, that weren't already in view.
+
+        Lessons and notes are first picked by the user's words; but "I took my medicine" doesn't
+        say "Prilosec", and the lesson about Prilosec only applies once Jarvis has worked out
+        that's what was meant. A tool call names it (log_event tracker=Prilosec), so look again
+        by that name, and hand him what he was taught about it before he answers."""
+        from . import lessons
+
+        shown = getattr(self, "_shown", None)
+        if shown is None:
+            return ""
+        try:
+            args = json.loads(raw_args) if raw_args else {}
+        except json.JSONDecodeError:
+            return ""
+        if not isinstance(args, dict):
+            return ""
+        names = [v.strip() for k, v in args.items() if isinstance(v, str) and k not in self._NOT_NAMES
+                 and v.strip() and len(v) <= 60 and len(v.split()) <= 5]
+        people_names = {r["name"].lower() for r in self.memory._query("SELECT name FROM people")} \
+            if self.memory._query("SELECT name FROM sqlite_master WHERE name='people'") else set()
+        from .events import DEFAULT_CALENDAR
+
+        people_names |= {self.settings.user_name.lower(), DEFAULT_CALENDAR.lower()}
+        out = []
+        for name in names:
+            key = " ".join(lessons.name_words(name, people_names))
+            if not key or key in shown["names"]:
+                continue
+            shown["names"].add(key)
+            try:
+                found = [r for r in lessons.about(self.memory, name, people_names) if r["id"] not in shown["lessons"]]
+                notes = [n for n in lessons.notes_about(self.memory, name, people_names)
+                         if n["id"] not in shown["notes"]]
+            except Exception:
+                log.exception("Looking up what was taught about %r failed", name)
+                continue
+            shown["lessons"] |= {r["id"] for r in found}
+            shown["notes"] |= {n["id"] for n in notes}
+            if found:
+                log.info("Lessons about %r, found by name after the tool call: %s", name, [r["id"] for r in found])
+            out += [f"- [lesson #{r['id']}] When {r['situation']}: {r['lesson']}" for r in found]
+            out += [f"- [note #{n['id']}] {n['text']}" for n in notes]
+        if not out:
+            return ""
+        return ("What the user has taught you about this (follow the lessons now, as part of this "
+                "request):\n" + "\n".join(out))
+
     # --- tools -------------------------------------------------------------
     async def _run_tool(self, name: str, raw_args: str, ctx: ToolContext) -> str:
         started = time.monotonic()
@@ -889,8 +963,10 @@ class Brain:
         """Everything sent to the model for this message: the system prompt, recent
         conversation, and the <context> block (notes, the house, the briefing, what was done)."""
         related = None
+        self._shown = {"lessons": set(), "notes": set(), "names": set()}   # see _taught_about
         if self.notebook:
             found = await self.notebook.search(text, limit=3, strict=True)
+            self._shown["notes"] |= {n["id"] for n in found}
             related = "\n".join(f"- #{n['id']}: {n['text']}" for n in found)
             # Earlier conversations about the same thing, from before what's already in view.
             window = max(self.started, self.fresh_start(), datetime.now(timezone.utc) - timedelta(minutes=30))
@@ -925,6 +1001,7 @@ class Brain:
         except Exception:
             log.exception("Looking up lessons failed")
             found = []
+        self._shown["lessons"] |= {r["id"] for r in found}
         block = lessons.context_block(found)
         if block:
             home = block + ("\n\n# " + home if home else "")
@@ -1111,8 +1188,7 @@ class Brain:
                     # Still claiming it after being told: never send a false "done".
                     log.warning("Reply still claimed an action that didn't run; replacing it: %r", reply)
                     self.memory.log(session, "tool", f"[action check] withheld: {reply}")
-                    reply = (f"I haven't actually done that, {people_address(self.settings)}. Nothing ran. "
-                             "Say the word and I'll try it properly.")
+                    reply = _withheld(reply, people_address(self.settings))
                     break
                 if reply and not tools_used and not nudged and _PROMISE.search(reply) \
                         and _round < self.settings.max_tool_rounds \
@@ -1153,6 +1229,9 @@ class Brain:
                 elif tc.function.name not in READ_ONLY and not _FAILED.search(result[:300]) and (
                         "NOT confirmed" not in result or "Done and confirmed" in result):
                     acted = True
+                taught = self._taught_about(tc.function.arguments)
+                if taught:
+                    result += "\n\n" + taught
                 self.memory.log(session, "tool", f"{tc.function.name}({tc.function.arguments}) -> {result}")
                 messages.append({"role": "tool", "tool_call_id": tc.id, "content": result})
 

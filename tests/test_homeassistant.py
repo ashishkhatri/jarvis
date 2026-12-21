@@ -288,7 +288,7 @@ def test_jarvis_cant_say_done_when_the_device_didnt_change(tmp_path, ha, monkeyp
     j, client = setup_home(tmp_path, [[("control_home", {"target": "the living room lamp", "action": "off"})],
                                       "The lamp is off now, sir.", "The lamp is off now, sir."])
     reply = asyncio.run(j.brain.respond("turn off the living room lamp"))
-    assert "haven't actually done that" in reply
+    assert "nothing ran" in reply or "nothing was done" in reply
 
 
 def test_unlock_means_running_the_users_door_script(tmp_path, ha, monkeypatch):

@@ -85,7 +85,7 @@ def test_shortcut_phrase_from_the_tool(tmp_path):
 def test_saying_its_noted_without_saving_isnt_sent(tmp_path):
     j, client = make(tmp_path, ["I've noted that, sir. I won't say it again.", "I've noted that, sir."])
     reply = run(j.brain.respond("if you say that again, I will delete you."))
-    assert "haven't actually done that" in reply
+    assert "nothing ran" in reply or "nothing was done" in reply
 
 
 def test_a_deleted_shortcut_leaves_no_trace_for_the_model(tmp_path):
@@ -180,3 +180,31 @@ def test_shortcut_for_a_security_check_isnt_mistaken_for_an_action(tmp_path):
 def test_without_a_style_lesson_the_shortcut_gets_the_instant_answer(tmp_path):
     from jarvis.direct import SECURE
     assert SECURE.match("run the security check and tell me")
+
+
+def test_a_lesson_about_the_thing_reaches_him_once_he_knows_what_was_meant(tmp_path):
+    """From a real exchange: "I just took my medicine five minutes ago." The lesson was about
+    Prilosec, so the user's words didn't find it; the tool call that logged Prilosec must."""
+    j, client = make(tmp_path, [
+        [("log_event", {"tracker": "Prilosec", "when": "5 minutes ago"})],
+        [("set_reminder", {"text": "Eat something", "when": "in 25 minutes"})],
+        "Logged, sir. I'll remind you to eat in 25 minutes."])
+    lessons.add(j.memory, "Ashish takes his Prilosec", "set a reminder to eat 30 minutes after the dose")
+    j.memory.add_note("Prilosec is taken on an empty stomach")
+    run(j.registry.get("setup_tracker").run(j.context(), {"name": "Ashish's Prilosec", "every": "1 day"}))
+    run(j.brain.respond("I just took my medicine five minutes ago."))
+    before_tools = [m["content"] for m in client.requests[0]["messages"] if m["role"] in ("system", "user")]
+    assert not any("eat 30 minutes" in c for c in before_tools)      # the user's words didn't find it
+    results = [m["content"] for m in client.requests[-1]["messages"] if m["role"] == "tool"]
+    tool_result = next(r for r in results if r.startswith("Logged at "))
+    assert "[lesson #1] When Ashish takes his Prilosec: set a reminder to eat 30 minutes" in tool_result
+    assert "empty stomach" in tool_result
+    # said once a turn, not after every call that names it again
+    assert sum("lesson #1" in r for r in results) == 1
+
+
+def test_lessons_about_a_thing_ignore_whose_it_is_but_not_what_it_is():
+    words = lessons.name_words("Ashish's Prilosec", {"ashish"})
+    assert words == ["prilosec"]
+    assert lessons._mentions("when I take my Prilosec", words)
+    assert not lessons._mentions("when Cimi gets her medicine", lessons.name_words("Tiger's medicine", set()))

@@ -251,6 +251,33 @@ async def find(notebook, memory, query: str, limit: int = MAX_IN_CONTEXT) -> tup
     return always[:limit] + picked, bool(picked)
 
 
+def name_words(name: str, people: set[str] = frozenset()) -> list[str]:
+    """The words that pick out a named thing ("Ashish's Prilosec" -> prilosec): a person's
+    name only says whose it is, so lessons about the thing count whoever's words they use."""
+    from .notebook import keywords
+
+    words = [w[:-2] if w.endswith("'s") else w for w in keywords(name)]
+    return [w for w in words if w not in people and w not in _META]
+
+
+def _mentions(text: str, words: list[str]) -> bool:
+    found = set(re.findall(r"[a-z0-9]+", text.lower().replace("'s", "")))
+    return bool(words) and all(w in found for w in words)
+
+
+def about(memory, name: str, people: set[str] = frozenset()) -> list[dict]:
+    """Lessons that mention a thing by name: in when they apply or in what to do."""
+    words = name_words(name, people)
+    return [r for r in all_lessons(memory)
+            if not r.get("phrase") and _mentions(r["situation"] + " " + r["lesson"], words)]
+
+
+def notes_about(memory, name: str, people: set[str] = frozenset(), limit: int = 5) -> list[dict]:
+    """Notes that mention a thing by name (only the ones whoever's talking may see)."""
+    words = name_words(name, people)
+    return [dict(n) for n in memory.list_notes(limit=5000) if _mentions(n["text"], words)][:limit]
+
+
 def context_block(found: list[dict]) -> str:
     if not found:
         return ""

@@ -149,3 +149,17 @@ def test_merging_a_duplicate_tracker_keeps_its_history(tmp_path):
     assert out.startswith("Merged Simi's medicine into Cimi's medicine (1 logged time moved)")
     assert sorted(t["name"] for t in tr.all_trackers(m)) == ["Cimi's medicine", "Tiger's thyroid"]
     assert "1 in the last" in call("tracker_status", tracker="Cimi's medicine")
+
+
+def test_logging_when_the_user_said_how_long_ago(tmp_path):
+    m, call = setup(tmp_path)
+    call("setup_tracker", name="Prilosec", every="1 day")
+    before = datetime.now(UTC)
+    out = call("log_event", tracker="Prilosec", when="five minutes ago")
+    at = datetime.fromisoformat(m._query("SELECT at_utc FROM tracker_events")[0]["at_utc"])
+    assert timedelta(minutes=4) < before - at < timedelta(minutes=6)
+    assert out.startswith("Logged at ")
+    for said, minutes in [("5 minutes ago", 5), ("half an hour ago", 30), ("2 hours ago", 120), ("an hour ago", 60)]:
+        got = tr.parse_when(said, CHI)
+        assert abs((datetime.now(UTC) - got) - timedelta(minutes=minutes)) < timedelta(seconds=5), said
+    assert "Not logged" in call("log_event", tracker="Prilosec", when="a while ago")

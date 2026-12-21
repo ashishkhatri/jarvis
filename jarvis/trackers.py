@@ -45,6 +45,27 @@ _UNITS = {"m": 1 / 60, "min": 1 / 60, "mins": 1 / 60, "minute": 1 / 60, "minutes
           "month": 730, "months": 730, "year": 8760, "years": 8760}
 
 
+_NUMBER_WORDS = {"a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7,
+                 "eight": 8, "nine": 9, "ten": 10, "fifteen": 15, "twenty": 20, "thirty": 30, "forty": 40,
+                 "forty-five": 45, "half an": 0.5, "half a": 0.5, "a couple of": 2, "couple of": 2, "a few": 3}
+
+
+def parse_when(text: str, tz: ZoneInfo) -> datetime:
+    """When something happened, in UTC: local 'YYYY-MM-DDTHH:MM', or how long ago ('5 minutes
+    ago', 'five minutes ago', 'half an hour ago', '2 hours ago')."""
+    t = " ".join(str(text).strip().lower().split())
+    m = re.fullmatch(r"(.+?)\s+(min(?:ute)?s?|hours?|hrs?|h|m)\s+ago", t)
+    if m:
+        n = m.group(1)
+        amount = float(n) if re.fullmatch(r"\d+(?:\.\d+)?", n) else _NUMBER_WORDS.get(n)
+        if amount is None:
+            raise ValueError(f"I can't read {text!r}; give the time as YYYY-MM-DDTHH:MM or '5 minutes ago'.")
+        unit = m.group(2)
+        return _now() - (timedelta(minutes=amount) if unit.startswith("m") else timedelta(hours=amount))
+    local = datetime.fromisoformat(t.upper().replace(" ", "T"))
+    return (local if local.tzinfo else local.replace(tzinfo=tz)).astimezone(UTC)
+
+
 def parse_duration(text) -> float:
     """'6 hours', '90 days', '2 weeks', '1 day', 'day', or a bare number of hours -> hours."""
     if isinstance(text, (int, float)):
@@ -353,7 +374,8 @@ def register_tracker_tools(registry, memory) -> None:
         "the plants watered. Sets the reminder for when it's next due. Use it whenever the user says so.",
         {"type": "object", "properties": {
             "tracker": {"type": "string"},
-            "when": {"type": "string", "description": "Local time YYYY-MM-DDTHH:MM, if not just now"},
+            "when": {"type": "string", "description": "When it happened, if not just now: how long ago as "
+                     "the user said it ('5 minutes ago', 'half an hour ago') or local time YYYY-MM-DDTHH:MM"},
             "note": {"type": "string", "description": "Optional detail, e.g. 'half dose'"},
         }, "required": ["tracker"]},
     )
@@ -365,10 +387,12 @@ def register_tracker_tools(registry, memory) -> None:
         tz = tz_of(ctx)
         at = _now()
         if when:
-            local = datetime.fromisoformat(when.strip().replace(" ", "T"))
-            at = (local if local.tzinfo else local.replace(tzinfo=tz)).astimezone(UTC)
+            try:
+                at = parse_when(when, tz)
+            except ValueError as exc:
+                return f"Not logged: {exc}"
         allowed = record(memory, t, at, note)
-        out = "Logged. " + status_text(memory, reload(t), tz)
+        out = (f"Logged at {_clock(at, tz)}. " if when else "Logged. ") + status_text(memory, reload(t), tz)
         if allowed:
             out += (f". WARNING: that was early: it wasn't allowed until {_clock(allowed, tz)}, "
                     f"{_span(allowed - at)} after when it was given. Tell the user, using these times as written.")
