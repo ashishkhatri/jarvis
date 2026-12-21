@@ -73,6 +73,7 @@ class Scheduler:
         if getattr(self.j.brain, "briefing", None):
             self.j.brain.briefing.clock = self._now  # one clock for everything scheduled
         self._last_monitor: datetime | None = None
+        self.push = None   # async (text) -> None: the phone only, for what shouldn't be said aloud (cli sets it)
 
     # --- helpers -------------------------------------------------------------
     def now_local(self) -> datetime:
@@ -165,8 +166,23 @@ class Scheduler:
                 await self._say(f"Good news, {name}. {text}")
 
     def _watch(self) -> None:
-        """Weather alerts and breaking news, announced as they happen (see watch.py)."""
+        """Weather alerts and breaking news, announced as they happen (see watch.py); the Pantry
+        and Budget apps (pantry.py, budget.py)."""
         s = self.j.settings
+        pantry = getattr(self.j.brain, "pantry", None)
+        if pantry is not None and pantry.enabled:
+            if getattr(self, "pantry_watch", None) is None:
+                from .pantry import PantryWatch
+
+                self.pantry_watch = PantryWatch(pantry, self._say, self.quiet, s.user_name)
+            self.pantry_watch.tick()
+        budget = getattr(self.j.brain, "budget", None)
+        if budget is not None and budget.enabled:
+            if getattr(self, "budget_watch", None) is None:
+                from .budget import BudgetWatch
+
+                self.budget_watch = BudgetWatch(budget, self.push)
+            self.budget_watch.tick()
         if s.email_user and s.email_password:   # new email: things to remember, put to you first
             if getattr(self, "mail", None) is None:
                 from .mail import MailWatch

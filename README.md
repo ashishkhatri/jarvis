@@ -105,6 +105,26 @@ you log a dose before it's allowed. Everything is visible and editable on the Tr
 
 Lists sync with the Lists page, so the person at the store sees what you added at home.
 
+### Food in the house (the Pantry app)
+
+- *"Do we have eggs?"* · *"What's in the freezer?"* · *"What should we use up?"*
+- *"Add two cartons of milk to the fridge"* · *"We finished the milk"* · *"The spinach went bad"*
+- *"What can I make for dinner?"*
+
+Food that's about to go off is mentioned once, when it gets close to its date, and in the
+morning briefing. Anything that runs out goes on the Shopping list, whether it ran out through
+Jarvis or in the Pantry app.
+
+### Money (the Budget app)
+
+- *"How much did we spend on groceries this month?"* · *"What did we spend at Amazon in November?"*
+- *"Any bills coming up?"* · *"Anything unusual on the cards?"*
+- *"That Costco charge was gifts"* · *"I paid $20 cash at the farmers market"*
+
+Only voices Jarvis knows can ask; anyone else is told no. Unusual charges (a first charge of
+$50 or more from a new merchant, or twice a merchant's usual and $25 more) go to your phone as
+a notification, never aloud.
+
 ### Memory: things you tell him in passing
 
 You don't need to ask him to remember. After each exchange, he quietly saves what's worth
@@ -278,6 +298,19 @@ HA_TOKEN=<the token>
 
 Rooms come from Home Assistant's areas, so assign devices to areas there; names come from
 each device's friendly name.
+
+### Pantry and Budget
+
+Both apps run on your own server ([Pantry](https://github.com/ashishkhatri/pantry),
+[Budget](https://github.com/ashishkhatri/budget)). Make a key in each: Pantry → Settings →
+**API keys**; Budget → Settings → **Sign-in & API keys**. Then in `.env`:
+
+```
+PANTRY_URL=http://<pantry-ip>:8790
+PANTRY_KEY=pk_...
+BUDGET_URL=http://<budget-ip>:8765
+BUDGET_KEY=bk_...
+```
 
 ### Web search
 

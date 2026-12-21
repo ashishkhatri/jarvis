@@ -95,6 +95,10 @@ class Settings:
     llm_trace: bool = False            # record every model call to <data>/llm-trace.jsonl (on via .env loading)
     searxng_url: str = ""              # your own SearXNG, e.g. http://192.168.1.40:8080 (web search)
     ha_token: str = ""                 # a long-lived access token from your HA profile
+    pantry_url: str = ""               # the Pantry app, e.g. http://192.168.1.60:8790 (pantry.py)
+    pantry_key: str = ""               # Pantry: Settings > API keys
+    budget_url: str = ""               # the Budget app, e.g. http://192.168.1.61:8765 (budget.py)
+    budget_key: str = ""               # Budget: Settings > Sign-in & API keys
     # Safety stop for tool-calling loops.
     max_tool_rounds: int = 5
 
@@ -137,6 +141,10 @@ def load_settings(env_file: str | None = None) -> Settings:
         searxng_url=env.get("SEARXNG_URL", "").rstrip("/"),
         llm_trace=env.get("LLM_TRACE", "1").lower() not in ("0", "false", "no", "off", ""),
         ha_token=env.get("HA_TOKEN", ""),
+        pantry_url=env.get("PANTRY_URL", "").strip().rstrip("/"),
+        pantry_key=env.get("PANTRY_KEY", "").strip(),
+        budget_url=env.get("BUDGET_URL", "").strip().rstrip("/"),
+        budget_key=env.get("BUDGET_KEY", "").strip(),
         embed_model=env.get("EMBED_MODEL", ""),
         embed_min_similarity=float(env.get("EMBED_MIN_SIMILARITY", "0.55")),
         llm_extra_body=extra,

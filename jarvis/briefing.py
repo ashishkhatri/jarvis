@@ -147,6 +147,14 @@ class Briefing:
         status = trackers.all_status(self.memory, self.tz)
         if status:
             lines.append("Trackers (medicines, chores):\n" + status)
+        pantry = getattr(self.brain, "pantry", None)
+        if pantry is not None and pantry.enabled:
+            from .pantry import PantryError, briefing_lines
+
+            try:
+                lines += await briefing_lines(pantry)
+            except PantryError as exc:
+                lines.append(f"- (The Pantry app couldn't be reached: {exc})")
         owed = promises.for_briefing(self.memory, self.clock().astimezone(self.tz).date(), self.tz)
         if owed:
             lines.append("Promises to ask about (ask briefly, in one go): " +

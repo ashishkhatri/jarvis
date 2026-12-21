@@ -95,6 +95,13 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     from .gamestats import register_gamestats_tools
 
     register_gamestats_tools(registry, settings)
+    from .pantry import Pantry, register_pantry_tools
+    from .budget import Budget, register_budget_tools
+
+    pantry = Pantry(settings, memory)
+    register_pantry_tools(registry, pantry)
+    budget = Budget(settings, memory)
+    register_budget_tools(registry, budget)
     briefing = Briefing(settings, memory, reader, Sports())
     register_briefing_tools(registry, briefing)
     gate = ApprovalGate(memory, registry)
@@ -103,6 +110,8 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     brain.monitor = monitor
     brain.home = home
     brain.briefing = briefing
+    brain.pantry = pantry
+    brain.budget = budget
     briefing.brain = brain
     brain.profile = load_profile(settings)
     brain.notebook = Notebook(settings, memory, client)
