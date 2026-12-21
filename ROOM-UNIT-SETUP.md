@@ -131,7 +131,10 @@ Then say **"Okay Nabu, what time is it?"** (or your wake word)
 ## Using it
 
 - **Wake word:** the one in `SATELLITE_WAKE_WORD`. Saying it while he's talking stops him and
-  he listens for what you say next. The ring lights up when it hears it, while you talk and while he
+  he listens for what you say next.
+- **Stopping him:** say the wake word. It cuts him off at once, every time; then say nothing
+  (or "stop") and he's done. The unit's own built-in "stop" word, the only thing listening while
+  he talks, misses most of the time, so don't rely on it. The ring lights up when it hears it, while you talk and while he
   answers. Dark means it's idle and listening.
 - **Ending a conversation:** "never mind", "stop", "that's all", "stop listening" or "goodbye",
   on their own, end it without an answer. That's useful after he asks you a question, since he
