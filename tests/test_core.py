@@ -446,7 +446,7 @@ def test_claiming_to_switch_things_without_doing_it_gets_a_second_look(tmp_path)
                                 [("get_time", {})], "Done, sir."])
     # a look at the time isn't turning anything off: the claim isn't sent
     reply = run(j.brain.respond("turn off all the lights"))
-    assert reply.startswith("I nearly told you \u201cI've turned off the Ashish Light") and "nothing was done" in reply
+    assert reply == "I haven't done that, sir: nothing ran. Say the word and I'll do it properly."   # ("Done, sir.")
     for answer in ["The back door is closed, sir.", "Closed, sir.", "Locked and closed, sir."]:
         sub = tmp_path / str(abs(hash(answer)))
         sub.mkdir()
