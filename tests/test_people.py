@@ -153,3 +153,16 @@ def test_asked_without_a_name_he_asks_for_it(tmp_path):
     assert ask("call me Jules") == "Of course, Jules."
     assert ask("learn my voice", OWNER).startswith("Of course, sir.")      # relearning: more samples of his
     assert client.requests == []
+
+
+def test_learning_is_caught_however_its_put(tmp_path):
+    # Dec 20, 10:03 PM: "Learn my voice. My name is Julie." reached the model, which refused.
+    j, client = make(tmp_path, [])
+    listen(j)
+    teach(j, OWNER, "Ashish")
+    for said_it in ["Learn my voice. My name is Julie.", "Can you recognize my voice? It's Julie.",
+                    "This is Julie, learn my voice"]:
+        j.brain.voices.learning.clear()
+        reply = run(j.brain.respond(said_it, session="room:office", channel="voice", audio=said(JULIE)))
+        assert reply.startswith("Of course, Julie. Say 3 sentences"), (said_it, reply)
+    assert client.requests == []

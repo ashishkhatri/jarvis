@@ -236,12 +236,26 @@ import re as _re
 
 _NAME = r"(?P<name>[a-z][a-z'-]{0,20}(?: [a-z][a-z'-]{0,20})?)"
 _ADDR = r"(?:[, ]+(?:and |please )*(?:call me|address me as) (?P<addr>[a-z' .-]{2,20}))?"
-_LEARN = _re.compile(
-    r"^(?:(?:i'?m|i am|this is|it'?s|my name is) " + _NAME + r"[, ]+)?(?:please )?"
-    r"(?:learn|remember|recogni[sz]e|get to know|save) (?:my|this) voice"
-    r"(?:[, ]+(?:i'?m|i am|this is|it'?s|my name is) " + _NAME.replace("name", "name2") + r")?" + _ADDR + r"$", _re.I)
+# Asked anywhere in what was said: "learn my voice", "can you recognise my voice", "save this voice"...
+_LEARN = _re.compile(r"\b(?:learn|remember|recogni[sz]e|get to know|save|know) (?:my|this|our) voice\b", _re.I)
+_SAYS_NAME = _re.compile(r"\b(?:i'?m|i am|this is|my name is|it'?s|name'?s) (?P<name>[a-z][a-z'-]{1,20})\b", _re.I)
+_SAYS_ADDR = _re.compile(r"\b(?:call me|address me as) (?P<addr>[a-z']{2,12}(?: [a-z']{2,12})?)", _re.I)
+_NOT_NAMES = {"here", "back", "ready", "sorry", "fine", "good", "done", "trying", "asking", "the", "a", "not",
+              "going", "just", "so", "also", "still", "your", "my", "me", "him", "her", "them", "it", "that"}
 _CALL_ME = _re.compile(r"^(?:please )?(?:call me|address me as) (?P<addr>[a-z' .-]{2,20})$", _re.I)
 _ONLY_NAME = _re.compile(r"^(?:(?:i'?m|i am|this is|it'?s|my name is) )?" + _NAME + _ADDR + r"$", _re.I)
+
+
+def _name_in(text: str) -> str | None:
+    for m in _SAYS_NAME.finditer(text):
+        if m["name"].lower() not in _NOT_NAMES:
+            return m["name"]
+    return None
+
+
+def _address_in(text: str) -> str:
+    m = _SAYS_ADDR.search(text)
+    return _clean_address(m["addr"].strip(" .,!")) if m else ""
 
 
 def _clean_address(addr: str | None) -> str:
@@ -263,14 +277,13 @@ def voice_command(brain, text: str, session: str, audio) -> str | None:
         if m:
             return _start(brain, session, audio, m["name"], _clean_address(m["addr"]) or addr)
         return None   # not a name after all: carry on normally
-    m = _LEARN.match(core)
-    if m:
+    if _LEARN.search(text):
         if voices is None:
             return "I can't learn voices on this server yet: voice recognition isn't installed."
         if audio is None:
             return "I need to hear you to learn your voice. Ask me on a room unit or the phone."
-        name = m["name"] or m["name2"]
-        addr = _clean_address(m["addr"])
+        name = _name_in(text)
+        addr = _address_in(text)
         if not name:
             who = people.current()
             if who is not None and who.known:
