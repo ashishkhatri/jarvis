@@ -32,10 +32,22 @@ _DISMISS = {"never mind", "nevermind", "cancel", "stop", "that's all", "that is 
             "ok thanks", "okay thanks", "ok thank you", "okay thank you", "cool thanks", "great thanks"}
 
 
+# Said last, these end it whatever came before ("Come here and talk. Stop.", "Thank you. Stop.").
+_ENDS_IT = {"stop", "stop listening", "never mind", "nevermind", "cancel", "that's all", "that is all",
+            "that's it", "that'll be all", "that will be all", "go to sleep", "goodbye", "bye"}
+
+
 def is_dismissal(heard: str) -> bool:
-    said = re.sub(r"[.!?,]", "", heard.lower()).strip()
-    said = re.sub(r"^(hey )?jarvis\s+|\s+jarvis$", "", said).strip()
-    return said in _DISMISS
+    """Ends the conversation without an answer: a stop word said last, or nothing but sign-offs."""
+    said = heard.lower().replace("’", "'")
+    said = re.sub(r"\b(hey|hi|ok|okay) (jarvis|nabu)\b|\bjarvis\b", " ", said)
+    parts = [" ".join(p.split()) for p in re.split(r"[.!?,;]+|\band\b", said)]
+    parts = [p for p in parts if p]
+    if not parts:
+        return False
+    filler = {"ok", "okay", "alright", "all right", "cool", "great", "perfect", "got it", "good", "awesome"}
+    return parts[-1] in _ENDS_IT or (all(p in _DISMISS or p in filler for p in parts)
+                                     and any(p in _DISMISS for p in parts))
 
 
 def strip_wake_phrase(text: str) -> str:

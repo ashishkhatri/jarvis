@@ -476,3 +476,12 @@ def test_silero_is_asked_about_each_frame_with_context(monkeypatch):
     assert all(s(f) for f in loud(10))
     assert [n for n, _ in seen] == [1280 * min(i, 8) for i in range(1, 11)]   # up to 0.64 s of context
     assert seen[0][1]["threshold"] == 0.5
+
+
+def test_stop_said_last_ends_it_whatever_came_before():
+    from jarvis.voice.session import is_dismissal
+    # Dec 20: "Thank you. Stop." got "You're welcome. Goodnight." instead of ending.
+    for said in ["Thank you. Stop.", "Come here and talk. Stop.", "Thank you, that's all.", "Okay Nabu, stop"]:
+        assert is_dismissal(said), said
+    for said in ["Stop the music in the kitchen", "Thanks, what time is it?", "What time is it?"]:
+        assert not is_dismissal(said), said
