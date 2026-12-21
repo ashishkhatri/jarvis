@@ -56,6 +56,7 @@ class Voices:
 
         self._loading = threading.Lock()   # one download at a time (start-up and a first turn)
         self.learning: dict[str, Learning] = {}              # session -> whose voice is being learned
+        self.awaiting_name: dict[str, str] = {}              # session -> address, after "what's your name?"
         self._last: dict[str, tuple[people.Person, float]] = {}   # session -> (speaker, when)
         import threading
 
@@ -214,14 +215,7 @@ def register_voice_tools(registry, brain) -> None:
         if audio is None:
             return ("Error: you need to hear them to learn a voice. Ask them to say it on a room unit "
                     "or in the phone app, not typed.")
-        person = people.save_person(ctx.memory, name, address)
-        try:
-            left = voices.start_learning(ctx.session, person.name, audio)
-        except Exception as exc:
-            log.exception("Couldn't start learning a voice")
-            return f"Error: couldn't learn voices just now ({exc})."
-        return (f"Learning {person.name}'s voice. Ask them to say {left} more sentences, one at a time, "
-                f"anything at all; you'll confirm each one. Their calendar is {person.calendar}.")
+        return _start(brain, ctx.session, audio, name, _clean_address(address))
 
     @registry.register(
         "forget_voice",
@@ -229,6 +223,91 @@ def register_voice_tools(registry, brain) -> None:
         {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]},
     )
     def forget_voice(ctx, name: str) -> str:
+        who = people.current()
+        if brain.voices is not None and brain.voices.known() and who is not None and not who.known:
+            return "Not done: you don't recognise this voice, so you can't forget anyone's voice for them."
         if brain.voices is None or not brain.voices.forget(name):
             return f"You don't know {name}'s voice."
         return f"Forgot {name}'s voice."
+
+
+# --- asking Jarvis to learn a voice (a direct command, not up to the model) -----------
+import re as _re
+
+_NAME = r"(?P<name>[a-z][a-z'-]{0,20}(?: [a-z][a-z'-]{0,20})?)"
+_ADDR = r"(?:[, ]+(?:and |please )*(?:call me|address me as) (?P<addr>[a-z' .-]{2,20}))?"
+_LEARN = _re.compile(
+    r"^(?:(?:i'?m|i am|this is|it'?s|my name is) " + _NAME + r"[, ]+)?(?:please )?"
+    r"(?:learn|remember|recogni[sz]e|get to know|save) (?:my|this) voice"
+    r"(?:[, ]+(?:i'?m|i am|this is|it'?s|my name is) " + _NAME.replace("name", "name2") + r")?" + _ADDR + r"$", _re.I)
+_CALL_ME = _re.compile(r"^(?:please )?(?:call me|address me as) (?P<addr>[a-z' .-]{2,20})$", _re.I)
+_ONLY_NAME = _re.compile(r"^(?:(?:i'?m|i am|this is|it'?s|my name is) )?" + _NAME + _ADDR + r"$", _re.I)
+
+
+def _clean_address(addr: str | None) -> str:
+    """'ma'am', 'sir', 'miss' stay lowercase; a name is capitalised."""
+    a = " ".join((addr or "").replace(".", "").split()).lower().replace("maam", "ma'am")
+    return a if a in ("sir", "ma'am", "madam", "miss", "") else a.title()
+
+
+def voice_command(brain, text: str, session: str, audio) -> str | None:
+    """'Learn my voice, I'm Julie (, call me ma'am)', 'call me ma'am', and the name when Jarvis
+    asked for it. Returns the reply, or None when it isn't one of these."""
+    from .intents import _core
+
+    voices = brain.voices
+    core = _core(text)
+    if session in getattr(voices, "awaiting_name", {}) if voices else False:
+        m = _ONLY_NAME.match(core)
+        addr = voices.awaiting_name.pop(session)
+        if m:
+            return _start(brain, session, audio, m["name"], _clean_address(m["addr"]) or addr)
+        return None   # not a name after all: carry on normally
+    m = _LEARN.match(core)
+    if m:
+        if voices is None:
+            return "I can't learn voices on this server yet: voice recognition isn't installed."
+        if audio is None:
+            return "I need to hear you to learn your voice. Ask me on a room unit or the phone."
+        name = m["name"] or m["name2"]
+        addr = _clean_address(m["addr"])
+        if not name:
+            who = people.current()
+            if who is not None and who.known:
+                name = who.name   # relearning: more samples of a voice he already knows
+            else:
+                voices.awaiting_name[session] = addr
+                return "Of course. What's your name?"
+        return _start(brain, session, audio, name, addr)
+    m = _CALL_ME.match(core)
+    if m:
+        who = people.current()
+        if who is None or not who.known:
+            return None
+        if who.owner:
+            return f"I address you as {brain.settings.user_name}; that's the JARVIS_USER_NAME setting."
+        addr = _clean_address(m["addr"])
+        people.save_person(brain.memory, who.name, addr)
+        return f"Of course, {addr}."
+    return None
+
+
+def _start(brain, session: str, audio, name: str, addr: str) -> str:
+    voices = brain.voices
+    existing = people.person_named(brain.memory, name)
+    who = people.current()
+    taken = existing is not None and brain.memory._query(
+        "SELECT 1 FROM voice_samples WHERE lower(person)=lower(?) LIMIT 1", (existing.name,))
+    if taken and (who is None or not who.known or who.name.lower() != existing.name.lower()):
+        # Someone's voice is already learned and this doesn't sound like them: no claiming to be them.
+        return (f"I already know {existing.name}'s voice, and this doesn't sound like {existing.name}. "
+                f"If that's wrong, {existing.name} can ask me to forget their voice and teach it again.")
+    person = people.save_person(brain.memory, name, addr or (existing.address if existing else ""))
+    try:
+        left = voices.start_learning(session, person.name, audio)
+    except Exception as exc:
+        log.exception("Couldn't start learning a voice")
+        return f"I couldn't learn voices just now: {exc}."
+    to = brain.settings.user_name if person.owner else (person.address or person.name)
+    return (f"Of course, {to}. Say {left} sentences for me, one at a time. Anything at all." if left > 1
+            else f"Of course, {to}. One more sentence, please.")

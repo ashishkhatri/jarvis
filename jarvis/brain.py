@@ -17,10 +17,16 @@ from zoneinfo import ZoneInfo
 
 from .approvals import ApprovalGate
 from .memory import Memory
+from .people import AUDIO as _AUDIO
 from .people import address as people_address
 from .tools import ToolContext, ToolRegistry
 
 log = logging.getLogger(__name__)
+
+
+def people_audio():
+    """What was said this turn (int16, 16 kHz), if it was spoken."""
+    return _AUDIO.get()
 
 _THINK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
@@ -954,7 +960,14 @@ class Brain:
             return note
         if not note:
             from .intents import fast_reply, wants_briefing
+            from .voices import voice_command
 
+            voice = voice_command(self, text, session, people_audio())   # learning voices: never the model's call
+            if voice:
+                log.info("Voice command: %r", voice)
+                self.memory.log(session, "tool", f"quick_command() -> {voice}")
+                self.memory.log(session, "assistant", voice)
+                return voice
             # A lesson about this kind of message means the model answers, so it can follow it.
             taught = self._lesson_applies
             quick = None if taught else fast_reply(text, self.settings, self.memory)

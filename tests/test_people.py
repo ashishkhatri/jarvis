@@ -36,32 +36,31 @@ def asked(client, words):
 
 
 def teach(j, who, name, address=""):
-    run(j.brain.respond(f"learn my voice, I'm {name}", session="room:office", channel="voice", audio=said(who)))
+    ask = f"learn my voice, I'm {name}" + (f", call me {address}" if address else "")
+    run(j.brain.respond(ask, session="room:office", channel="voice", audio=said(who)))
     replies = [run(j.brain.respond(f"sentence {i}", session="room:office", channel="voice", audio=said(who)))
                for i in range(3)]
     return replies
 
 
 def test_learning_a_voice_by_talking(tmp_path):
-    j, client = make(tmp_path, [[("learn_voice", {"name": "julie", "address": "ma'am"})],
-                                "Of course. Say three sentences, ma'am."])
+    j, client = make(tmp_path, [])
     listen(j)
-    replies = teach(j, JULIE, "Julie")
+    replies = teach(j, JULIE, "julie", "ma'am")
     assert replies == ["Got it. 2 more.", "Got it. One more.", "Thank you, ma'am. I'll know your voice from now on."]
-    assert len(client.requests) == 2                      # the samples never went to the model
+    assert client.requests == []                          # learning a voice is never the model's call
     assert j.memory._query("SELECT owner FROM calendars WHERE name='Julie'")[0]["owner"] == "Julie"
     assert len(j.memory._query("SELECT * FROM voice_samples WHERE person='Julie'")) == 4
 
 
 def test_julie_has_her_own_calendar_memory_and_is_maam(tmp_path):
     j, client = make(tmp_path, [
-        [("learn_voice", {"name": "Julie", "address": "ma'am"})], "Say three sentences, ma'am.",
         [("remember", {"text": "Julie's favourite flower is the peony", "always": True}),
          ("set_reminder", {"when": "2099-01-01T09:00", "text": "call her sister"})], "Done, ma'am.",
         "Yes, sir."])
     listen(j)
     j.memory.add_fact("The user's car is a blue hatchback")            # the owner's (outside a turn)
-    teach(j, JULIE, "Julie")
+    teach(j, JULIE, "Julie", "ma'am")
     run(j.brain.respond("remember my favourite flower is the peony and remind me to call my sister",
                         session="room:office", channel="voice", audio=said(JULIE)))
     system, user = asked(client, "favourite flower is the peony and remind")
@@ -77,9 +76,7 @@ def test_julie_has_her_own_calendar_memory_and_is_maam(tmp_path):
 
 def test_an_unknown_voice_cant_do_anything_that_needs_approval(tmp_path):
     from jarvis.events import save_event
-    j, client = make(tmp_path, [
-        [("learn_voice", {"name": "Ashish"})], "Say three sentences, sir.",
-        [("cancel_event", {"event_id": 2})], "I can't do that for you."])
+    j, client = make(tmp_path, [[("cancel_event", {"event_id": 2})], "I can't do that for you."])
     listen(j)
     teach(j, OWNER, "Ashish")
     save_event(j.memory, title="Standup", start=datetime(2026, 12, 1, 9, 30), end=datetime(2026, 12, 1, 10, 0),
@@ -121,11 +118,9 @@ def test_before_any_voice_is_known_everyone_is_the_owner(tmp_path):
 
 
 def test_each_person_has_their_own_conversation(tmp_path):
-    j, client = make(tmp_path, [
-        [("learn_voice", {"name": "Julie", "address": "ma'am"})], "Say three sentences, ma'am.",
-        "Noted, ma'am.", "Yes, sir."])
+    j, client = make(tmp_path, ["Noted, ma'am.", "Yes, sir."])
     listen(j)
-    teach(j, JULIE, "Julie")
+    teach(j, JULIE, "Julie", "ma'am")
     run(j.brain.respond("my sister's name is Priya", session="room:office", channel="voice", audio=said(JULIE)))
     run(j.brain.respond("what were we just talking about?", session="web"))
     system, user = asked(client, "what were we just talking about")
@@ -134,3 +129,27 @@ def test_each_person_has_their_own_conversation(tmp_path):
     assert not [m for m in sent if "Priya" in m["content"]]
     tagged = j.memory._query("SELECT person FROM messages WHERE content LIKE '%Priya%'")
     assert tagged and {r["person"] for r in tagged} == {"Julie"}
+
+
+def test_nobody_can_claim_a_voice_already_learned(tmp_path):
+    j, client = make(tmp_path, [])
+    listen(j)
+    teach(j, OWNER, "Ashish")
+    reply = run(j.brain.respond("learn my voice, I'm Ashish", session="room:office", channel="voice",
+                                audio=said(STRANGER)))
+    assert reply.startswith("I already know Ashish's voice, and this doesn't sound like Ashish")
+    assert len(j.memory._query("SELECT * FROM voice_samples WHERE person='Ashish'")) == 4
+    assert client.requests == []
+
+
+def test_asked_without_a_name_he_asks_for_it(tmp_path):
+    j, client = make(tmp_path, [])
+    listen(j)
+    teach(j, OWNER, "Ashish")
+    ask = lambda t, who=JULIE: run(j.brain.respond(t, session="room:office", channel="voice", audio=said(who)))
+    assert ask("Learn my voice.") == "Of course. What's your name?"
+    assert ask("I'm Julie, call me ma'am.") == "Of course, ma'am. Say 3 sentences for me, one at a time. Anything at all."
+    assert [ask(f"sentence {i}") for i in range(3)][-1] == "Thank you, ma'am. I'll know your voice from now on."
+    assert ask("call me Jules") == "Of course, Jules."
+    assert ask("learn my voice", OWNER).startswith("Of course, sir.")      # relearning: more samples of his
+    assert client.requests == []
