@@ -761,7 +761,9 @@ class Satellites:
             async def transcribe(pcm: np.ndarray) -> str:
                 return strip_wake_phrase(await asyncio.to_thread(stt.transcribe, pcm)).strip()
 
+            stopped = time.monotonic()      # you stopped talking (+ the silence it waits for)
             heard = await transcribe(pcm)
+            stt_secs = time.monotonic() - stopped
             # A blip that came out as nothing (the tail of his own voice, a click) isn't you
             # answering: keep listening for the rest of the 6 s, instead of ending the conversation.
             for _ in range(3):
@@ -792,8 +794,14 @@ class Satellites:
                 self._session_over_sound(unit)
                 return
             unit.send("INTENT_START")
-            await self._answer(unit, conversation_id, heard, tts, pcm)
-            log.info("[%s] turn took %.1f s to start speaking", unit.name, time.monotonic() - started)
+            t = await self._answer(unit, conversation_id, heard, tts, pcm)
+            if t.get("first_audio"):
+                t["replied"] = min(t["replied"], t["first_audio"])   # (the briefing starts before it's all written)
+                pause = getattr(self.j.settings, "speech_pause", 1.6)
+                log.info("[%s] his voice started %.1f s after the %.1f s pause that ended your turn: "
+                         "speech-to-text %.1f s, thinking %.1f s, first words of speech %.1f s",
+                         unit.name, t["first_audio"] - stopped, pause, stt_secs,
+                         t["replied"] - t["asked"], t["first_audio"] - t["replied"])
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -939,9 +947,11 @@ class Satellites:
         except Exception as exc:
             log.info("[%s] couldn't play the done-listening sound: %s", unit.name, exc)
 
-    async def _answer(self, unit: Satellite, conversation_id: str, heard: str, tts, pcm=None) -> None:
+    async def _answer(self, unit: Satellite, conversation_id: str, heard: str, tts, pcm=None) -> dict:
+        """Says the answer; returns when each step finished (time.monotonic()), for the log."""
         from .voice.engines import phrases, trim_silence, with_pause
 
+        times = {"asked": time.monotonic()}
         sid, stream = self.streams.open(getattr(tts, "sample_rate", 0))
         url = self.audio_url(unit, sid)
         playing = False
@@ -965,6 +975,7 @@ class Satellites:
                 audio, rate = await asyncio.to_thread(tts.synthesize, words)
                 if len(audio):
                     stream.put(with_pause(trim_silence(np.asarray(audio, dtype=np.int16), rate), rate, pause), rate)
+                    times.setdefault("first_audio", time.monotonic())
 
         async def notify(text: str) -> None:   # an early part (the briefing): start playing now
             begin(text, more_to_come=True)
@@ -972,12 +983,14 @@ class Satellites:
 
         try:
             reply = await self.j.brain.respond(heard, session=unit.session, channel="voice", notify=notify, audio=pcm)
+            times["replied"] = time.monotonic()
             begin(reply, more_to_come=False)
             await speak(reply)
         finally:
             if not playing:
                 begin("", more_to_come=False)
             stream.close()
+        return times
 
     async def announce(self, text: str) -> int:
         """Say something on every connected room unit (reminders, announcements)."""

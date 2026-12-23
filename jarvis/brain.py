@@ -813,7 +813,9 @@ class Brain:
 
         if audio is not None and self.voices is not None and session in self.voices.learning:
             return await asyncio.to_thread(self._learning_voice, text, session, audio)
+        t0 = time.monotonic()
         speaker = await asyncio.to_thread(self._speaker, session, audio)   # (the voice model is real work)
+        self._voice_secs = time.monotonic() - t0 if audio is not None else None
         tokens = (people.CURRENT.set(speaker), people.AUDIO.set(audio))
         try:
             return await self._respond_as(text, session, channel, notify, voice_approval, log_user)
@@ -873,7 +875,10 @@ class Brain:
 
     async def _respond_as(self, text: str, session: str, channel: str, notify, voice_approval: bool,
                           log_user: bool) -> str:
-        self._turn = {"model": [], "tools": []}
+        self._turn = {"model": [], "tools": [], "steps": []}
+        voice, self._voice_secs = getattr(self, "_voice_secs", None), None
+        if voice is not None:
+            self._turn["steps"].append(("who's talking", voice))
         started = time.monotonic()
         try:
             reply = await self._respond(text, session, channel, notify, voice_approval, log_user)
@@ -885,9 +890,10 @@ class Brain:
             if t["model"] or t["tools"]:
                 model = sum(x for x, _ in t["model"])
                 tools = ", ".join(f"{n} {x:.1f} s" for n, x in t["tools"]) or "none"
-                log.info("Turn took %.1f s: model %.1f s over %d call(s) [%s]; tools: %s",
+                steps = "".join(f"; {n} {x:.1f} s" for n, x in t.get("steps", []))
+                log.info("Turn took %.1f s: model %.1f s over %d call(s) [%s]; tools: %s%s",
                          time.monotonic() - started, model, len(t["model"]),
-                         ", ".join(f"{x:.1f} s" for x, _ in t["model"]), tools)
+                         ", ".join(f"{x:.1f} s" for x, _ in t["model"]), tools, steps)
 
     async def scheduled_briefing(self, material: dict, session: str) -> str:
         """The briefing on its own schedule (nobody asked): every part, joined into one."""
@@ -1024,11 +1030,14 @@ class Brain:
         if shortcut:  # a phrase they taught: it means what they said it means
             log.info("Spoken shortcut (lesson #%s): handling it as %r", shortcut["id"], shortcut["lesson"])
             text = shortcut["lesson"]
+        t0 = time.monotonic()
         online = await self.model_reachable()
         if not online and self.notebook:
             # Don't wait on embeddings from a PC that isn't there: keyword search for a minute.
             self.notebook._embed_off_until = max(self.notebook._embed_off_until, time.monotonic() + 60)
         messages = await self.prepare_messages(text, session, channel)
+        if self._turn is not None:
+            self._turn.setdefault("steps", []).append(("notes and lessons", time.monotonic() - t0))
         if log_user:  # (catching up on kept messages: they're already in the conversation)
             self.memory.log(session, "user", said)
         note = None if shortcut else await self._answer_approval(text, session, ctx, voice_approval)
