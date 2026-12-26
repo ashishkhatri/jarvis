@@ -86,6 +86,9 @@ def _serve(args) -> None:
         scheduler = Scheduler(j, announce=announce, session="room:web")
         if notifier:
             scheduler.push = lambda text: notifier.push(text, title="Jarvis", tags=["moneybag"])
+            maps = getattr(j.brain, "maps", None)
+            if maps is not None:
+                maps.push = lambda text, link: notifier.push(text, title="Directions", tags=["round_pushpin"], click=link)
         await asyncio.gather(scheduler.run(),
                              serve_web(j, hub=hub, satellites=satellites))
 

@@ -135,6 +135,13 @@ class Scheduler:
         if self._last_alert_check is None or now - self._last_alert_check >= timedelta(seconds=55):
             self._last_alert_check = now
             await self._event_alerts()
+        maps = getattr(self.j.brain, "maps", None)
+        if maps is not None and maps.enabled:
+            if getattr(self, "leave_by", None) is None:
+                from .maps import LeaveBy
+
+                self.leave_by = LeaveBy(maps, self.j.settings, self._say, self.j.settings.user_name)
+            self.leave_by.tick()
 
     def _for_whom(self, calendar: str | None) -> str:
         """Who a reminder is for, to say it to: on someone else's own calendar, them by name (the

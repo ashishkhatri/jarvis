@@ -102,6 +102,10 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     register_pantry_tools(registry, pantry)
     budget = Budget(settings, memory)
     register_budget_tools(registry, budget)
+    from .maps import Maps, register_maps_tools
+
+    maps = Maps(settings, memory)
+    register_maps_tools(registry, maps)
     briefing = Briefing(settings, memory, reader, Sports())
     register_briefing_tools(registry, briefing)
     gate = ApprovalGate(memory, registry)
@@ -112,6 +116,7 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     brain.briefing = briefing
     brain.pantry = pantry
     brain.budget = budget
+    brain.maps = maps
     briefing.brain = brain
     brain.profile = load_profile(settings)
     brain.notebook = Notebook(settings, memory, client)

@@ -78,11 +78,14 @@ class Notifier:
             return await self.push(message, title, tags, priority, page)
 
     async def push(self, message: str, title: str = "Jarvis", tags: list[str] | None = None,
-                   priority: int = 3, page: str = "") -> bool:
+                   priority: int = 3, page: str = "", click: str = "") -> bool:
+        """``click``: a link the tap opens instead of Jarvis (e.g. a geo: link for a maps app)."""
         payload = {"topic": self.topic, "title": title, "message": message, "priority": priority}
         if tags:
             payload["tags"] = tags
-        if self.public_url:
+        if click:
+            payload["click"] = click
+        elif self.public_url:
             payload["click"] = f"{self.public_url}/{('#' + page) if page else ''}"
         try:
             await asyncio.to_thread(self.sender, payload)

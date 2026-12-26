@@ -231,6 +231,12 @@ public class PushService extends Service {
 
     /** Opens the app at a link from Jarvis (or its home page). */
     static PendingIntent openApp(Context c, String link, int requestCode) {
+        if (link != null && link.startsWith("geo:")) {   // directions: the phone's maps app
+            Intent maps = new Intent(Intent.ACTION_VIEW, Uri.parse(link));
+            maps.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            return PendingIntent.getActivity(c, requestCode, maps,
+                    PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        }
         Intent i = new Intent(c, MainActivity.class);
         i.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TOP);
         if (link != null && !link.isEmpty()) {

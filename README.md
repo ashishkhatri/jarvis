@@ -115,6 +115,19 @@ Food that's about to go off is mentioned once, when it gets close to its date, a
 morning briefing. Anything that runs out goes on the Shopping list, whether it ran out through
 Jarvis or in the Pantry app.
 
+### Directions (Jarvis Maps)
+
+- *"How long to get to the Texas Medical Center?"* · *"How long to Julie's office if I leave at 8 tomorrow?"*
+- *"Directions to H-E-B on Broadway"*: a summary out loud, and a link on your phone that opens
+  your maps app for turn-by-turn.
+- *"Home is 123 Main Street"* · *"Save Julie's office as 456 Oak Avenue"*
+
+Calendar events with an address get a heads-up when it's time to leave ("Leave in 10 minutes
+for the dentist: it's 24 minutes away"), worked out from the drive time from home.
+
+Routes and address lookups run on your own map server, from OpenStreetMap data, so where you go
+never leaves the house.
+
 ### Money (the Budget app)
 
 - *"How much did we spend on groceries this month?"* · *"What did we spend at Amazon in November?"*
@@ -311,6 +324,26 @@ PANTRY_KEY=pk_...
 BUDGET_URL=http://<budget-ip>:8765
 BUDGET_KEY=bk_...
 ```
+
+### Jarvis Maps
+
+Directions need a map server of their own, made by one command in the Proxmox host's shell:
+
+```
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/ashishkhatri/jarvis/main/ct/maps.sh)"
+```
+
+It asks which area to keep (Texas by default, from [Geofabrik](https://download.geofabrik.de)),
+builds the road network for [Valhalla](https://github.com/valhalla/valhalla) and the address
+database for [Nominatim](https://nominatim.org), and prints two lines for `.env`:
+
+```
+MAPS_ROUTING_URL=http://<maps-ip>:8002
+MAPS_ADDRESS_URL=http://<maps-ip>:8088
+```
+
+It takes 1–3 hours for a state, mostly the address import, and wants about 8 GB of memory and
+64 GB of disk. `maps-update` in that container gets newer map data later.
 
 ### Web search
 
