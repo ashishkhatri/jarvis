@@ -12,7 +12,7 @@ DATA=/var/lib/maps
 ok()   { echo -e "  ✔️  $1"; }
 info() { echo -e "  …  $1"; }
 die()  { echo -e "  ✖️  $1" >&2; exit 1; }
-as_maps() { (cd "$DATA" && runuser -u maps -- env HOME="$DATA" "$@"); }
+as_maps() { (cd "$DATA" && runuser -u maps -- env HOME="$DATA" PATH="$APP/venv/bin:$PATH" "$@"); }
 
 [ "$(id -u)" -eq 0 ] || die "Run as root."
 [ -d "$APP/venv" ] || die "Jarvis Maps isn't installed here."

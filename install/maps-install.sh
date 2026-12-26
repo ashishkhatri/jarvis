@@ -22,12 +22,13 @@ LOG=/var/log/maps-install.log
 
 step() { echo "STEP $1"; echo "== $1" >>"$LOG"; }
 ok()   { echo "OK $1"; }
-fail() { echo "Failed: $1 (see $LOG)" >&2; tail -n 20 "$LOG" >&2; exit 1; }
+fail() { echo "Failed: $1 (see $LOG)" >&2; grep -v -E "For help see|^\s+(valhalla_|print_bin_path)" "$LOG" | tail -n 20 >&2; exit 1; }
 trap 'fail "line $LINENO: $BASH_COMMAND"' ERR
 run() { "$@" >>"$LOG" 2>&1; }
 # Run from the maps user's own folder: tools look in the current folder for settings, and the
 # installer starts in /root, which that user can't read.
-as_maps() { (cd "$DATA" 2>/dev/null || cd /; runuser -u maps -- env HOME="$DATA" "$@"); }
+# The venv's bin goes on PATH: pyvalhalla's wrapper refuses to run its programs unless it finds them there.
+as_maps() { (cd "$DATA" 2>/dev/null || cd /; runuser -u maps -- env HOME="$DATA" PATH="$APP/venv/bin:$PATH" "$@"); }
 
 [ -e "$APP" ] && fail "$APP already exists: this installer is for fresh containers only."
 
@@ -87,6 +88,7 @@ After=network-online.target
 [Service]
 User=maps
 WorkingDirectory=$DATA/valhalla
+Environment=PATH=$APP/venv/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=$APP/venv/bin/python -m valhalla valhalla_service $DATA/valhalla/valhalla.json $(nproc)
 Restart=always
 RestartSec=5
