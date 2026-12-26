@@ -19,7 +19,8 @@ as_maps() { runuser -u maps -- env HOME="$DATA" "$@"; }
 URL="$(cat "$DATA/region-url")"
 
 info "Updating the map programs"
-as_maps "$APP/venv/bin/pip" install -q --upgrade pyvalhalla nominatim-db nominatim-api osmium >/dev/null
+as_maps env UV_CACHE_DIR="$DATA/.cache/uv" UV_PYTHON_INSTALL_DIR="$DATA/python" /usr/local/bin/uv pip install -q \
+  -p "$APP/venv/bin/python" --upgrade pyvalhalla nominatim-db nominatim-api osmium >/dev/null
 ok "Updated the map programs"
 
 info "Downloading $(basename "$URL")"

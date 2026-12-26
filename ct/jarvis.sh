@@ -195,6 +195,7 @@ msg_ok "Network in LXC is reachable"
 LOG="/tmp/jarvis-install-${CTID}.log"
 INSTALL_ENV="JARVIS_REPO='$REPO' JARVIS_BRANCH='$BRANCH' LLM_BASE_URL='$LLM_BASE_URL' LLM_MODEL='$LLM_MODEL' \
 JARVIS_USER_NAME='$USER_NAME' JARVIS_TIMEZONE='$HOST_TZ' WEB_PASSWORD='$WEB_PASSWORD' JARVIS_PORT='$PORT'"
+trap - ERR   # (an ERR trap still fires under set +e: it would remove the container before we show why)
 set +e
 pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 bash -c \
   "apt-get update -qq >/dev/null 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl ca-certificates >/dev/null 2>&1 \
@@ -208,6 +209,7 @@ pct exec "$CTID" -- env LANG=C.UTF-8 LC_ALL=C.UTF-8 bash -c \
 done
 RC=${PIPESTATUS[0]}
 set -e
+trap 'rc=$?; stop_spinner; if [ "$rc" -ne 3 ]; then msg_error "Stopped at line $LINENO: $BASH_COMMAND"; cleanup_failed; fi' ERR
 if [ "$RC" -ne 0 ]; then
   stop_spinner
   pct exec "$CTID" -- cat /var/log/jarvis-install.log >>"$LOG" 2>/dev/null || true

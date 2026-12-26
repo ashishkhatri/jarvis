@@ -39,11 +39,17 @@ step "Setting up Python (a few minutes)"
 useradd --system --home-dir "$DATA" --create-home --shell /usr/sbin/nologin maps
 mkdir -p "$APP" "$DATA"
 chown maps:maps "$APP" "$DATA"
-as_maps python3 -m venv "$APP/venv"
-run as_maps "$APP/venv/bin/pip" install -q --upgrade pip
+# uv, as in Jarvis's installer: pyvalhalla is only built for Python 3.12+, and Debian 12 has 3.11.
+TMP="$(mktemp -d)"
+run bash -c "curl -fsSL https://github.com/astral-sh/uv/releases/latest/download/uv-$(uname -m)-unknown-linux-gnu.tar.gz \
+  | tar -xz -C '$TMP' --strip-components=1"
+install -m 755 "$TMP/uv" "$TMP/uvx" /usr/local/bin/
+rm -rf "$TMP"
+UV="env UV_CACHE_DIR=$DATA/.cache/uv UV_PYTHON_INSTALL_DIR=$DATA/python /usr/local/bin/uv"
+run as_maps $UV venv --python 3.12 "$APP/venv"
 # pyvalhalla: the Valhalla project's own package, with its programs built in.
 # nominatim-db / nominatim-api: Nominatim's own packages; falcon + uvicorn serve its API.
-run as_maps "$APP/venv/bin/pip" install -q pyvalhalla nominatim-db nominatim-api falcon uvicorn "psycopg[binary]" osmium
+run as_maps $UV pip install -p "$APP/venv/bin/python" pyvalhalla nominatim-db nominatim-api falcon uvicorn "psycopg[binary]" osmium
 run curl -fsSL "https://raw.githubusercontent.com/$REPO/$BRANCH/install/maps-update.sh" -o /usr/local/bin/maps-update
 chmod 755 /usr/local/bin/maps-update
 ok "Set up Python"
