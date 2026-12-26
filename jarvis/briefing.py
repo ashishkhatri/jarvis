@@ -155,6 +155,17 @@ class Briefing:
                 lines += await briefing_lines(pantry)
             except PantryError as exc:
                 lines.append(f"- (The Pantry app couldn't be reached: {exc})")
+        maps = getattr(self.brain, "maps", None)
+        if maps is not None and maps.enabled:
+            from datetime import datetime as _dt, time as _time, timedelta as _td
+
+            from .events import occurrences
+            from .maps import briefing_lines as leave_lines
+
+            now = self.clock().astimezone(self.tz)
+            end = _dt.combine(now.date() + _td(days=1), _time(0), tzinfo=self.tz)
+            todays = [o for o in occurrences(self.memory, now, end, self.tz, kinds=("event",)) if o.start > now]
+            lines += await leave_lines(maps, todays)
         owed = promises.for_briefing(self.memory, self.clock().astimezone(self.tz).date(), self.tz)
         if owed:
             lines.append("Promises to ask about (ask briefly, in one go): " +

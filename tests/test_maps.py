@@ -134,6 +134,54 @@ def test_leave_by_reminder_once_and_at_the_right_time(tmp_path):
     assert said and "Standup" not in " ".join(said)                              # a call isn't a trip
 
 
+def test_leave_by_goes_to_the_phone_and_the_today_page(tmp_path):
+    from jarvis.web import WebService
+
+    j = make(tmp_path)
+    j.brain.maps.request = FakeMaps(seconds=24 * 60)
+    tool(j, "save_place", name="Home", address="123 Main St Pearland")
+    start = datetime(2026, 12, 28, 16, 30, tzinfo=CHI)
+    save_event(j.memory, title="Dentist", start=start, end=start + timedelta(hours=1), all_day=False,
+               tz="America/Chicago", location="Dr Smith, 456 Oak Ave")
+    pushed = []
+
+    async def push(text, link):
+        pushed.append((text, link))
+
+    async def say(text):
+        pass
+
+    j.brain.maps.push = push
+    lb = LeaveBy(j.brain.maps, j.settings, say, "sir")
+    run(lb.check(datetime(2026, 12, 28, 14, 0, tzinfo=CHI)))       # worked out, not said yet
+    assert pushed == []
+    svc = WebService(j)
+    day = [d for d in svc.agenda("2026-12-28", 1)["days"]][0]
+    dentist = [i for i in day["items"] if i["title"] == "Dentist"][0]
+    assert (dentist["leave_by"], dentist["drive_minutes"]) == ("4:01 PM", 24)
+    assert dentist["drive_link"].startswith("geo:29.600000,-95.350000?q=")
+    run(lb.check(datetime(2026, 12, 28, 15, 51, tzinfo=CHI)))
+    assert pushed == [("Directions to Dentist: 24 minutes", dentist["drive_link"])]
+
+
+def test_briefing_says_when_to_leave(tmp_path):
+    from jarvis.events import occurrences
+    from jarvis.maps import briefing_lines
+
+    j = make(tmp_path)
+    fake = FakeMaps(seconds=24 * 60)
+    j.brain.maps.request = fake
+    tool(j, "save_place", name="Home", address="123 Main St Pearland")
+    start = datetime(2026, 12, 28, 16, 30, tzinfo=CHI)
+    save_event(j.memory, title="Dentist", start=start, end=start + timedelta(hours=1), all_day=False,
+               tz="America/Chicago", location="Dr Smith, 456 Oak Ave")
+    morning = datetime(2026, 12, 28, 7, 0, tzinfo=CHI)
+    todays = occurrences(j.memory, morning, morning + timedelta(hours=17), j.brain.maps.tz, kinds=("event",))
+    assert run(briefing_lines(j.brain.maps, todays)) == [
+        "- Leave around 4:01 PM for Dentist at 4:30 PM (24 minutes from home)"]
+    assert [c for c in fake.calls if c[2] == "/route"][-1][4]["date_time"] == {"type": 1, "value": "2026-12-28T16:00"}
+
+
 def test_leave_now_when_it_is_already_late(tmp_path):
     j = make(tmp_path)
     j.brain.maps.request = FakeMaps(seconds=40 * 60)

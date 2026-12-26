@@ -271,8 +271,9 @@ def register_maps_tools(registry, maps: Maps) -> None:
 
     @registry.register(
         "directions",
-        "Directions somewhere: a short summary to say, and a link sent to the user's phone that opens "
-        "their maps app for turn-by-turn. From home unless an origin is given.",
+        "Directions somewhere ('take me to the dentist', 'directions to H-E-B', 'take me home'): a short "
+        "summary to say, and a link sent to the user's phone that opens their maps app at the place. "
+        "From home unless an origin is given.",
         {"type": "object", "properties": {
             "destination": {"type": "string"}, "origin": {"type": "string"},
         }, "required": ["destination"]},
@@ -335,6 +336,48 @@ def register_maps_tools(registry, maps: Maps) -> None:
         return "Saved places:\n" + "\n".join(f"- {p.name}: {p.address}" for p in saved)
 
 
+def leave_key(event_id: int, start: datetime) -> str:
+    """Where the leave-by worked out for one occurrence is kept (the scheduler writes it)."""
+    return f"maps_leave:{event_id}:{start.strftime('%Y-%m-%dT%H:%M')}"
+
+
+def leave_by_info(memory, event_id: int, start: datetime) -> dict | None:
+    """{"leave": "3:58 PM", "minutes": 24, "link": "geo:..."} if a leave-by has been worked out."""
+    raw = memory.get(leave_key(event_id, start))
+    if not raw:
+        return None
+    v = json.loads(raw)
+    if "leave" not in v:
+        return None
+    return {"leave": clock(datetime.fromisoformat(v["leave"])), "minutes": max(1, round(v["seconds"] / 60)),
+            "link": v.get("link", "")}
+
+
+async def briefing_lines(maps: Maps, occurrences_today) -> list[str]:
+    """For the morning briefing: when to leave for today's events with an address (traffic as
+    the map knows it for that time; the heads-up later uses the drive time then)."""
+    home = maps.home()
+    if not maps.enabled or not home:
+        return []
+    out = []
+    for o in occurrences_today:
+        if o.paused or o.all_day or not (o.location or "").strip() or VIRTUAL.search(o.location):
+            continue
+        try:
+            dest = await maps.cached_place(o.location)
+            if dest is None:
+                continue
+            r = await maps.route(home, dest, depart=o.start - timedelta(minutes=30))
+        except MapsError:
+            continue
+        if r.seconds < 180:
+            continue
+        leave = o.start - timedelta(seconds=r.seconds) - timedelta(minutes=5)
+        out.append(f"- Leave around {clock(leave)} for {o.title} at {clock(o.start)} "
+                   f"({minutes_text(r.seconds)} from home)")
+    return out
+
+
 class LeaveBy:
     """From the scheduler: for calendar events with an address in the next few hours, say when to
     leave, LEAVE_BY_HEADS_UP minutes before that (each occurrence once)."""
@@ -365,20 +408,23 @@ class LeaveBy:
                 continue
             if o.start <= now or logged(mem, o.event_id, o.key, "leave"):
                 continue
-            key = f"maps_leave:{o.event_id}:{o.key}"
+            key = leave_key(o.event_id, o.start)
             raw = mem.get(key)
             cached = json.loads(raw) if raw else None
             try:
                 if cached and time.time() - cached["at"] < LEAVE_CHECK_EVERY:
-                    seconds = cached["seconds"]
+                    seconds, link = cached["seconds"], cached.get("link", "")
                 else:
                     dest = await self.maps.cached_place(o.location)
                     if dest is None:
                         log.info("Leave-by: %r isn't on the map", o.location)
                         log_occurrence(mem, o.event_id, o.key, "leave")   # don't keep trying
                         continue
-                    seconds = (await self.maps.route(home, dest)).seconds
-                    mem.put(key, json.dumps({"at": time.time(), "seconds": seconds}))
+                    seconds, link = (await self.maps.route(home, dest)).seconds, geo_link(Place(o.title, dest.lat, dest.lon))
+                    leave_at = o.start - timedelta(seconds=seconds) - timedelta(minutes=self.buffer)
+                    # (the Today page shows it too: see web.py)
+                    mem.put(key, json.dumps({"at": time.time(), "seconds": seconds, "link": link,
+                                             "leave": leave_at.isoformat()}))
             except MapsError as exc:
                 log.info("Leave-by for %s failed: %s", o.title, exc)
                 continue
@@ -398,4 +444,9 @@ class LeaveBy:
                         f"it's {minutes_text(seconds)} away, so you'd arrive about {clock(arrive)}.")
             said.append(text)
             await self.say(text)
+            if self.maps.push and link:    # one tap on the phone opens the way there
+                try:
+                    await self.maps.push(f"Directions to {o.title}: {minutes_text(seconds)}", link)
+                except Exception as exc:
+                    log.info("Couldn't send directions for %s: %s", o.title, exc)
         return said

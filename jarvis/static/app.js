@@ -195,6 +195,7 @@ function itemHtml(it, day) {
   const time = it.all_day ? "All day" : esc(it.start || it.at || "");
   const label = it.type === "event" ? "" : it.type[0].toUpperCase() + it.type.slice(1);
   const sub = [label, it.end && !it.all_day ? `until ${esc(it.end)}` : "", it.where ? esc(it.where) : "",
+    it.leave_by ? `leave by ${esc(it.leave_by)} (${esc(String(it.drive_minutes))} min drive)` : "",
     it.repeats ? esc(it.repeats) : "", it.calendar && it.calendar !== calFilter.mine ? esc(it.calendar) : "",
     it.not_happening ? `not happening: ${esc(it.not_happening)}` : ""].filter(Boolean).join(" · ");
   const cls = ["item", it.type === "event" ? "" : "reminder", it.not_happening ? "off" : ""].join(" ");

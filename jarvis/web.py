@@ -252,9 +252,25 @@ class WebService:
             d = date.fromordinal(first.toordinal() + i)
             items = [i for i in agenda(self.m, self.tz, d, today)       # Jarvis knows these; the page doesn't show them
                      if i.get("type") not in ("time off", "morning briefing")]
+            for it in items:
+                self._leave_by(it, d)
             out.append({"date": d.isoformat(), "heading": day_heading(d, today), "items": items})
         return {"start": first.isoformat(), "days": out, "approvals": len(self.m.pending_approvals()),
                 "calendars": [c["name"] for c in self.calendars()]}
+
+    def _leave_by(self, it: dict, d: date) -> None:
+        """An event with an address gets its leave-by, once the scheduler has worked one out."""
+        if it.get("type") != "event" or not it.get("where") or not it.get("start") or not it.get("id"):
+            return
+        from .maps import leave_by_info
+
+        try:
+            start = datetime.combine(d, datetime.strptime(it["start"], "%I:%M %p").time(), tzinfo=self.tz)
+        except ValueError:
+            return
+        info = leave_by_info(self.m, it["id"], start)
+        if info:
+            it["leave_by"], it["drive_minutes"], it["drive_link"] = info["leave"], info["minutes"], info["link"]
 
     def calendars(self) -> list:
         from .events import calendars
