@@ -89,6 +89,19 @@ def _serve(args) -> None:
             maps = getattr(j.brain, "maps", None)
             if maps is not None:
                 maps.push = lambda text, link: notifier.push(text, title="Directions", tags=["round_pushpin"], click=link)
+        doorbell = getattr(j.brain, "doorbell", None)
+        if doorbell is not None and doorbell.enabled:
+            async def say_in_rooms(text: str) -> None:   # the phone gets the picture instead
+                j.memory.log("room:web", "assistant", text)
+                await hub.announce(text)
+                await satellites.announce(text)
+
+            doorbell.say = say_in_rooms
+            doorbell.quiet = scheduler.quiet
+            if notifier:
+                doorbell.push_image = lambda text, jpeg: notifier.push_image(text, jpeg, title="Front door",
+                                                                             tags=["door"])
+            doorbell.start()
         await asyncio.gather(scheduler.run(),
                              serve_web(j, hub=hub, satellites=satellites))
 

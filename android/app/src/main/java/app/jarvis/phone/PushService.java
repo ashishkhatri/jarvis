@@ -1,6 +1,8 @@
 package app.jarvis.phone;
 
 import android.app.Notification;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -176,11 +178,21 @@ public class PushService extends Service {
             // Already spoken: a tap just opens Jarvis. Not spoken: a tap opens it and plays it.
             String open = speak && click.contains("#hear=") ? click.substring(0, click.indexOf('#')) : click;
             int id = m.optString("id", text).hashCode();
+            // A picture (the doorbell snapshot) shows in the notification; other attachments are voice clips.
+            JSONObject pic = m.optJSONObject("attachment");
+            Bitmap picture = null;
+            if (pic != null && pic.optString("type", "").startsWith("image/")) {
+                byte[] img = download(pic.optString("url"));
+                if (img != null) picture = BitmapFactory.decodeByteArray(img, 0, img.length);
+            }
             Notification n = new Notification.Builder(this, reminder ? CH_REMINDERS : CH_APPROVALS)
                     .setSmallIcon(R.drawable.ic_mic)
                     .setContentTitle(title)
                     .setContentText(text)
-                    .setStyle(new Notification.BigTextStyle().bigText(text))
+                    .setLargeIcon(picture)
+                    .setStyle(picture != null
+                            ? new Notification.BigPictureStyle().bigPicture(picture).setSummaryText(text)
+                            : new Notification.BigTextStyle().bigText(text))
                     .setAutoCancel(true)
                     .setWhen(m.optLong("time", System.currentTimeMillis() / 1000) * 1000)
                     .setShowWhen(true)

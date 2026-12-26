@@ -312,6 +312,22 @@ HA_TOKEN=<the token>
 Rooms come from Home Assistant's areas, so assign devices to areas there; names come from
 each device's friendly name.
 
+**Doorbell.** Jarvis says who's at the door when it rings (and, if you like, when someone walks
+up), and your phone gets the picture. Any doorbell works: he watches Home Assistant entities and
+looks at any camera Home Assistant has (or any camera snapshot URL). Find the entity IDs in Home
+Assistant under Settings → Devices & services → Entities, then:
+
+```
+DOORBELL_CAMERA=camera.front_door
+DOORBELL_RING=binary_sensor.front_door_button
+DOORBELL_MOTION=binary_sensor.front_door_person
+```
+
+The ring entity can be a binary sensor, an event entity, or anything whose state changes on a
+press. Motion is only mentioned when the model sees a person. Describing the picture needs a
+model that can see images; if yours can't, set `DOORBELL_VISION_MODEL` to one loaded in LM Studio.
+You can also ask "who's at the door?" any time.
+
 ### Pantry and Budget
 
 Both apps run on your own server ([Pantry](https://github.com/ashishkhatri/pantry),

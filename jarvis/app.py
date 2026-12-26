@@ -117,6 +117,10 @@ def build(settings: Settings | None = None, client=None) -> Jarvis:
     brain.pantry = pantry
     brain.budget = budget
     brain.maps = maps
+    from .doorbell import Doorbell, register_doorbell_tools
+
+    brain.doorbell = Doorbell(settings, home, brain)
+    register_doorbell_tools(registry, brain.doorbell)
     briefing.brain = brain
     brain.profile = load_profile(settings)
     brain.notebook = Notebook(settings, memory, client)

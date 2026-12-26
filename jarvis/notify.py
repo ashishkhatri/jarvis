@@ -77,6 +77,20 @@ class Notifier:
             log.info("Voice clip push failed (%s); sending text only", exc)
             return await self.push(message, title, tags, priority, page)
 
+    async def push_image(self, message: str, image: bytes, title: str = "Jarvis", tags: list[str] | None = None,
+                         priority: int = 4) -> bool:
+        """A notification with a picture (the doorbell snapshot); falls back to text."""
+        headers = {"X-Title": self._header(title), "X-Message": self._header(message),
+                   "X-Priority": str(priority), "X-Filename": "door.jpg"}
+        if tags:
+            headers["X-Tags"] = ",".join(tags)
+        try:
+            await asyncio.to_thread(self.file_sender or self._send_file, headers, image)
+            return True
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            log.info("Picture push failed (%s); sending text only", exc)
+            return await self.push(message, title, tags, priority)
+
     async def push(self, message: str, title: str = "Jarvis", tags: list[str] | None = None,
                    priority: int = 3, page: str = "", click: str = "") -> bool:
         """``click``: a link the tap opens instead of Jarvis (e.g. a geo: link for a maps app)."""
