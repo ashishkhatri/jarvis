@@ -102,6 +102,10 @@ class Maps:
     def __init__(self, settings, memory):
         self.routing_url = (getattr(settings, "maps_routing_url", "") or "").rstrip("/")
         self.address_url = (getattr(settings, "maps_address_url", "") or "").rstrip("/")
+        # Live traffic runs beside Valhalla (maps-traffic.py, port 8003); it needs to know where home is.
+        self.traffic_url = (getattr(settings, "maps_traffic_url", "") or "").rstrip("/") or \
+            (re.sub(r":\d+$", ":8003", self.routing_url) if self.routing_url else "")
+        self._area_sent: tuple | None = None
         self.tz = ZoneInfo(getattr(settings, "timezone", "") or "UTC")
         self.memory = memory
         self.request = request_json      # replaced in tests
@@ -183,7 +187,19 @@ class Maps:
             raise MapsError(f"I couldn't find {text!r} on the map")
         return found[0]
 
+    async def share_home(self) -> None:
+        """Tell the traffic service where home is, so it fetches traffic for that area (once per change)."""
+        home = self.home()
+        if not home or not self.traffic_url or self._area_sent == (home.lat, home.lon):
+            return
+        try:
+            await self._get(self.traffic_url, "/area", {"lat": f"{home.lat:.5f}", "lon": f"{home.lon:.5f}"}, timeout=3)
+            self._area_sent = (home.lat, home.lon)
+        except Exception as exc:   # traffic is optional; directions work without it
+            log.info("maps: traffic service not reachable (%s)", exc)
+
     async def route(self, a: Place, b: Place, depart: datetime | None = None) -> Route:
+        await self.share_home()
         when = {"type": 0} if depart is None else \
             {"type": 1, "value": depart.astimezone(self.tz).strftime("%Y-%m-%dT%H:%M")}
         body = {"locations": [{"lat": a.lat, "lon": a.lon}, {"lat": b.lat, "lon": b.lon}],
@@ -319,6 +335,7 @@ def register_maps_tools(registry, maps: Maps) -> None:
         if not found:
             return f"I couldn't find {address!r} on the map. Ask for the full address with the city."
         p = maps.save(name, found[0])
+        await maps.share_home()   # live traffic covers the area around home
         return f"Saved {p.name}: {p.address or address}."
 
     @registry.register(

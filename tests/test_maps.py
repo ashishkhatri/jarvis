@@ -48,6 +48,8 @@ class FakeMaps:
             hit = self.places.get(q)
             return 200, ([{"lat": str(hit[1]), "lon": str(hit[2]), "name": hit[0],
                            "display_name": f"{hit[0]}, Houston, Texas, United States"}] if hit else [])
+        if u.path == "/area":
+            return 200, {"center": [float(parse_qs(u.query)["lat"][0]), float(parse_qs(u.query)["lon"][0])]}
         if u.path == "/route":
             r = json.loads(json.dumps(ROUTE))
             if self.seconds is not None:
@@ -203,3 +205,31 @@ def test_without_settings_there_are_no_map_tools(tmp_path):
     persona.write_text("You are Jarvis.")
     j = build(Settings(data_dir=tmp_path, persona_path=persona, llm_model="fake-model"), client=FakeClient([]))
     assert j.registry.get("drive_time") is None
+
+
+def test_home_is_shared_with_live_traffic_once(tmp_path):
+    j = make(tmp_path)
+    fake = FakeMaps()
+    j.brain.maps.request = fake
+    tool(j, "save_place", name="Home", address="123 Main St Pearland")
+    tool(j, "drive_time", destination="Texas Medical Center")
+    tool(j, "drive_time", destination="Texas Medical Center")
+    area = [c for c in fake.calls if c[2] == "/area"]
+    assert [(c[1], c[3]) for c in area] == [("maps:8003", {"lat": ["29.56000"], "lon": ["-95.29000"]})]
+    tool(j, "save_place", name="Julie's office", address="Texas Medical Center")   # not home: nothing sent
+    assert len([c for c in fake.calls if c[2] == "/area"]) == 1
+
+
+def test_directions_work_without_the_traffic_service(tmp_path):
+    j = make(tmp_path)
+    fake = FakeMaps()
+
+    async def no_traffic(method, url, headers, body=None, verify=True, timeout=10):
+        if "/area" in url:
+            from jarvis.http import HttpError
+            raise HttpError("connection refused")
+        return await fake(method, url, headers, body, verify, timeout)
+
+    j.brain.maps.request = no_traffic
+    tool(j, "save_place", name="Home", address="123 Main St Pearland")
+    assert "8 minutes, 4.1 miles" in tool(j, "drive_time", destination="Texas Medical Center")

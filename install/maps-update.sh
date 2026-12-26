@@ -53,3 +53,10 @@ if as_maps "$APP/venv/bin/nominatim" replication --once --project-dir "$DATA/nom
 else
   echo "  ⚠️  Couldn't update addresses (directions are updated)."
 fi
+
+info "Updating live traffic"
+if bash -c "$(curl -fsSL https://raw.githubusercontent.com/ashishkhatri/jarvis/main/install/maps-traffic-install.sh)" >/dev/null 2>&1; then
+  ok "Live traffic is up to date"
+else
+  echo "  ⚠️  Couldn't update live traffic (journalctl -u maps-traffic)."
+fi

@@ -345,6 +345,15 @@ MAPS_ADDRESS_URL=http://<maps-ip>:8088
 It takes 1–3 hours for a state, mostly the address import, and wants about 8 GB of memory and
 64 GB of disk. `maps-update` in that container gets newer map data later.
 
+**Live traffic.** Drive times use normal road speeds until the map server has a free
+[TomTom](https://developer.tomtom.com) key. Put it in the maps container's
+`/etc/maps/traffic.env` as `TOMTOM_KEY=...` and run `systemctl restart maps-traffic` there. Every
+15 minutes from 6 AM to 10 PM it downloads TomTom's area-wide traffic speeds for 30 km around
+home (Jarvis tells it where home is) and writes them into Valhalla's live-traffic file; TomTom
+never sees your trips. It stays under TomTom's free daily tiles, and `curl <maps-ip>:8003/status`
+shows when it last refreshed. Settings (radius, hours, daily cap) are listed at the top of
+`install/maps-traffic.py`.
+
 ### Web search
 
 Jarvis can always search Google News and Wikipedia. For full web search (patch notes, how-tos,

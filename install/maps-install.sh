@@ -173,6 +173,11 @@ curl -fsS "http://127.0.0.1:8088/status" >/dev/null 2>&1 || { journalctl -u nomi
 rm -f "$DATA/region.osm.pbf"
 ok "Started address lookup"
 
+step "Setting up live traffic"
+# Waits for a TomTom key in /etc/maps/traffic.env; until then directions use normal speeds.
+run env JARVIS_REPO="$REPO" JARVIS_BRANCH="$BRANCH" bash -c "$(curl -fsSL "https://raw.githubusercontent.com/$REPO/$BRANCH/install/maps-traffic-install.sh")"
+ok "Set up live traffic"
+
 step "Customizing Container"
 mkdir -p /etc/systemd/system/container-getty@1.service.d
 cat >/etc/systemd/system/container-getty@1.service.d/override.conf <<'GETTY'

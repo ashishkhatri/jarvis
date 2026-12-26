@@ -101,6 +101,7 @@ class Settings:
     budget_key: str = ""               # Budget: Settings > Sign-in & API keys
     maps_routing_url: str = ""         # Jarvis Maps' Valhalla, e.g. http://192.168.1.70:8002 (maps.py)
     maps_address_url: str = ""         # Jarvis Maps' Nominatim, e.g. http://192.168.1.70:8088
+    maps_traffic_url: str = ""         # Jarvis Maps' live traffic; defaults to the routing host, port 8003
     leave_by_heads_up: int = 10        # minutes before you need to leave for an event with an address
     leave_by_buffer: int = 5           # minutes added to the drive, to park and walk in
     # Safety stop for tool-calling loops.
@@ -151,6 +152,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         budget_key=env.get("BUDGET_KEY", "").strip(),
         maps_routing_url=env.get("MAPS_ROUTING_URL", "").strip().rstrip("/"),
         maps_address_url=env.get("MAPS_ADDRESS_URL", "").strip().rstrip("/"),
+        maps_traffic_url=env.get("MAPS_TRAFFIC_URL", "").strip().rstrip("/"),
         leave_by_heads_up=int(env.get("LEAVE_BY_HEADS_UP", "10") or 10),
         leave_by_buffer=int(env.get("LEAVE_BY_BUFFER", "5") or 5),
         embed_model=env.get("EMBED_MODEL", ""),
