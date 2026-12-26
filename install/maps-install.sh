@@ -104,6 +104,15 @@ ok "Started directions"
 
 step "Preparing the address database"
 PGV="$(ls /etc/postgresql | sort -V | tail -n1)"
+# Nominatim needs a UTF-8 database. Debian creates the cluster from the container's locale, and a
+# container without one gets SQL_ASCII (psycopg then hands back bytes and the import crashes).
+# The cluster is still empty here, so recreate it as UTF-8.
+ENC="$(runuser -u postgres -- psql -tAc "SELECT pg_encoding_to_char(encoding) FROM pg_database WHERE datname='template1'" 2>>"$LOG")"
+if [ "$ENC" != "UTF8" ]; then
+  echo "Postgres cluster was ${ENC:-unknown}; recreating it as UTF-8" >>"$LOG"
+  run pg_dropcluster --stop "$PGV" main
+  run pg_createcluster --locale C.UTF-8 --encoding UTF8 "$PGV" main
+fi
 # Import settings from Nominatim's install guide; the safety ones come back on after the import.
 cat >"/etc/postgresql/$PGV/main/conf.d/nominatim.conf" <<PG
 shared_buffers = 2GB
@@ -120,7 +129,7 @@ max_wal_senders = 0
 fsync = off
 full_page_writes = off
 PG
-run systemctl restart postgresql
+run systemctl restart "postgresql@$PGV-main"
 run runuser -u postgres -- psql -c "CREATE ROLE maps SUPERUSER LOGIN"
 mkdir -p "$DATA/nominatim"
 # Geofabrik publishes daily changes beside each extract (…/texas-updates), for maps-update.
@@ -137,7 +146,7 @@ step "Importing addresses (an hour or two)"
 (run as_maps "$APP/venv/bin/nominatim" replication --init --project-dir "$DATA/nominatim") || echo "replication setup failed; maps-update will skip addresses" >>"$LOG"
 sed -i -e 's/^fsync = off/fsync = on/' -e 's/^full_page_writes = off/full_page_writes = on/' \
   "/etc/postgresql/$PGV/main/conf.d/nominatim.conf"
-run systemctl restart postgresql
+run systemctl restart "postgresql@$PGV-main"
 ok "Imported addresses"
 
 step "Starting address lookup"
