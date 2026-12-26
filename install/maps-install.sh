@@ -25,7 +25,9 @@ ok()   { echo "OK $1"; }
 fail() { echo "Failed: $1 (see $LOG)" >&2; tail -n 20 "$LOG" >&2; exit 1; }
 trap 'fail "line $LINENO: $BASH_COMMAND"' ERR
 run() { "$@" >>"$LOG" 2>&1; }
-as_maps() { runuser -u maps -- env HOME="$DATA" "$@"; }
+# Run from the maps user's own folder: tools look in the current folder for settings, and the
+# installer starts in /root, which that user can't read.
+as_maps() { (cd "$DATA" 2>/dev/null || cd /; runuser -u maps -- env HOME="$DATA" "$@"); }
 
 [ -e "$APP" ] && fail "$APP already exists: this installer is for fresh containers only."
 
@@ -45,7 +47,7 @@ run bash -c "curl -fsSL https://github.com/astral-sh/uv/releases/latest/download
   | tar -xz -C '$TMP' --strip-components=1"
 install -m 755 "$TMP/uv" "$TMP/uvx" /usr/local/bin/
 rm -rf "$TMP"
-UV="env UV_CACHE_DIR=$DATA/.cache/uv UV_PYTHON_INSTALL_DIR=$DATA/python /usr/local/bin/uv"
+UV="env UV_NO_CONFIG=1 UV_CACHE_DIR=$DATA/.cache/uv UV_PYTHON_INSTALL_DIR=$DATA/python /usr/local/bin/uv"
 run as_maps $UV venv --python 3.12 "$APP/venv"
 # pyvalhalla: the Valhalla project's own package, with its programs built in.
 # nominatim-db / nominatim-api: Nominatim's own packages; falcon + uvicorn serve its API.
@@ -128,9 +130,9 @@ chown -R maps:maps "$DATA/nominatim"
 ok "Prepared the address database"
 
 step "Importing addresses (an hour or two)"
-(cd "$DATA/nominatim" && run as_maps "$APP/venv/bin/nominatim" import --osm-file "$DATA/region.osm.pbf" \
+(run as_maps "$APP/venv/bin/nominatim" import --project-dir "$DATA/nominatim" --osm-file "$DATA/region.osm.pbf" \
   --threads "$(nproc)" --osm2pgsql-cache 2000)
-(cd "$DATA/nominatim" && run as_maps "$APP/venv/bin/nominatim" replication --init) || echo "replication setup failed; maps-update will skip addresses" >>"$LOG"
+(run as_maps "$APP/venv/bin/nominatim" replication --init --project-dir "$DATA/nominatim") || echo "replication setup failed; maps-update will skip addresses" >>"$LOG"
 sed -i -e 's/^fsync = off/fsync = on/' -e 's/^full_page_writes = off/full_page_writes = on/' \
   "/etc/postgresql/$PGV/main/conf.d/nominatim.conf"
 run systemctl restart postgresql

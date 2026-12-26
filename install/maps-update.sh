@@ -12,14 +12,14 @@ DATA=/var/lib/maps
 ok()   { echo -e "  ✔️  $1"; }
 info() { echo -e "  …  $1"; }
 die()  { echo -e "  ✖️  $1" >&2; exit 1; }
-as_maps() { runuser -u maps -- env HOME="$DATA" "$@"; }
+as_maps() { (cd "$DATA" && runuser -u maps -- env HOME="$DATA" "$@"); }
 
 [ "$(id -u)" -eq 0 ] || die "Run as root."
 [ -d "$APP/venv" ] || die "Jarvis Maps isn't installed here."
 URL="$(cat "$DATA/region-url")"
 
 info "Updating the map programs"
-as_maps env UV_CACHE_DIR="$DATA/.cache/uv" UV_PYTHON_INSTALL_DIR="$DATA/python" /usr/local/bin/uv pip install -q \
+as_maps env UV_NO_CONFIG=1 UV_CACHE_DIR="$DATA/.cache/uv" UV_PYTHON_INSTALL_DIR="$DATA/python" /usr/local/bin/uv pip install -q \
   -p "$APP/venv/bin/python" --upgrade pyvalhalla nominatim-db nominatim-api osmium >/dev/null
 ok "Updated the map programs"
 
@@ -48,7 +48,7 @@ else
 fi
 
 info "Updating addresses"
-if (cd "$DATA/nominatim" && as_maps "$APP/venv/bin/nominatim" replication --once >/dev/null 2>&1); then
+if as_maps "$APP/venv/bin/nominatim" replication --once --project-dir "$DATA/nominatim" >/dev/null 2>&1; then
   ok "Addresses are up to date"
 else
   echo "  ⚠️  Couldn't update addresses (directions are updated)."
