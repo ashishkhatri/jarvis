@@ -201,7 +201,18 @@ public class PushService extends Service {
             getSystemService(NotificationManager.class).notify(id, n);
 
             if (speak && picture != null) {
-                Speaker.sayText(this, text);   // the attachment is the picture, not a voice clip
+                // The attachment is the picture; Jarvis's voice clip is linked from the tap (#hear=<clip>).
+                byte[] wav = null;
+                if (click.contains("#hear=")) {
+                    try {
+                        String cid = click.substring(click.indexOf("#hear=") + 6);
+                        wav = new Api(this).bytes("/api/clips/" + Uri.encode(cid) + "/audio");
+                    } catch (Exception e) {
+                        Log.w(TAG, "couldn't fetch Jarvis's voice for the picture: " + e);
+                    }
+                }
+                if (wav != null && wav.length > 44) Speaker.playWav(this, wav);
+                else Speaker.sayText(this, text);
             } else if (speak) {
                 JSONObject att = m.optJSONObject("attachment");
                 byte[] wav = att != null ? download(att.optString("url")) : null;

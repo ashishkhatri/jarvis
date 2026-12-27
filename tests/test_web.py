@@ -241,6 +241,26 @@ def test_push_notifications_with_and_without_voice():
     assert sent[-1]["message"] == "Fallback"                  # falls back to a text push
 
 
+def test_doorbell_picture_carries_a_link_to_jarvis_voice(tmp_path):
+    from jarvis.clips import Clips
+    sent, files = [], []
+    n = Notifier("https://ntfy.example.com", "jarvis-test", "", "https://jarvis.example.com", sender=sent.append)
+    n.file_sender = lambda headers, data: files.append((headers, data))
+    n.clips = Clips(tmp_path / "clips")
+
+    async def clip(text):
+        return b"RIFF....WAVE"
+    n.voice = clip
+    run(n.spoken_picture("The doorbell, sir: a courier.", b"\xff\xd8jpeg", title="Front door", tags=["door"]))
+    headers, data = files[0]
+    assert data == b"\xff\xd8jpeg" and headers["X-Filename"] == "door.jpg" and headers["X-Tags"] == "door"
+    cid = headers["X-Click"].split("#hear=")[1]
+    assert n.clips.audio(cid) == b"RIFF....WAVE"              # what the phone fetches and plays
+    n.voice = None
+    run(n.spoken_picture("The doorbell, sir.", b"\xff\xd8jpeg"))
+    assert files[-1][0]["X-Click"] == "https://jarvis.example.com/"   # no voice: the phone reads it itself
+
+
 def test_list_items_are_in_the_context_so_no_tool_call_is_needed(tmp_path):
     from test_core import make, run
     j, client = make(tmp_path, ["Milk, eggs and chicken, sir."])

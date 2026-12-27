@@ -99,7 +99,7 @@ def _serve(args) -> None:
             doorbell.say = say_in_rooms
             doorbell.quiet = scheduler.quiet
             if notifier:
-                doorbell.push_image = lambda text, jpeg: notifier.push_image(text, jpeg, title="Front door",
+                doorbell.push_image = lambda text, jpeg: notifier.spoken_picture(text, jpeg, title="Front door",
                                                                              tags=["door"])
             doorbell.start()
         await asyncio.gather(scheduler.run(),

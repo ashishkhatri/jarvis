@@ -77,11 +77,26 @@ class Notifier:
             log.info("Voice clip push failed (%s); sending text only", exc)
             return await self.push(message, title, tags, priority, page)
 
+    async def spoken_picture(self, message: str, image: bytes, title: str = "Jarvis",
+                             tags: list[str] | None = None) -> bool:
+        """A picture notification the phone reads out in Jarvis's voice: the picture is the attachment,
+        and the voice clip is kept here and linked from the tap (#hear=), like a reminder's."""
+        page = ""
+        clip = await self.voice(message) if self.voice else None
+        if clip and self.clips:
+            try:
+                page = "hear=" + self.clips.save(message, clip)
+            except OSError as exc:
+                log.info("Couldn't keep the voice clip (%s); the phone will use its own voice", exc)
+        return await self.push_image(message, image, title, tags, page=page)
+
     async def push_image(self, message: str, image: bytes, title: str = "Jarvis", tags: list[str] | None = None,
-                         priority: int = 4) -> bool:
+                         priority: int = 4, page: str = "") -> bool:
         """A notification with a picture (the doorbell snapshot); falls back to text."""
         headers = {"X-Title": self._header(title), "X-Message": self._header(message),
                    "X-Priority": str(priority), "X-Filename": "door.jpg"}
+        if self.public_url:
+            headers["X-Click"] = f"{self.public_url}/{('#' + page) if page else ''}"
         if tags:
             headers["X-Tags"] = ",".join(tags)
         try:
@@ -89,7 +104,7 @@ class Notifier:
             return True
         except (urllib.error.URLError, OSError, ValueError) as exc:
             log.info("Picture push failed (%s); sending text only", exc)
-            return await self.push(message, title, tags, priority)
+            return await self.push(message, title, tags, priority, page)
 
     async def push(self, message: str, title: str = "Jarvis", tags: list[str] | None = None,
                    priority: int = 3, page: str = "", click: str = "") -> bool:
