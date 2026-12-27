@@ -171,7 +171,7 @@ public class PushService extends Service {
             String title = m.optString("title", "Jarvis");
             String text = m.optString("message", "");
             String click = m.optString("click", "");
-            boolean reminder = hasTag(m, "bell");
+            boolean reminder = hasTag(m, "bell") || hasTag(m, "door");   // spoken aloud: reminders and the doorbell
             boolean fresh = System.currentTimeMillis() - m.optLong("time", 0) * 1000 < MISSED_MS;
             boolean speak = reminder && fresh && Speaker.allowedNow(this);
 
@@ -200,7 +200,9 @@ public class PushService extends Service {
                     .build();
             getSystemService(NotificationManager.class).notify(id, n);
 
-            if (speak) {
+            if (speak && picture != null) {
+                Speaker.sayText(this, text);   // the attachment is the picture, not a voice clip
+            } else if (speak) {
                 JSONObject att = m.optJSONObject("attachment");
                 byte[] wav = att != null ? download(att.optString("url")) : null;
                 if (wav != null && wav.length > 44) Speaker.playWav(this, wav);
