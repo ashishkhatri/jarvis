@@ -76,8 +76,8 @@ class Doorbell:
         self.quiet = lambda: False
         self.fetch = _fetch                 # replaced in tests
         self._seen: dict[str, tuple] = {}   # entity -> (state, last_changed)
-        self._last_ring = 0.0
-        self._last_motion = 0.0
+        self._last_ring = float("-inf")     # monotonic time can be small right after boot
+        self._last_motion = float("-inf")
         self._task: asyncio.Task | None = None
 
     @property
@@ -115,7 +115,32 @@ class Doorbell:
             self._task = asyncio.ensure_future(self.run())
             log.info("doorbell: watching %s", ", ".join(self.ring + self.motion))
 
+    async def verify(self) -> list[str]:
+        """Warn about settings that can't work (a typo'd or removed entity), instead of silently never firing."""
+        problems = []
+        headers = {"Authorization": f"Bearer {self.settings.ha_token}"}
+        names = [("DOORBELL_RING", e) for e in self.ring] + [("DOORBELL_MOTION", e) for e in self.motion]
+        if not self.camera.startswith(("http://", "https://")):
+            names.append(("DOORBELL_CAMERA", self.camera))
+        for setting, entity in names:
+            try:
+                status, state = await request_json("GET", f"{self.settings.ha_url.rstrip('/')}/api/states/{entity}",
+                                                   headers, timeout=5)
+            except HttpError as exc:
+                state, status = None, str(exc)
+            if not state or str(state.get("state")) == "unavailable":
+                why = "is unavailable (disabled, or its integration was removed?)" if state else \
+                    "doesn't exist in Home Assistant (check the spelling, e.g. binary_sensor. with an underscore)"
+                problems.append(f"{setting}={entity} {why}")
+        for p in problems:
+            log.warning("doorbell: %s", p)
+        return problems
+
     async def run(self) -> None:
+        try:
+            await self.verify()
+        except Exception:
+            log.exception("doorbell: couldn't check the settings")
         while True:
             try:
                 await self.check()
@@ -205,6 +230,7 @@ def register_doorbell_tools(registry, doorbell: Doorbell) -> None:
             jpeg = await doorbell.snapshot()
             who = await doorbell.describe(jpeg)
         except Exception as exc:
+            log.warning("doorbell: look_at_door couldn't see the camera (%s): %s", doorbell.camera, exc)
             return f"I couldn't see the door camera: {exc}"
         if doorbell.push_image:
             await doorbell.push_image(who or "Nobody at the door.", jpeg)

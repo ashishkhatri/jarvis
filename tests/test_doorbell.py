@@ -180,3 +180,15 @@ def test_a_ring_is_said_even_if_the_camera_or_model_fails(tmp_path, monkeypatch)
     states["binary_sensor.doorbell"] = st("on", "t1")
     run(d.check())
     assert said == ["Someone's at the door, sir. I couldn't get a look at the camera."] and pushed == []
+
+
+def test_settings_that_cant_work_are_called_out(tmp_path, monkeypatch):
+    d, states, _, _, _ = make(tmp_path, monkeypatch, [], ring="binary.sensor.doorbell_button", camera="camera.old")
+    states["binary_sensor.door_person"] = st("off", "t0")
+    states["camera.old"] = st("unavailable", "t0")
+    problems = run(d.verify())
+    assert problems == [
+        "DOORBELL_RING=binary.sensor.doorbell_button doesn't exist in Home Assistant "
+        "(check the spelling, e.g. binary_sensor. with an underscore)",
+        "DOORBELL_CAMERA=camera.old is unavailable (disabled, or its integration was removed?)",
+    ]
