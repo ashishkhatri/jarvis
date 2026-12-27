@@ -192,3 +192,14 @@ def test_settings_that_cant_work_are_called_out(tmp_path, monkeypatch):
         "(check the spelling, e.g. binary_sensor. with an underscore)",
         "DOORBELL_CAMERA=camera.old is unavailable (disabled, or its integration was removed?)",
     ]
+
+
+def test_one_visitor_ringing_twice_is_one_announcement(tmp_path, monkeypatch):
+    d, states, said, pushed, _ = make(tmp_path, monkeypatch, ["A man in a white t-shirt.", "x"])
+    states["binary_sensor.doorbell"] = st("off", "t0")
+    run(d.check())
+    for i, s in enumerate(["on", "off", "on"]):
+        states["binary_sensor.doorbell"] = st(s, f"t{i + 1}")
+        run(d.check())
+    assert len(said) == 1 and len(pushed) == 1
+    assert (tmp_path / "doorbell-last.jpg").read_bytes() == b"\xff\xd8jpeg"   # what he looked at, kept

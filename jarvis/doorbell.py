@@ -26,6 +26,7 @@ from .tools import ToolContext
 log = logging.getLogger(__name__)
 
 NOBODY = "NOBODY"
+RING_REPEAT = 30   # seconds: a doorbell that reports one press twice (or a second press) is one visitor
 PROMPT = (
     "This is a snapshot from the front-door camera. In one short spoken sentence, say who is at the "
     "door, as a butler would to the homeowner: how many people, what they look like and anything "
@@ -88,10 +89,21 @@ class Doorbell:
     # --- the picture ----------------------------------------------------------------------
     async def snapshot(self) -> bytes:
         if self.camera.startswith(("http://", "https://")):
-            return await asyncio.to_thread(self.fetch, self.camera, {}, 10)
-        # Home Assistant resizes on the way out: plenty for describing a visitor, and quick for the model.
-        url = f"{self.settings.ha_url.rstrip('/')}/api/camera_proxy/{self.camera}?width=1024"
-        return await asyncio.to_thread(self.fetch, url, {"Authorization": f"Bearer {self.settings.ha_token}"}, 10)
+            jpeg = await asyncio.to_thread(self.fetch, self.camera, {}, 10)
+        else:
+            # Home Assistant resizes on the way out: plenty for describing a visitor, and quick for the model.
+            url = f"{self.settings.ha_url.rstrip('/')}/api/camera_proxy/{self.camera}?width=1024"
+            jpeg = await asyncio.to_thread(self.fetch, url, {"Authorization": f"Bearer {self.settings.ha_token}"}, 10)
+        self._keep(jpeg)
+        return jpeg
+
+    def _keep(self, jpeg: bytes) -> None:
+        """The last picture looked at, so a wrong answer can be checked against what Jarvis saw."""
+        try:
+            path = self.settings.data_dir / "doorbell-last.jpg"
+            path.write_bytes(jpeg)
+        except OSError:
+            pass
 
     async def describe(self, jpeg: bytes) -> str | None:
         """One sentence about who's there, or None if the model sees nobody."""
@@ -105,6 +117,7 @@ class Doorbell:
                                                    {"type": "image_url", "image_url": {"url": image}}]}],
             **({"extra_body": extra} if extra else {}))
         text = (resp.choices[0].message.content or "").strip().strip('"')
+        log.info("doorbell: the model saw: %s", text or "(nothing)")
         if not text or text.upper().strip(" .!") == NOBODY or text.upper().startswith(NOBODY + "."):
             return None
         return text
@@ -186,6 +199,9 @@ class Doorbell:
         if why == "motion" and (now - self._last_motion < self.cooldown or now - self._last_ring < self.cooldown):
             return None
         if why == "ring":
+            if now - self._last_ring < RING_REPEAT:
+                log.info("doorbell: ring again within %ds; already announced", RING_REPEAT)
+                return None
             self._last_ring = now
         jpeg = b""
         who = None
