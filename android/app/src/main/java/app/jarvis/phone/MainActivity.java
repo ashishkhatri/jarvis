@@ -165,6 +165,7 @@ public class MainActivity extends Activity {
                                     Updater.install(this, r, said -> runOnUiThread(() -> toast(said)));
                                 })
                                 .setNegativeButton("Later", (d, w) -> answered(r.build))
+                                .setOnCancelListener(d -> answered(r.build))   // Back or tapping outside: Later
                                 .setOnDismissListener(d -> offering = false)
                                 .show();
                     });
