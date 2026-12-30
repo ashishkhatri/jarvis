@@ -150,17 +150,21 @@ public class MainActivity extends Activity {
             try {
                 Updater.Release r = Updater.latest();
                 int have = Updater.installedBuild(this);
-                if (r != null && r.build > have) {
+                // Answered for this build already (Update or Later): don't ask again each time the app
+                // comes back to the front; a newer build, or Settings → Check for updates, still asks.
+                int answered = getSharedPreferences("updates", MODE_PRIVATE).getInt("answered", 0);
+                if (r != null && r.build > have && (asked || r.build > answered)) {
                     runOnUiThread(() -> {
                         if (isFinishing()) { offering = false; return; }
                         new android.app.AlertDialog.Builder(this)
                                 .setTitle("Update Jarvis?")
                                 .setMessage("Build " + r.build + " is available. You have build " + have + ".")
                                 .setPositiveButton("Update", (d, w) -> {
+                                    answered(r.build);
                                     toast("Downloading build " + r.build + "…");
                                     Updater.install(this, r, said -> runOnUiThread(() -> toast(said)));
                                 })
-                                .setNegativeButton("Later", null)
+                                .setNegativeButton("Later", (d, w) -> answered(r.build))
                                 .setOnDismissListener(d -> offering = false)
                                 .show();
                     });
@@ -172,6 +176,10 @@ public class MainActivity extends Activity {
             }
             offering = false;
         }, "jarvis-update-check").start();
+    }
+
+    private void answered(int build) {
+        getSharedPreferences("updates", MODE_PRIVATE).edit().putInt("answered", build).apply();
     }
 
     private void toast(String text) {
