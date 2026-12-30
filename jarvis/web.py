@@ -1153,6 +1153,8 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
 
     async def clip_audio(req, p):
         wav = clips.audio(p["cid"])
+        log.info("voice clip %s requested by %s: %s", p["cid"], req.headers.get("user-agent", "?")[:40],
+                 "sent" if wav is not None else "expired")
         need(wav is not None, "That message has expired.", 404)
         return Response(wav, media_type="audio/wav", headers={"Cache-Control": "private, max-age=86400"})
 

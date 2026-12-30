@@ -203,3 +203,32 @@ def test_one_visitor_ringing_twice_is_one_announcement(tmp_path, monkeypatch):
         run(d.check())
     assert len(said) == 1 and len(pushed) == 1
     assert (tmp_path / "doorbell-last.jpg").read_bytes() == b"\xff\xd8jpeg"   # what he looked at, kept
+
+
+def test_a_home_assistant_restart_is_not_a_ring(tmp_path, monkeypatch):
+    d, states, said, pushed, _ = make(tmp_path, monkeypatch, [])
+    states["binary_sensor.doorbell"] = st("off", "t0")
+    run(d.check())
+    del states["binary_sensor.doorbell"]                   # Home Assistant down: nothing comes back
+    import jarvis.doorbell as dbm
+    real = dbm.request_json
+
+    async def down(*a, **k):
+        raise dbm.HttpError("connection refused")
+    monkeypatch.setattr(dbm, "request_json", down)
+    run(d.check())
+    monkeypatch.setattr(dbm, "request_json", real)
+    states["binary_sensor.doorbell"] = st("unavailable", "t1")   # back up, integration still loading
+    run(d.check())
+    states["binary_sensor.doorbell"] = st("off", "t2")           # loaded: off, new last_changed
+    run(d.check())
+    assert said == [] and pushed == []
+
+
+def test_a_restored_event_entity_is_not_a_ring(tmp_path, monkeypatch):
+    d, states, said, _, _ = make(tmp_path, monkeypatch, [], ring="event.front_door_ding", motion="")
+    states["event.front_door_ding"] = st("2026-12-26T01:00:00+00:00", "a")
+    run(d.check())
+    states["event.front_door_ding"] = st("2026-12-26T01:00:00+00:00", "b")   # restart: same event, restored
+    run(d.check())
+    assert said == []

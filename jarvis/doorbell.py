@@ -165,13 +165,18 @@ class Doorbell:
         """Did this entity fire since the last look? A binary sensor that turned on, an event
         entity's new timestamp, or a change that came and went between looks."""
         now = (state.get("state"), state.get("last_changed"))
+        value = str(now[0]).lower()
+        if value in ("unavailable", "unknown"):
+            # Home Assistant restarting, or the device dropping off: start over once it's back, so
+            # coming back ("off" again, with a new last_changed) isn't taken for a press.
+            self._seen.pop(entity, None)
+            return False
         before = self._seen.get(entity)
         self._seen[entity] = now
         if before is None or now == before:
             return False
-        value = str(now[0]).lower()
         if entity.startswith("event.") or value[:4].isdigit():   # event entities: the state is when it fired
-            return value not in ("unknown", "unavailable")
+            return now[0] != before[0]        # restored after a restart: same time, new last_changed
         if value in ON_STATES:
             return True
         return before[0] == now[0]   # off -> on -> off between looks: same state, new last_changed
@@ -184,6 +189,7 @@ class Doorbell:
                                             {"Authorization": f"Bearer {self.settings.ha_token}"}, timeout=5))[1]
             except HttpError as exc:
                 log.debug("doorbell: %s: %s", entity, exc)
+                self._seen.pop(entity, None)   # Home Assistant unreachable (restarting): start over
                 continue
             if state and self._triggered(entity, state):
                 fired.append("ring" if entity in self.ring else "motion")
