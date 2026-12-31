@@ -1,10 +1,14 @@
 """Checks from outside the house: the phone runs them over cellular (so they really come from the
-internet, not from inside your network) and Jarvis hands each result to an Uptime Kuma push monitor.
+internet, not from inside your network) and Jarvis hands each result to your monitoring:
+a Gatus external endpoint or an Uptime Kuma push monitor.
 
-    OUTSIDE_CHECKS=Plex|http://203.0.113.7:32400/identity|machineIdentifier|http://192.168.1.60:3001/api/push/abc123?status=up&msg=OK&ping=
+One check per entry, entries separated by ';':
+    name | URL | text the page must contain (optional) | where to report | token (Gatus only)
 
-One check per entry, entries separated by ';':  name | URL | text the page must contain (optional) | Kuma push URL.
-The push URL is pasted as Uptime Kuma shows it; its query string is replaced with the result.
+Gatus (POST /api/v1/endpoints/<group>_<name>/external, with the endpoint's token):
+    OUTSIDE_CHECKS=Plex|https://plex.example.com/identity|machineIdentifier|http://192.168.1.61:8080/api/v1/endpoints/outside_plex/external|s3cret
+Uptime Kuma (the push URL as Kuma shows it; its query string is replaced with the result):
+    OUTSIDE_CHECKS=Plex|https://plex.example.com/identity|machineIdentifier|http://192.168.1.60:3001/api/push/abc123?status=up&msg=OK&ping=
 """
 from __future__ import annotations
 
@@ -24,6 +28,11 @@ class Check:
     url: str
     expect: str
     push: str
+    token: str = ""
+
+    @property
+    def gatus(self) -> bool:
+        return "/api/v1/endpoints/" in self.push
 
 
 def parse(value: str) -> list[Check]:
@@ -34,8 +43,19 @@ def parse(value: str) -> list[Check]:
             if entry.strip():
                 log.warning("OUTSIDE_CHECKS: can't read %r (want name|URL|expected text|Kuma push URL)", entry.strip())
             continue
-        checks.append(Check(parts[0], parts[1], parts[2], parts[3]))
+        checks.append(Check(parts[0], parts[1], parts[2], parts[3], parts[4] if len(parts) > 4 else ""))
     return checks
+
+
+def gatus_url(base: str, ok: bool, msg: str, ms: int | None) -> str:
+    """Gatus external endpoint: success, error (only used when failed) and duration like '240ms'."""
+    parts = urllib.parse.urlsplit(base)
+    q = {"success": "true" if ok else "false"}
+    if not ok:
+        q["error"] = msg[:200]
+    if ms is not None:
+        q["duration"] = f"{int(ms)}ms"
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(q)))
 
 
 def push_url(base: str, ok: bool, msg: str, ms: int | None) -> str:
@@ -67,9 +87,16 @@ class OutsideChecks:
         ms = result.get("ms")
         msg = f"{detail} (from the phone over cellular)"
         log.info("outside check %s: %s %s", check.name, "up" if ok else "DOWN", detail)
+        where = "Gatus" if check.gatus else "Uptime Kuma"
         try:
-            await self.request("GET", push_url(check.push, ok, msg, ms), {}, timeout=10)
+            if check.gatus:
+                await self.request("POST", gatus_url(check.push, ok, detail, ms),
+                                   {"Authorization": f"Bearer {check.token}"}, timeout=10)
+            else:
+                await self.request("GET", push_url(check.push, ok, msg, ms), {}, timeout=10)
+        except ValueError:
+            pass   # it answered, just not with JSON: the result was taken
         except HttpError as exc:
-            log.warning("outside check %s: couldn't reach Uptime Kuma: %s", check.name, exc)
-            return f"couldn't reach Uptime Kuma: {exc}"
+            log.warning("outside check %s: couldn't reach %s: %s", check.name, where, exc)
+            return f"couldn't reach {where}: {exc}"
         return "up" if ok else "down"

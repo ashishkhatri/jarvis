@@ -60,3 +60,25 @@ def test_kuma_unreachable_is_reported_back(tmp_path):
     o.request = down
     assert run(o.report({"name": "Plex", "ok": False, "detail": "timed out"})).startswith("couldn't reach Uptime Kuma")
     assert run(o.report({"name": "Nope", "ok": True})) == "unknown check"
+
+
+def test_gatus_gets_a_post_with_the_token():
+    entry = ("Plex|https://plex.example.com/identity|machineIdentifier|"
+             "http://192.168.1.61:8080/api/v1/endpoints/outside_plex/external|s3cret")
+
+    class S:
+        outside_checks = entry
+    o = OutsideChecks(S())
+    sent = []
+
+    async def fake(method, url, headers, body=None, verify=True, timeout=10):
+        sent.append((method, url, headers))
+        return 200, None
+    o.request = fake
+    assert run(o.report({"name": "Plex", "ok": False, "ms": 15000, "detail": "SocketTimeoutException"})) == "down"
+    method, url, headers = sent[0]
+    u = urlsplit(url)
+    assert method == "POST" and u.path == "/api/v1/endpoints/outside_plex/external"
+    assert parse_qs(u.query) == {"success": ["false"], "error": ["SocketTimeoutException"], "duration": ["15000ms"]}
+    assert headers == {"Authorization": "Bearer s3cret"}
+    assert "s3cret" not in str(o.for_phone())
