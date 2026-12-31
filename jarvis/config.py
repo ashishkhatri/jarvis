@@ -101,6 +101,7 @@ class Settings:
     budget_key: str = ""               # Budget: Settings > Sign-in & API keys
     maps_routing_url: str = ""         # Jarvis Maps' Valhalla, e.g. http://192.168.1.70:8002 (maps.py)
     maps_address_url: str = ""         # Jarvis Maps' Nominatim, e.g. http://192.168.1.70:8088
+    outside_checks: str = ""           # checks the phone runs over cellular, relayed to Uptime Kuma (outside.py)
     doorbell_camera: str = ""          # HA camera entity or a snapshot URL (doorbell.py)
     doorbell_ring: str = ""            # HA entities that fire on a ring, comma-separated
     doorbell_motion: str = ""          # HA entities that fire on motion/person, comma-separated
@@ -158,6 +159,7 @@ def load_settings(env_file: str | None = None) -> Settings:
         maps_routing_url=env.get("MAPS_ROUTING_URL", "").strip().rstrip("/"),
         maps_address_url=env.get("MAPS_ADDRESS_URL", "").strip().rstrip("/"),
         maps_traffic_url=env.get("MAPS_TRAFFIC_URL", "").strip().rstrip("/"),
+        outside_checks=env.get("OUTSIDE_CHECKS", "").strip(),
         doorbell_camera=env.get("DOORBELL_CAMERA", "").strip(),
         doorbell_ring=env.get("DOORBELL_RING", "").strip(),
         doorbell_motion=env.get("DOORBELL_MOTION", "").strip(),

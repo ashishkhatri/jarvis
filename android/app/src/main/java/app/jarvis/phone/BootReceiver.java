@@ -12,6 +12,7 @@ public class BootReceiver extends BroadcastReceiver {
         if (Intent.ACTION_BOOT_COMPLETED.equals(a) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {
             PushService.channels(c);
             PushService.start(c);
+            OutsideCheckJob.schedule(c);
             // Android doesn't let an app turn the mic on by itself after a restart: ask for a tap.
             if (new Prefs(c).listening()) {
                 ListenService.channel(c);

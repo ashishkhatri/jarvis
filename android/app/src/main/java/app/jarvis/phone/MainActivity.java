@@ -88,6 +88,7 @@ public class MainActivity extends Activity {
             PushService.start(this);     // in case Android stopped them
             ListenService.start(this);   // (the mic can only be started while the app is open)
             offerUpdate(false);          // every time the app is opened
+            OutsideCheckJob.schedule(this);   // checks from outside the house (if Jarvis has any)
         }
     }
 

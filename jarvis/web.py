@@ -936,6 +936,17 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
         return {"name": s.user_name, "version": version, "ntfy_url": s.ntfy_url,
                 "ntfy_topic": s.ntfy_topic, "ntfy_token": s.ntfy_token}
 
+    # checks the phone runs from outside the house (over cellular), relayed to Uptime Kuma
+    from .outside import OutsideChecks
+
+    outside = OutsideChecks(s)
+
+    async def outside_checks(req, p):
+        return outside.for_phone()
+
+    async def outside_result(req, p):
+        return {"result": await outside.report(await body(req))}
+
     async def phone_next(req, p):
         return svc.next_up()
 
@@ -1258,6 +1269,8 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
         Route("/api/agenda", E(agenda)),
         Route("/api/calendars", E(calendars_list)),
         Route("/api/phone", E(phone)),
+        Route("/api/outside-checks", E(outside_checks)),
+        Route("/api/outside-checks/result", E(outside_result), methods=["POST"]),
         Route("/api/quiet-hours", E(quiet_hours), methods=["GET", "POST"]),
         Route("/api/phone/next", E(phone_next)),
         Route("/api/phone/wakeword", E(phone_wakeword)),
