@@ -62,10 +62,12 @@ public class OutsideCheckJob extends JobService {
         return false;   // the next period runs them again
     }
 
-    static void runChecks(Context c) throws Exception {
+    /** Runs every check now; returns a one-line summary per check (for the Settings button). */
+    static String runChecks(Context c) throws Exception {
         Api api = new Api(c);
         JSONArray checks = api.get("/api/outside-checks").optJSONArray("checks");
-        if (checks == null || checks.length() == 0) return;
+        if (checks == null || checks.length() == 0) return "Jarvis has no outside checks set (OUTSIDE_CHECKS).";
+        StringBuilder summary = new StringBuilder();
 
         ConnectivityManager cm = c.getSystemService(ConnectivityManager.class);
         final Network[] cell = {null};
@@ -88,12 +90,19 @@ public class OutsideCheckJob extends JobService {
                 } else {
                     probe(cell[0], check, result);
                 }
-                api.post("/api/outside-checks/result", "application/json",
+                JSONObject told = api.post("/api/outside-checks/result", "application/json",
                         result.toString().getBytes(StandardCharsets.UTF_8));
+                if (summary.length() > 0) summary.append("\n");
+                summary.append(result.optString("name")).append(": ")
+                        .append(result.optBoolean("skipped") ? "skipped" : result.optBoolean("ok") ? "up" : "DOWN")
+                        .append(" (").append(result.optString("detail"))
+                        .append(result.has("ms") ? ", " + result.optLong("ms") + " ms" : "")
+                        .append(") \u2192 Jarvis: ").append(told.optString("result", "?"));
             }
         } finally {
             try { cm.unregisterNetworkCallback(cb); } catch (Exception ignored) { }
         }
+        return summary.toString();
     }
 
     /** Open the address over cellular; up if it answers 2xx/3xx and has the expected text. */

@@ -942,6 +942,7 @@ def create_web_app(jarvis, stt=None, tts=None, hub=None, satellites=None):
     outside = OutsideChecks(s)
 
     async def outside_checks(req, p):
+        log.info("outside checks: the phone asked for %d check(s)", len(outside.checks))
         return outside.for_phone()
 
     async def outside_result(req, p):

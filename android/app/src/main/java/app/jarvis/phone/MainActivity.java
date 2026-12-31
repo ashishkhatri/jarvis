@@ -123,6 +123,21 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void checkUpdates() { offerUpdate(true); }
 
+        /** Settings → "Run outside checks now": the same checks the 15-minute job runs, with the result. */
+        @JavascriptInterface
+        public void runOutsideChecks() {
+            new Thread(() -> {
+                String said;
+                try {
+                    said = OutsideCheckJob.runChecks(MainActivity.this);
+                } catch (Exception e) {
+                    said = "Outside checks failed on the phone: " + e;
+                }
+                final String text = said;
+                runOnUiThread(() -> toast(text));
+            }, "jarvis-outside-now").start();
+        }
+
         /** Opens Android's "Digital assistant app" setting, where you pick Jarvis. */
         @JavascriptInterface
         public void chooseAssistant() {

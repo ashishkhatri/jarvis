@@ -37,7 +37,7 @@ const del = (p) => api(p, { method: "DELETE" });
 
 function toast(text) {
   const t = $("#toast"); t.textContent = text; t.classList.remove("hidden");
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.add("hidden"), 3500);
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => t.classList.add("hidden"), Math.max(3500, String(text).length * 60));
 }
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
@@ -653,7 +653,9 @@ async function loadMore() {
       <div class="row"><button class="btn" id="phone-assistant">Make Jarvis the default assistant</button></div>
       <p class="muted">Then holding the power button opens Jarvis. Pick Jarvis under “Digital assistant app”.</p>
       <div class="row"><button class="btn" id="phone-update">Check for updates</button> <span class="muted">App build ${window.JarvisPhone.build ? window.JarvisPhone.build() : "?"}</span></div>
-      <p class="muted">Each time you open the app it checks, and asks before updating.</p></div>` : ""}
+      <p class="muted">Each time you open the app it checks, and asks before updating.</p>
+      ${window.JarvisPhone.runOutsideChecks ? `<div class="row"><button class="btn" id="phone-outside">Run outside checks now</button></div>
+      <p class="muted">Tests your outside checks over cellular, as it does every 15 minutes, and reports to Uptime Kuma.</p>` : ""}</div>` : ""}
     <div class="card"><p>Quiet hours: Jarvis doesn't speak up on his own (check-ins, news, non-urgent alerts). Your reminders still go off, and so does danger-to-life weather.</p>
       <div class="row"><input type="time" id="quiet-start"> to <input type="time" id="quiet-end"> <button class="btn" id="quiet-save">Save</button></div></div>
     <div class="card"><p>Notification sound: Jarvis's voice saying this. ${window.JarvisPhone
@@ -688,6 +690,7 @@ async function loadMore() {
     on("#phone-listen", (e) => window.JarvisPhone.setListening(e.target.checked));
     on("#phone-assistant", () => window.JarvisPhone.chooseAssistant());
     if (window.JarvisPhone.checkUpdates) on("#phone-update", () => { toast("Checking…"); window.JarvisPhone.checkUpdates(); });
+    if (window.JarvisPhone.runOutsideChecks) on("#phone-outside", () => { toast("Checking over cellular…"); window.JarvisPhone.runOutsideChecks(); });
   }
   if ($("#quiet-start")) api("/api/quiet-hours").then((q) => { $("#quiet-start").value = q.start; $("#quiet-end").value = q.end; }).catch(() => {});
   on("#quiet-save", async () => {
