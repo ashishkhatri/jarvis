@@ -3,6 +3,7 @@
 #
 # Run on the Proxmox host (as root):
 #   bash -c "$(curl -fsSL https://raw.githubusercontent.com/ashishkhatri/jarvis/main/homelab/gatus-from-proxmox.sh)" > gatus-endpoints.yaml
+# (GitHub serves a cached copy for a few minutes after a change; the first line it prints is its version.)
 #
 # For every running LXC it finds the IP and the TCP ports it listens on (not ones bound to
 # localhost only, not SSH), and makes one check per port, grouped by container:
@@ -16,7 +17,9 @@ set -uo pipefail
 SKIP_PORTS=" 22 25 111 "          # SSH, mail, rpcbind: not services you'd watch
 INTERVAL="${GATUS_INTERVAL:-60s}"
 
+VERSION="2026-12-31.3"   # printed first, so you can tell which copy ran (GitHub caches raw files for minutes)
 say() { echo "$*" >&2; }
+say "gatus-from-proxmox $VERSION"
 q() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 
 listening_ports() {   # $1 = ctid: TCP ports listening on something other than localhost
