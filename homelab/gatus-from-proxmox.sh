@@ -20,9 +20,16 @@ say() { echo "$*" >&2; }
 q() { printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
 
 listening_ports() {   # $1 = ctid: TCP ports listening on something other than localhost
+  # Ports in the container's temporary range (Linux: 32768-60999) are picked at random by programs
+  # for internal use and change on restart, so they aren't services to watch.
+  local range lo hi
+  range=$(pct exec "$1" -- cat /proc/sys/net/ipv4/ip_local_port_range 2>/dev/null)
+  lo=$(echo "$range" | awk '{print $1}'); hi=$(echo "$range" | awk '{print $2}')
+  lo=${lo:-32768}; hi=${hi:-60999}
   pct exec "$1" -- sh -c 'command -v ss >/dev/null && ss -ltnH || netstat -ltn 2>/dev/null | tail -n +3' 2>/dev/null |
     awk '{ for (i = 1; i <= NF; i++) if ($i ~ /:[0-9]+$/) { print $i; break } }' |
-    grep -v -E '^(127\.|\[?::1\]?:|localhost:)' | sed -E 's/.*:([0-9]+)$/\1/' | sort -un
+    grep -v -E '^(127\.|\[?::1\]?:|localhost:)' | sed -E 's/.*:([0-9]+)$/\1/' | sort -un |
+    awk -v lo="$lo" -v hi="$hi" '$1 < lo || $1 > hi'
 }
 
 web_scheme() {   # $1 = ip, $2 = port: "http", "https" or "" for not a web page
@@ -85,16 +92,17 @@ while read -r ctid status _lock name; do
     scheme=$(web_scheme "$ip" "$port")
     if [ -n "$scheme" ]; then web="$web $scheme:$port"; else other="$other $port"; fi
   done
-  # The web check: 443, then 80, then any HTTPS port, then the lowest port.
-  pick=""
-  for want in "https:443" "http:80"; do case " $web " in *" $want "*) pick=$want; break ;; esac; done
-  [ -z "$pick" ] && pick=$(printf '%s\n' $web | grep '^https:' | head -1)
-  [ -z "$pick" ] && pick=$(printf '%s\n' $web | sort -t: -k2 -n | head -1)
-  if [ -n "$pick" ]; then
-    scheme=${pick%%:*}; port=${pick##*:}
-    endpoint "$name" "$name" "$scheme://$ip:$port/" web "$scheme"
-    say "CT $ctid $name: web $scheme://$ip:$port/$( [ "$(echo $web | wc -w)" -gt 1 ] && echo " (one check for its $(echo $web | wc -w) web ports)")"
-  fi
+  # The same page over HTTP and HTTPS (80 + 443, 8080 + 8443) is one check, on the HTTPS one.
+  # Other web ports are separate services (an app and its helper) and each get their own check.
+  case " $web " in *" https:443 "*) web=$(echo "$web" | sed 's/ http:80\b//') ;; esac
+  case " $web " in *" https:8443 "*) web=$(echo "$web" | sed 's/ http:8080\b//') ;; esac
+  first=1
+  for entry in $(printf '%s\n' $web | sort -t: -k2 -n); do
+    scheme=${entry%%:*}; port=${entry##*:}
+    if [ $first = 1 ]; then label="$name"; first=0; else label="$name :$port"; fi
+    endpoint "$label" "$name" "$scheme://$ip:$port/" web "$scheme"
+    say "CT $ctid $name: web $scheme://$ip:$port/"
+  done
   for port in $other; do
     if [ "$port" = 53 ]; then
       endpoint "$name DNS" "$name" "$ip" dns
